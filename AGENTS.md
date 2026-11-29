@@ -39,7 +39,7 @@ Acceptance tests marked `#[ignore]` need `.runtime/` (models, `ggml-silero-v5.1.
 - Ignore backward compatibility unless asked.
 - Fix every lint error, test failure, and flaky test you encounter, including unrelated ones.
 - Write tests first for behavior changes and record the failing run.
-- Do not add an agent as a commit co-author or mark PR descriptions as generated. Do not comment on PRs unless asked.
+- Do not comment on PRs unless asked.
 - Write prose in ASCII. Report only what was run. Separate tested macOS behavior from untested Windows and Linux support.
 
 ## Pitfalls
