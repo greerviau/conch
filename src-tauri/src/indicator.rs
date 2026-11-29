@@ -262,6 +262,11 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), String> {
     .accept_first_mouse(true)
     .visible(false)
     .shadow(false)
+    // By default WebKit may suspend a webview that stays hidden for minutes.
+    // The first recording after a break then showed a solid grey window until
+    // the page resumed and repainted. While hidden, the page runs JavaScript
+    // only when the state changes. macOS 14 and later.
+    .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
     .build()
     .map_err(|_| "Cannot create recording indicator")?;
     window
