@@ -750,6 +750,8 @@ mod tests {
         hears_when_detached: Option<Arc<AtomicBool>>,
         /// Sends this stop as the recording decides to stop listening.
         stops_when_detached: Option<(mpsc::Sender<bool>, bool)>,
+        /// Dropped as the recording decides to stop listening.
+        disconnects_when_detached: Option<mpsc::Sender<bool>>,
     }
     impl Fake {
         fn new(kept: bool) -> Self {
@@ -759,6 +761,7 @@ mod tests {
                 hears_when_reopened: None,
                 hears_when_detached: None,
                 stops_when_detached: None,
+                disconnects_when_detached: None,
             }
         }
     }
@@ -773,6 +776,7 @@ mod tests {
             if let Some((stop, keep)) = self.stops_when_detached.take() {
                 stop.send(keep).unwrap();
             }
+            self.disconnects_when_detached.take();
             match self.hears_when_detached.take() {
                 Some(heard) => {
                     heard.store(true, Ordering::Relaxed);
@@ -1114,5 +1118,25 @@ mod tests {
         deliver(&speaking, &[0.1f32; 160]);
         assert!(!detach_if_silent(&speaking, &heard));
         assert!(speaking.locked().is_some(), "the heard stream was detached");
+    }
+    #[test]
+    fn a_recording_whose_stop_is_gone_as_a_silent_stream_is_detached_is_discarded() {
+        for kept in [true, false] {
+            let (stop, receive) = mpsc::channel();
+            let mut input = Fake::new(kept);
+            input.disconnects_when_detached = Some(stop);
+            let reopened = input.reopened.clone();
+            let result = record(
+                &receive,
+                &mut input,
+                &AtomicBool::new(false),
+                &Mutex::new(vec![]),
+                SHORT,
+                || (),
+                |_| (),
+            );
+            assert_eq!(result, Ok(false), "kept {kept}");
+            assert_eq!(reopened.load(Ordering::SeqCst), 0, "kept {kept}");
+        }
     }
 }
