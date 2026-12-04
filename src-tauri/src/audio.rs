@@ -219,10 +219,21 @@ impl Input for Lease<'_> {
     fn kept(&self) -> bool {
         self.kept
     }
+    fn detach_if_silent(&mut self) -> bool {
+        let Some(open) = &self.open else {
+            return true;
+        };
+        // `deliver` sets `heard` while it holds the sink.
+        let mut sink = open.sink.locked();
+        if self.heard.load(Ordering::Relaxed) {
+            return false;
+        }
+        sink.take();
+        true
+    }
     fn reopen(&mut self) -> Result<(), String> {
         // Closed, never kept: it sent no audio.
         if let Some(stale) = self.open.take() {
-            stale.sink.locked().take();
             let _ = stale.stream.pause();
         }
         let started = Instant::now();
@@ -258,12 +269,12 @@ impl Drop for Lease<'_> {
         }
     }
 }
-/// Whether a stream a recording used is kept for the next one. One that did
-/// not pause would leave the microphone on between recordings, and one that
+/// Whether a stream a recording used is kept for the next one. `paused` is
+/// false where `KEEP` does not allow it. One that did not pause would leave the microphone on between recordings, and one that
 /// sent only silence may have stopped working, so the next recording opens
 /// the input again.
 fn kept_after(paused: bool, failed: bool, known_device: bool, heard: bool) -> bool {
-    KEEP && paused && !failed && known_device && heard
+    paused && !failed && known_device && heard
 }
 /// Opens the input for `wanted`. The stream may already be running.
 fn open(wanted: &str) -> Result<Open, String> {
@@ -347,7 +358,11 @@ trait Input {
     fn failed(&self) -> bool;
     /// Whether the stream was kept from an earlier recording.
     fn kept(&self) -> bool;
-    /// Replaces the stream with a newly opened one.
+    /// Stops sending the stream's audio to the recording unless its first
+    /// audio has arrived, and returns whether it stopped. Audio cannot arrive
+    /// between the check and the stop.
+    fn detach_if_silent(&mut self) -> bool;
+    /// Replaces a detached stream with a newly opened one.
     fn reopen(&mut self) -> Result<(), String>;
 }
 /// How long a recording waits for its first audio. A kept stream that sends
@@ -399,28 +414,33 @@ fn record(
             observe(&buffer.locked());
             observed = Some(Instant::now());
         }
-        if ready.is_some() {
-            let silent = waiting.elapsed();
-            if input.kept() && silent >= patience.kept {
-                log::warn(
-                    "audio",
-                    &format!(
-                        "The kept microphone sent no audio in {} ms; opening it again",
-                        silent.as_millis()
-                    ),
-                );
-                input.reopen()?;
-                waiting = Instant::now();
-            } else if !input.kept() && silent >= patience.opened {
-                return Err(NO_AUDIO.into());
-            }
-        }
         // Until the first audio, polls often so the indicator changes as it arrives.
         let wait = if ready.is_some() { 5 } else { 100 };
         match stop.recv_timeout(Duration::from_millis(wait)) {
             Ok(keep) => break keep,
             Err(mpsc::RecvTimeoutError::Disconnected) => break false,
             Err(mpsc::RecvTimeoutError::Timeout) => (),
+        }
+        // Checked after the stop, so a released shortcut never opens the microphone again.
+        let silent = waiting.elapsed();
+        let limit = if input.kept() {
+            patience.kept
+        } else {
+            patience.opened
+        };
+        if ready.is_some() && silent >= limit && input.detach_if_silent() {
+            if !input.kept() {
+                return Err(NO_AUDIO.into());
+            }
+            log::warn(
+                "audio",
+                &format!(
+                    "The kept microphone sent no audio in {} ms; opening it again",
+                    silent.as_millis()
+                ),
+            );
+            input.reopen()?;
+            waiting = Instant::now();
         }
     };
     // Audio can arrive between the last check and the stop.
@@ -646,7 +666,7 @@ mod tests {
     }
     #[test]
     fn a_stream_kept_after_a_recording_must_be_paused_healthy_and_for_a_known_device() {
-        assert_eq!(kept_after(true, false, true, true), KEEP);
+        assert!(kept_after(true, false, true, true));
         assert!(
             !kept_after(false, false, true, true),
             "a stream that did not pause would keep recording"
@@ -708,10 +728,13 @@ mod tests {
     }
     /// An input that never fails. Opening it again makes it a new stream, and
     /// with `hears_when_reopened` its first audio arrives at once.
+    /// With `hears_when_detached`, the stream's first audio arrives just as the
+    /// recording decides to stop listening to it.
     struct Fake {
         kept: bool,
         reopened: Arc<AtomicU32>,
         hears_when_reopened: Option<Arc<AtomicBool>>,
+        hears_when_detached: Option<Arc<AtomicBool>>,
     }
     impl Fake {
         fn new(kept: bool) -> Self {
@@ -719,6 +742,7 @@ mod tests {
                 kept,
                 reopened: Arc::new(AtomicU32::new(0)),
                 hears_when_reopened: None,
+                hears_when_detached: None,
             }
         }
     }
@@ -728,6 +752,15 @@ mod tests {
         }
         fn kept(&self) -> bool {
             self.kept
+        }
+        fn detach_if_silent(&mut self) -> bool {
+            match self.hears_when_detached.take() {
+                Some(heard) => {
+                    heard.store(true, Ordering::Relaxed);
+                    false
+                }
+                None => true,
+            }
         }
         fn reopen(&mut self) -> Result<(), String> {
             self.kept = false;
@@ -965,5 +998,60 @@ mod tests {
         stopper.join().unwrap();
         assert_eq!(result, Ok(true));
         assert_eq!(reopened.load(Ordering::SeqCst), 0);
+    }
+    #[test]
+    fn audio_that_arrives_as_a_kept_stream_is_replaced_keeps_that_stream() {
+        let (stop, receive) = mpsc::channel();
+        let heard = Arc::new(AtomicBool::new(false));
+        let mut input = Fake::new(true);
+        input.hears_when_detached = Some(heard.clone());
+        let reopened = input.reopened.clone();
+        let ready = std::cell::Cell::new(false);
+        let mut observed = 0;
+        let result = record(
+            &receive,
+            &mut input,
+            &heard,
+            &Mutex::new(vec![]),
+            SHORT,
+            || ready.set(true),
+            |_| {
+                observed += 1;
+                if observed == 3 {
+                    stop.send(true).unwrap();
+                }
+            },
+        );
+        assert_eq!(result, Ok(true));
+        assert!(ready.get(), "the audio that arrived never made it ready");
+        assert_eq!(reopened.load(Ordering::SeqCst), 0);
+    }
+    /// Records with the stop already sent and a thread that next runs only
+    /// after `late`, past the wait for the first audio.
+    fn stopped_late(input: &mut Fake, late: Duration) -> Result<bool, String> {
+        let (stop, receive) = mpsc::channel();
+        stop.send(true).unwrap();
+        record(
+            &receive,
+            input,
+            &AtomicBool::new(false),
+            &Mutex::new(vec![]),
+            SHORT,
+            || (),
+            |_| std::thread::sleep(late),
+        )
+    }
+    #[test]
+    fn a_stop_sent_before_the_wait_ends_never_opens_the_microphone_again() {
+        let mut input = Fake::new(true);
+        let reopened = input.reopened.clone();
+        let result = stopped_late(&mut input, SHORT.kept * 2);
+        assert_eq!(result, Ok(true));
+        assert_eq!(reopened.load(Ordering::SeqCst), 0);
+    }
+    #[test]
+    fn a_stop_sent_before_the_wait_ends_never_fails_the_recording() {
+        let result = stopped_late(&mut Fake::new(false), SHORT.opened * 2);
+        assert_eq!(result, Ok(true));
     }
 }
