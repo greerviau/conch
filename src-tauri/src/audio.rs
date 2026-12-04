@@ -422,7 +422,17 @@ fn record(
             patience.opened
         };
         if ready.is_some() && silent >= limit && input.detach_if_silent() {
-            // A stop sent since the wait ended still wins over opening it again or failing.
+            if input.kept() {
+                log::warn(
+                    "audio",
+                    &format!(
+                        "The kept microphone sent no audio in {} ms",
+                        silent.as_millis()
+                    ),
+                );
+            }
+            // A stop sent since the wait ended still wins over opening it again or
+            // failing; nothing runs between this check and either.
             match stop.try_recv() {
                 Ok(keep) => break keep,
                 Err(mpsc::TryRecvError::Disconnected) => break false,
@@ -431,13 +441,6 @@ fn record(
             if !input.kept() {
                 return Err(NO_AUDIO.into());
             }
-            log::warn(
-                "audio",
-                &format!(
-                    "The kept microphone sent no audio in {} ms; opening it again",
-                    silent.as_millis()
-                ),
-            );
             input.reopen()?;
             waiting = Instant::now();
         }
