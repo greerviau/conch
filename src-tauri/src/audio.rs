@@ -220,16 +220,9 @@ impl Input for Lease<'_> {
         self.kept
     }
     fn detach_if_silent(&mut self) -> bool {
-        let Some(open) = &self.open else {
-            return true;
-        };
-        // `deliver` sets `heard` while it holds the sink.
-        let mut sink = open.sink.locked();
-        if self.heard.load(Ordering::Relaxed) {
-            return false;
-        }
-        sink.take();
-        true
+        self.open
+            .as_ref()
+            .is_none_or(|open| detach_if_silent(&open.sink, &self.heard))
     }
     fn reopen(&mut self) -> Result<(), String> {
         // Closed, never kept: it sent no audio.
@@ -429,6 +422,12 @@ fn record(
             patience.opened
         };
         if ready.is_some() && silent >= limit && input.detach_if_silent() {
+            // A stop sent since the wait ended still wins over opening it again or failing.
+            match stop.try_recv() {
+                Ok(keep) => break keep,
+                Err(mpsc::TryRecvError::Disconnected) => break false,
+                Err(mpsc::TryRecvError::Empty) => (),
+            }
             if !input.kept() {
                 return Err(NO_AUDIO.into());
             }
@@ -513,6 +512,17 @@ where
     if peak > 0.0 {
         heard.store(true, Ordering::Relaxed);
     }
+}
+/// Stops sending a stream's audio to the recording unless its first audio has
+/// arrived, and returns whether it stopped. `deliver` sets `heard` while it
+/// holds the sink, so no audio arrives between the check and the stop.
+fn detach_if_silent(sink: &Mutex<Option<Sink>>, heard: &AtomicBool) -> bool {
+    let mut sink = sink.locked();
+    if heard.load(Ordering::Relaxed) {
+        return false;
+    }
+    sink.take();
+    true
 }
 /// Converts the microphone's mono frames at its own rate to samples at `RATE`.
 struct Resampler {
@@ -735,6 +745,8 @@ mod tests {
         reopened: Arc<AtomicU32>,
         hears_when_reopened: Option<Arc<AtomicBool>>,
         hears_when_detached: Option<Arc<AtomicBool>>,
+        /// Sends this stop as the recording decides to stop listening.
+        stops_when_detached: Option<(mpsc::Sender<bool>, bool)>,
     }
     impl Fake {
         fn new(kept: bool) -> Self {
@@ -743,6 +755,7 @@ mod tests {
                 reopened: Arc::new(AtomicU32::new(0)),
                 hears_when_reopened: None,
                 hears_when_detached: None,
+                stops_when_detached: None,
             }
         }
     }
@@ -754,6 +767,9 @@ mod tests {
             self.kept
         }
         fn detach_if_silent(&mut self) -> bool {
+            if let Some((stop, keep)) = self.stops_when_detached.take() {
+                stop.send(keep).unwrap();
+            }
             match self.hears_when_detached.take() {
                 Some(heard) => {
                     heard.store(true, Ordering::Relaxed);
@@ -1053,5 +1069,47 @@ mod tests {
     fn a_stop_sent_before_the_wait_ends_never_fails_the_recording() {
         let result = stopped_late(&mut Fake::new(false), SHORT.opened * 2);
         assert_eq!(result, Ok(true));
+    }
+    #[test]
+    fn a_stop_sent_as_a_silent_stream_is_detached_ends_the_recording_without_opening_it_again() {
+        for (kept, keep) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (stop, receive) = mpsc::channel();
+            let mut input = Fake::new(kept);
+            input.stops_when_detached = Some((stop, keep));
+            let reopened = input.reopened.clone();
+            let result = record(
+                &receive,
+                &mut input,
+                &AtomicBool::new(false),
+                &Mutex::new(vec![]),
+                SHORT,
+                || (),
+                |_| (),
+            );
+            assert_eq!(result, Ok(keep), "kept {kept}, keep {keep}");
+            assert_eq!(reopened.load(Ordering::SeqCst), 0, "kept {kept}");
+        }
+    }
+    fn sink(heard: &Arc<AtomicBool>) -> Mutex<Option<Sink>> {
+        Mutex::new(Some(Sink {
+            buffer: Arc::new(Mutex::new(vec![])),
+            resampler: Resampler::new(RATE as f64),
+            channels: 1,
+            level: Arc::new(AtomicU32::new(0)),
+            heard: heard.clone(),
+        }))
+    }
+    #[test]
+    fn a_silent_stream_is_detached_and_one_that_was_heard_keeps_its_recording() {
+        let heard = Arc::new(AtomicBool::new(false));
+        let silent = sink(&heard);
+        deliver(&silent, &[0.0f32; 160]);
+        assert!(detach_if_silent(&silent, &heard));
+        assert!(silent.locked().is_none(), "the silent stream still records");
+        let heard = Arc::new(AtomicBool::new(false));
+        let speaking = sink(&heard);
+        deliver(&speaking, &[0.1f32; 160]);
+        assert!(!detach_if_silent(&speaking, &heard));
+        assert!(speaking.locked().is_some(), "the heard stream was detached");
     }
 }
