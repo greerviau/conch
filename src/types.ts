@@ -13,15 +13,15 @@ export type Cleanup = {
   /** Hesitation tokens by language code. */
   fillers: Record<string, string[]>;
   excluded: string[];
-  /** The endpoint local and remote Enhanced cleanup use, shared by every profile. */
+  /** The endpoint local Enhanced cleanup uses, shared by every profile. */
   endpoint: string;
   model: string;
-  remote_enabled: boolean;
-  /** The Claude model Claude cleanup uses, shared by every profile. */
-  anthropic_model: string;
+  /** The model Claude Code cleanup uses, shared by every profile. */
+  claude_model: string;
 };
-/** A model a cleanup provider offers. */
-export type ProviderModel = { id: string; label: string };
+/** A command-line assistant cleanup can use. Its id is the Enhanced cleanup choice. */
+export type Assistant = { id: string; name: string; installed: boolean };
+export type AssistantModel = { id: string; label: string };
 /** The recognition language and model, Enhanced cleanup, and repository context of a recording. */
 export type Profile = {
   id: string;
@@ -29,7 +29,7 @@ export type Profile = {
   /** ISO code from the language table, or `auto`. */
   language: string;
   recognizer: string;
-  /** Enhanced cleanup: disabled, managed, anthropic, local, or remote. */
+  /** Enhanced cleanup: disabled, managed, claude, codex, or local. */
   enhanced: string;
   /** Ids of the repositories that supply context. */
   repositories: string[];
@@ -170,8 +170,9 @@ export type View = {
   /** Changes whenever the log changes. */
   logs_revision: number;
   models: ModelView[];
-  /** The Claude models Claude cleanup offers, the default first. */
-  anthropic_models: ProviderModel[];
+  assistants: Assistant[];
+  /** The models Claude Code cleanup offers, the default first. */
+  claude_models: AssistantModel[];
   /** Every recognition language, in the order of the Whisper table. */
   languages: Language[];
   accessibility: boolean;

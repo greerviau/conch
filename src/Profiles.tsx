@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
   LanguageMenu,
   ModelStatus,
@@ -18,21 +18,22 @@ import { Row, Toggle } from "./ui";
 import {
   activeProfile,
   folderName,
+  type Assistant,
+  type AssistantModel,
   type Cleanup,
   type IndexRow,
   type Language,
   type ModelView,
   type Profile,
-  type ProviderModel,
   type Settings,
 } from "./types";
 
 export const ENHANCED_LABELS: Record<string, string> = {
   disabled: "Basic only",
   managed: "Managed S1-mini",
-  anthropic: "Claude (Anthropic API)",
+  claude: "Claude Code",
+  codex: "Codex",
   local: "Local endpoint",
-  remote: "Remote endpoint",
 };
 
 const plural = (n: number, one: string, many: string) =>
@@ -60,9 +61,8 @@ export function Profiles({
   downloadBusy,
   percent,
   onDownload,
-  anthropicModels,
-  onCredential,
-  credentialSaved,
+  assistants,
+  claudeModels,
 }: {
   /** The draft settings; changes wait for Save changes. */
   settings: Settings;
@@ -76,19 +76,12 @@ export function Profiles({
   downloadBusy: boolean;
   percent: number | null;
   onDownload: (id: string) => void;
-  /** The Claude models Claude cleanup offers, the default first. */
-  anthropicModels: ProviderModel[];
-  /** Saves or, with null, removes the API key for `anthropic` or a remote endpoint. */
-  onCredential: (
-    destination: string,
-    secret: string | null,
-  ) => Promise<boolean>;
-  /** Whether a key is saved for the destination, or null when the store cannot say. */
-  credentialSaved: (destination: string) => Promise<boolean | null>;
+  /** The command-line assistants cleanup can use, with whether each is installed. */
+  assistants: Assistant[];
+  /** The models Claude Code cleanup offers, the default first. */
+  claudeModels: AssistantModel[];
 }) {
   const [editingId, setEditingId] = useState(settings.active_profile);
-  const [secret, setSecret] = useState("");
-  const [keySaved, setKeySaved] = useState<boolean | null>(null);
   const profile =
     settings.profiles.find((p) => p.id === editingId) ??
     activeProfile(settings);
@@ -128,70 +121,7 @@ export function Profiles({
   const mini = cleanupModel(models);
   const managedUnsupported =
     profile.enhanced === "managed" && !supports(mini, profile.language);
-  const destination =
-    profile.enhanced === "anthropic"
-      ? "anthropic"
-      : profile.enhanced === "remote"
-        ? cleanup.endpoint
-        : null;
-  // Changing the destination and saving a key each start a new generation. A
-  // key-store answer from an older generation is about a destination or a key
-  // that is no longer shown, so it is dropped.
-  const keyGeneration = useRef(0);
-  useEffect(() => {
-    const generation = ++keyGeneration.current;
-    setKeySaved(null);
-    setSecret("");
-    if (!destination) return;
-    void credentialSaved(destination).then((saved) => {
-      if (keyGeneration.current === generation) setKeySaved(saved);
-    });
-  }, [destination, credentialSaved]);
-  const saveKey = async (value: string | null) => {
-    if (!destination) return;
-    const generation = ++keyGeneration.current;
-    const saved = await onCredential(destination, value);
-    if (saved && keyGeneration.current === generation) {
-      setSecret("");
-      setKeySaved(value !== null);
-    }
-  };
-  const apiKey = (
-    <>
-      <label className="field">
-        API key
-        <input
-          type="password"
-          autoComplete="off"
-          value={secret}
-          onChange={(e) => setSecret(e.target.value)}
-        />
-      </label>
-      {keySaved !== null && (
-        <p className="note">
-          {keySaved ? "API key saved" : "No API key saved"}
-        </p>
-      )}
-      <div className="actions">
-        <button disabled={!secret} onClick={() => void saveKey(secret)}>
-          Save key
-        </button>
-        {keySaved !== false && (
-          <button className="ghost" onClick={() => void saveKey(null)}>
-            Remove key
-          </button>
-        )}
-      </div>
-    </>
-  );
-  const leavesDevice = (provider: string) => (
-    <p>
-      Dictated text leaves this device. {provider} may charge for requests.
-      Protected spans use placeholders, but the transcript can still contain
-      confidential text. Conch sends no audio, source files, vocabulary indexes,
-      or clipboard content.
-    </p>
-  );
+  const assistant = assistants.find((a) => a.id === profile.enhanced);
   const languageName =
     profile.language === "auto"
       ? "Auto-detect"
@@ -321,7 +251,7 @@ export function Profiles({
               title="Enhanced cleanup"
               note={`Basic cleanup always runs. Enhanced cleanup rewrites the transcript with a language model after it.${
                 managedUnsupported
-                  ? ` Managed S1-mini supports English only; Conch uses Basic cleanup for ${languageName}. Claude or an endpoint works in any language.`
+                  ? ` Managed S1-mini supports English only; Conch uses Basic cleanup for ${languageName}. Every other choice works in any language.`
                   : ""
               }`}
             >
@@ -332,9 +262,9 @@ export function Profiles({
               >
                 <option value="disabled">Disabled</option>
                 <option value="managed">Managed S1-mini</option>
-                <option value="anthropic">Claude (Anthropic API)</option>
+                <option value="claude">Claude Code</option>
+                <option value="codex">Codex</option>
                 <option value="local">Local endpoint</option>
-                <option value="remote">Remote endpoint</option>
               </select>
             </Row>
             {profile.enhanced === "managed" && (
@@ -350,48 +280,59 @@ export function Profiles({
                 onDownload={() => onDownload(mini.id)}
               />
             )}
-            {profile.enhanced === "anthropic" && (
-              <>
-                <Row
-                  title="Claude model"
-                  note="Haiku answers fastest and costs least. Every profile that uses Claude shares this model and key."
+            {profile.enhanced === "claude" && (
+              <Row
+                title="Claude model"
+                note="Haiku uses the least of your plan. Every profile that uses Claude Code shares this model."
+              >
+                <select
+                  aria-label="Claude model"
+                  value={cleanup.claude_model}
+                  onChange={(e) =>
+                    updateCleanup({ claude_model: e.target.value })
+                  }
                 >
-                  <select
-                    aria-label="Claude model"
-                    value={cleanup.anthropic_model}
-                    onChange={(e) =>
-                      updateCleanup({ anthropic_model: e.target.value })
-                    }
-                  >
-                    {anthropicModels.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </Row>
-                <div className="callout">
-                  <p>Destination: Anthropic (api.anthropic.com)</p>
-                  {leavesDevice("Anthropic")}
-                  {apiKey}
-                </div>
-              </>
+                  {claudeModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </Row>
             )}
-            {(profile.enhanced === "local" ||
-              profile.enhanced === "remote") && (
+            {assistant && (
+              <div className="callout">
+                <p>
+                  {assistant.installed
+                    ? `${assistant.name} is installed.`
+                    : `${assistant.name} is not installed. Install it and sign in; until then, Conch uses Basic cleanup.`}
+                </p>
+                <p>
+                  Dictated text leaves this device. {assistant.name} sends it to{" "}
+                  {assistant.id === "claude" ? "Anthropic" : "OpenAI"} with your
+                  own sign-in, and it counts toward that account's usage.
+                  Protected spans use placeholders, but the transcript can still
+                  contain confidential text. Conch sends no audio, source files,
+                  vocabulary indexes, or clipboard content.
+                </p>
+                {assistant.id === "codex" && (
+                  <p>
+                    Codex is the slowest choice: expect about 5 to 12 seconds.
+                  </p>
+                )}
+              </div>
+            )}
+            {profile.enhanced === "local" && (
               <>
                 <Row
                   title="Endpoint"
-                  note="Full OpenAI-compatible chat-completions endpoint. Every profile that uses an endpoint shares it."
+                  note="An OpenAI-compatible chat-completions endpoint on this device. Every profile that uses it shares it."
                 >
                   <input
                     aria-label="Endpoint"
                     value={cleanup.endpoint}
                     onChange={(e) =>
-                      updateCleanup({
-                        endpoint: e.target.value,
-                        remote_enabled: false,
-                      })
+                      updateCleanup({ endpoint: e.target.value })
                     }
                     placeholder="http://127.0.0.1:8080/v1/chat/completions"
                   />
@@ -404,25 +345,6 @@ export function Profiles({
                   />
                 </Row>
               </>
-            )}
-            {profile.enhanced === "remote" && (
-              <div className="callout">
-                <p>
-                  Destination: {cleanup.endpoint || "Set an HTTPS endpoint"}
-                </p>
-                {leavesDevice("The provider")}
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={cleanup.remote_enabled}
-                    onChange={(e) =>
-                      updateCleanup({ remote_enabled: e.target.checked })
-                    }
-                  />
-                  Enable remote cleanup for this destination
-                </label>
-                {apiKey}
-              </div>
             )}
             {profile.enhanced !== "disabled" && (
               <p className="note">

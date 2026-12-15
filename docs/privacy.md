@@ -3,20 +3,20 @@
 Basic with no hesitation tokens keeps recognition output after exact mappings.
 Basic with tokens removes configured standalone hesitation tokens and preserves quoted text, excluded terms, mapping output, and exact repository vocabulary.
 Repository corrections remain suggestions until accepted.
-Enhanced uses managed local S1-mini, Claude through the Anthropic API, or an explicitly configured chat-completions endpoint.
+Enhanced uses managed local S1-mini, an assistant you installed (Claude Code or Codex), or a chat-completions endpoint on this device.
 It masks protected spans and checks placeholder order, selected constraint terms, and numeric literals.
 These checks cannot prove semantic equivalence.
 Errors, timeouts, oversized inputs, and failed preservation checks deliver the Basic result.
 Conch does not send a later cleanup response after fallback or cancellation.
 
-Remote cleanup starts disabled.
-Choosing Claude (Anthropic API) in a profile names its destination, `api.anthropic.com`, and the profile shows it with the notice below before the change is saved.
-Enabling a remote endpoint requires confirming its HTTPS destination in the profile.
-Only the masked transcript and a fixed cleanup instruction leave the device.
-The transcript can still contain confidential information, and the provider may charge for requests.
-API keys use the platform credential store and can be removed in Settings.
-Plain HTTP is accepted only for loopback local endpoints.
-Conch never falls back from a local provider to a remote provider.
+Enhanced cleanup starts disabled.
+Claude Code sends the transcript to Anthropic and Codex sends it to OpenAI, under your own account with that provider. The profile says so before you save the choice.
+Only the masked transcript and a fixed cleanup instruction leave Conch. Codex adds its own instructions and your global `AGENTS.md`.
+The transcript can still contain confidential information, and each request counts toward your account's usage.
+Conch runs the assistant without a saved session. Claude Code gets no tools; Codex gets no shell and a read-only sandbox.
+Conch stores no API keys and does not read the assistant's credentials.
+A local endpoint must be on this device.
+Conch never falls back from a local choice to an assistant.
 
 Conch asks GitHub for the newest release's manifest shortly after launch and then every 24 hours.
 The request carries no transcript, audio, setting, or identifier, and GitHub sees the device's IP address.
