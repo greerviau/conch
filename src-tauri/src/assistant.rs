@@ -1,11 +1,16 @@
 //! Enhanced cleanup through a command-line assistant that the user installed and signed in to.
 //! Conch starts the assistant for one request and holds none of its credentials.
+use crate::lock::Locked;
 use serde_json::Value;
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::mpsc::{Receiver, channel},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, channel},
+    },
     time::{Duration, Instant},
 };
 
@@ -59,6 +64,64 @@ pub struct Reply {
     pub text: String,
     pub model_time: Option<Duration>,
 }
+/// An assistant that is running, with every process it starts.
+pub struct Running {
+    child: Mutex<Child>,
+    stopped: AtomicBool,
+}
+impl Running {
+    fn start(command: &mut Command) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Its own process group, which `stop` ends as a whole.
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        hide_window(command);
+        Ok(Self {
+            child: Mutex::new(command.spawn()?),
+            stopped: AtomicBool::new(false),
+        })
+    }
+    fn status(&self) -> std::io::Result<Option<ExitStatus>> {
+        self.child.locked().try_wait()
+    }
+    pub fn exited(&self) -> bool {
+        !matches!(self.status(), Ok(None))
+    }
+    /// Ends the assistant and the processes it started, and returns when it has exited.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let mut child = self.child.locked();
+        // The identifier of an assistant that has exited can belong to another process.
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        #[cfg(unix)]
+        // SAFETY: `killpg` takes no pointers. The child leads this group and has not been reaped.
+        unsafe {
+            libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            let mut tree = Command::new("taskkill");
+            tree.args(["/T", "/F", "/PID", &child.id().to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            hide_window(&mut tree);
+            let _ = tree.status();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+#[cfg(windows)]
+fn hide_window(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
 impl Assistant {
     pub const ALL: [Self; 2] = [Self::Claude, Self::Codex];
     /// The assistant that an Enhanced cleanup choice uses.
@@ -90,7 +153,7 @@ impl Assistant {
             names
                 .iter()
                 .map(|extension| directory.join(self.id()).with_extension(extension))
-                .find(|path| path.is_file())
+                .find(|path| can_run(path))
         })
     }
     /// The command line for one request. Both run without the user's own settings. Claude Code
@@ -140,22 +203,26 @@ impl Assistant {
         arguments.iter().map(|a| (*a).to_owned()).collect()
     }
     /// Sends `text` to the assistant with `system` as its instructions, from `directory`, and
-    /// waits for the reply. `stopped` ends the wait and the assistant. Codex ignores `model`.
+    /// waits for the reply. `started` receives the running assistant, so that another thread can
+    /// stop it, and returns whether to go on. Codex ignores `model`.
     pub fn run(
         self,
         model: &str,
         system: &str,
         text: &str,
         directory: &Path,
-        stopped: &dyn Fn() -> bool,
+        started: &dyn Fn(&Arc<Running>) -> bool,
     ) -> Result<Reply, String> {
         let name = self.name();
         let failed = || format!("{name} cleanup failed; using Basic");
         let executable = self
             .executable()
             .ok_or_else(|| format!("{name} is not installed; using Basic"))?;
-        // An assistant installed with npm is a script that finds `node` through `PATH`.
-        let path = std::env::join_paths(directories()).map_err(|_| failed())?;
+        // An assistant installed with npm is a script that finds `node` through `PATH`. The one
+        // beside it is the version it was installed with.
+        let own = executable.parent().map(Path::to_path_buf);
+        let path = std::env::join_paths(own.into_iter().chain(directories()));
+        let path = path.map_err(|_| failed())?;
         let mut command = Command::new(executable);
         command
             .args(self.arguments(model, system))
@@ -164,35 +231,36 @@ impl Assistant {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
+        let running = Arc::new(Running::start(&mut command).map_err(|_| failed())?);
+        if !started(&running) {
+            running.stop();
         }
-        let mut child = command.spawn().map_err(|_| failed())?;
-        let output = collect(child.stdout.take());
-        let errors = collect(child.stderr.take());
-        if let Some(mut input) = child.stdin.take() {
+        let (input, output, errors) = {
+            let mut child = running.child.locked();
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        };
+        let (output, errors) = (collect(output), collect(errors));
+        if let Some(mut input) = input {
             // An assistant that exits without reading reports why on its output.
             let _ = write!(input, "{TASK}\n<transcript>\n{text}\n</transcript>");
         }
         let start = Instant::now();
         let status = loop {
-            let outcome = if stopped() {
-                Err("Cancelled".into())
-            } else if start.elapsed() > TIMEOUT {
-                Err(format!("{name} cleanup timed out; using Basic"))
-            } else {
-                child.try_wait().map_err(|_| failed())
-            };
-            match outcome {
+            let status = running.status();
+            if running.stopped.load(Ordering::SeqCst) {
+                return Err("Cancelled".into());
+            }
+            match status {
                 Ok(Some(status)) => break status,
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(error);
+                Ok(None) if start.elapsed() <= TIMEOUT => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                outcome => {
+                    running.stop();
+                    return Err(match outcome {
+                        Ok(_) => format!("{name} cleanup timed out; using Basic"),
+                        Err(_) => failed(),
+                    });
                 }
             }
         };
@@ -269,13 +337,30 @@ fn directories() -> Vec<PathBuf> {
             .flatten()
             .map(|version| version.path().join("bin"))
             .collect();
-        versions.sort();
-        found.extend(versions.into_iter().rev());
+        versions.sort_by_key(|path| std::cmp::Reverse(version(path)));
+        found.extend(versions);
     }
     if cfg!(unix) {
         found.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     }
     found
+}
+/// The numbers in a path such as `.../node/v22.1.0/bin`, so that version 22 sorts after 9.
+fn version(path: &Path) -> Vec<u64> {
+    let name = path.parent().and_then(Path::file_name).unwrap_or_default();
+    let name = name.to_string_lossy();
+    let parts = name.split(|c: char| !c.is_ascii_digit());
+    parts.filter_map(|part| part.parse().ok()).collect()
+}
+fn can_run(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    path.is_file()
 }
 pub fn view() -> Vec<AssistantView> {
     Assistant::ALL
@@ -297,7 +382,6 @@ thread_local! {
 pub mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::time::Instant;
 
     /// Installs a fake command that records its arguments and input, then runs `body`.
     /// Only this thread finds it, and it finds no other assistant.
@@ -317,7 +401,7 @@ pub mod tests {
             "Clean it.",
             "hello there",
             dir,
-            &|| false,
+            &|_| true,
         )
     }
     /// The transcript marked as text to clean, so an assistant does not carry out a dictated request.
@@ -421,28 +505,47 @@ pub mod tests {
             run(Assistant::Codex, dir.path()).unwrap_err(),
             "Codex cleanup failed; using Basic"
         );
-        install(dir.path(), "codex", "yes | head -c 200000");
-        assert!(run(Assistant::Codex, dir.path()).is_err(), "endless output");
+        // Both commands succeed, so only the length tells the replies apart.
+        let reply = |length| format!("head -c {length} /dev/zero | tr '\\0' a");
+        install(dir.path(), "codex", &reply(OUTPUT_LIMIT - 1));
+        assert!(run(Assistant::Codex, dir.path()).is_ok());
+        install(dir.path(), "codex", &reply(OUTPUT_LIMIT));
+        assert!(run(Assistant::Codex, dir.path()).is_err(), "too long");
     }
     #[test]
-    fn stopping_ends_the_assistant_at_once() {
+    fn a_file_that_cannot_run_does_not_hide_the_installed_assistant() {
+        let (broken, working) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(broken.path().join("codex"), "not a program").unwrap();
+        install(working.path(), "codex", "true");
+        let directories = vec![broken.path().into(), working.path().into()];
+        TEST_DIRECTORIES.with(|t| *t.borrow_mut() = Some(directories));
+        let found = Assistant::Codex.executable();
+        assert_eq!(found, Some(working.path().join("codex")));
+    }
+    #[test]
+    fn the_newest_node_version_comes_first() {
+        let path = |name: &str| PathBuf::from(format!("/home/me/.nvm/versions/node/{name}/bin"));
+        assert!(version(&path("v22.1.0")) > version(&path("v9.11.2")));
+        assert!(version(&path("v22.10.0")) > version(&path("v22.9.0")));
+    }
+    #[test]
+    fn an_assistant_refused_at_its_start_is_stopped() {
         let dir = tempfile::tempdir().unwrap();
-        install(dir.path(), "claude", "echo $$ > pid; exec sleep 30");
-        let pid = dir.path().join("pid");
+        install(dir.path(), "codex", "sleep 60");
         let start = Instant::now();
-        let error = Assistant::Claude
-            .run("m", "s", "hello", dir.path(), &|| {
-                std::fs::read_to_string(&pid).is_ok_and(|p| p.ends_with('\n'))
-            })
-            .unwrap_err();
-        assert_eq!(error, "Cancelled");
+        let result = Assistant::Codex.run("", "Clean it.", "hello", dir.path(), &|_| false);
+        assert_eq!(result.unwrap_err(), "Cancelled");
         assert!(start.elapsed() < Duration::from_secs(10));
-        let pid = std::fs::read_to_string(&pid).unwrap();
-        let alive = std::process::Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(!alive.success());
+    }
+    #[test]
+    fn an_assistant_runs_with_the_programs_installed_beside_it() {
+        let (other, own) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        install(other.path(), "node", "echo other");
+        install(own.path(), "node", "echo own");
+        install(own.path(), "codex", "node < /dev/null");
+        let directories = vec![other.path().into(), own.path().into()];
+        TEST_DIRECTORIES.with(|t| *t.borrow_mut() = Some(directories));
+        let reply = run(Assistant::Codex, own.path()).unwrap();
+        assert_eq!(reply.text.trim(), "own");
     }
 }

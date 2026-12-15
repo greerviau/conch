@@ -18,7 +18,7 @@ A profile holds the choices a recording uses: the recognition language and model
 A new install has one profile, Default, and with one profile Conch shows no profile anywhere except the Profiles page.
 Settings saved before profiles existed load as the Default profile with the language, model, Enhanced cleanup, selected repositories, and Auto-accept they held.
 On the Profiles page, click + New profile, then set its name, language, model, cleanup, repositories, and Auto-accept, and click Save changes. Duplicate copies a profile, Make active makes it the one recordings use, and Delete profile removes it. The last profile cannot be deleted.
-The shortcut, activation mode, microphone, Automatic paste, hesitation tokens, excluded terms, and the cleanup endpoint stay in Settings and apply to every profile.
+The shortcut, activation mode, microphone, Automatic paste, hesitation tokens, and excluded terms stay in Settings and apply to every profile. The local cleanup endpoint is on the Profiles page and also applies to every profile.
 With more than one profile, switch the active profile from any of these:
 - The Profile card on the Dictation page, which also shows the active profile's model, cleanup, and repositories. Clicking a Context chip there changes that profile's repositories.
 - Profile in the menu bar icon's menu. Its submenu lists the profiles with a check on the active one and ends with Edit Profiles..., which opens the Profiles page.
@@ -77,7 +77,7 @@ If the assistant is not installed or not signed in, Conch uses Basic cleanup and
 In four short dictations each on an M1 Mac, Claude Code took about 1.7 seconds and Codex about 4 to 12. Managed S1-mini is faster, so prefer it for English.
 Claude Code offers a model choice that every profile shares, with Claude Haiku 5.5 as the default. Codex uses GPT-6 Luna.
 Conch runs both without your own settings, but Codex still reads its global `AGENTS.md`, which can affect the result.
-Conch rejects an assistant's reply that loses more than half of the words, and uses Basic cleanup.
+Conch rejects an assistant's reply that loses more than half of the words, changes their order, or adds more than one new word in four, and uses Basic cleanup. One new word is always allowed, so a very short answer to a dictated question can still get through.
 Local endpoint takes an OpenAI-compatible chat-completions endpoint on this device. The endpoint and its model are shared by every profile that uses it.
 Managed S1-mini asks for the 484 MB download; until it is installed, Conch uses Basic cleanup.
 Managed S1-mini supports English only. For any other language and for Auto-detect, Conch uses Basic cleanup, the result status says so, and the profile shows the reason. Every other choice works in every language.

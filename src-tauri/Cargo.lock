@@ -461,6 +461,7 @@ dependencies = [
  "cpal",
  "hound",
  "ignore",
+ "libc",
  "notify",
  "regex",
  "regex-syntax",

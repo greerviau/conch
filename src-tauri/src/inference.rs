@@ -1,6 +1,6 @@
 use crate::lock::Locked;
 use crate::{
-    assistant::Assistant,
+    assistant::{Assistant, Running},
     core::{self, Snapshot},
     languages::{CODES, CODES_99, ENGLISH},
     log,
@@ -28,6 +28,8 @@ pub enum Kind {
 #[derive(Default)]
 pub struct WorkerState {
     using: Vec<Arc<Server>>,
+    /// More than one when a profile switch cleans the recording again.
+    assistants: Vec<Arc<Running>>,
     cancelled: bool,
     /// Prompt and generation time the cleanup model reported for its latest
     /// request, to tell a slow model from slow work around it.
@@ -266,11 +268,17 @@ pub fn reap_orphans(workers: &Path) {
 #[cfg(not(unix))]
 pub fn reap_orphans(_: &Path) {}
 pub fn stop(worker: &Worker) {
-    let using = {
+    let (using, assistants) = {
         let mut state = worker.locked();
         state.cancelled = true;
-        std::mem::take(&mut state.using)
+        (
+            std::mem::take(&mut state.using),
+            std::mem::take(&mut state.assistants),
+        )
     };
+    for assistant in assistants {
+        assistant.stop();
+    }
     for server in using {
         server.stop_for("the recording was cancelled");
     }
@@ -715,12 +723,22 @@ pub fn enhanced(request: CleanupRequest<'_>) -> Result<String, String> {
             .ok_or_else(|| NOT_PRESERVED.to_string())
     };
     if let Some(assistant) = Assistant::from_choice(&snapshot.enhanced) {
-        let reply = assistant.run(&cleanup.claude_model, CLEANUP_SYSTEM, &basic, data, &|| {
-            worker.locked().cancelled
-        })?;
+        let started = |running: &Arc<Running>| {
+            let mut state = worker.locked();
+            state.assistants.retain(|a| !a.exited());
+            state.assistants.push(running.clone());
+            !state.cancelled
+        };
+        let reply = assistant.run(
+            &cleanup.claude_model,
+            CLEANUP_SYSTEM,
+            &basic,
+            data,
+            &started,
+        )?;
         worker.locked().cleanup_model_time = reply.model_time;
         // An assistant can answer a dictated request, or drop the clause that makes it one.
-        if !core::keeps_most_words(&basic, &reply.text) {
+        if !core::keeps_the_words(&basic, &reply.text) {
             return Err(NOT_PRESERVED.into());
         }
         return checked(&reply.text);
@@ -1677,6 +1695,141 @@ Server(("127.0.0.1", port), Handler).serve_forever()
             .unwrap_err();
             assert!(error.contains("preservation checks"), "{error}");
         }
+    }
+    /// The privacy guarantees of a whole request: what leaves Conch, and with which limits.
+    #[cfg(unix)]
+    #[test]
+    fn an_assistant_gets_masked_text_the_chosen_model_and_no_tools_or_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut snapshot = Snapshot::default();
+        snapshot.cleanup.excluded = vec!["Project Heron".into()];
+        snapshot.cleanup.claude_model = "claude-opus-5-5".into();
+        let placeholder = r#"$(grep -o 'CONCHPROTECTED[A-Za-z0-9_]*' input | head -1)"#;
+        let claude = format!(
+            r#"echo "{{\"is_error\":false,\"stop_reason\":\"end_turn\",\"result\":\"Email the {placeholder} notes.\"}}""#
+        );
+        let codex = format!(r#"echo "Email the {placeholder} notes.""#);
+        let isolation: [(&str, &str, &[&str]); 2] = [
+            (
+                "claude",
+                &claude,
+                &[
+                    "--model\nclaude-opus-5-5\n",
+                    "--tools\n\n",
+                    "--strict-mcp-config\n",
+                    "--setting-sources\n\n",
+                    "--no-session-persistence\n",
+                ],
+            ),
+            (
+                "codex",
+                &codex,
+                &[
+                    "--model\ngpt-6-luna\n",
+                    "--ignore-user-config\n",
+                    "--ignore-rules\n",
+                    "--ephemeral\n",
+                    "--sandbox\nread-only\n",
+                    "features.shell_tool=false\n",
+                    "features.unified_exec=false\n",
+                ],
+            ),
+        ];
+        for (choice, reply, expected) in isolation {
+            crate::assistant::tests::install(dir.path(), choice, reply);
+            snapshot.enhanced = choice.into();
+            let result = enhanced_cleanup(CleanupRequest {
+                workers: dir.path(),
+                data: dir.path(),
+                snapshot: &snapshot,
+                raw: "email the Project Heron notes",
+                worker: &new_worker(),
+                cpu: true,
+            });
+            assert_eq!(result.as_deref(), Ok("Email the Project Heron notes."));
+            let read = |name| std::fs::read_to_string(dir.path().join(name)).unwrap();
+            let (arguments, input) = (read("args"), read("input"));
+            for argument in expected {
+                assert!(arguments.contains(argument), "{choice} {argument:?}");
+            }
+            assert!(!arguments.contains("Heron") && !arguments.contains("email the"));
+            assert!(input.contains("email the CONCHPROTECTED") && !input.contains("Heron"));
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_cancelled_before_cleanup_starts_no_assistant() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::assistant::tests::install(dir.path(), "codex", "echo 'Hello there.'");
+        let request = |worker: &Worker| {
+            enhanced_cleanup(CleanupRequest {
+                workers: dir.path(),
+                data: dir.path(),
+                snapshot: &Snapshot {
+                    enhanced: "codex".into(),
+                    ..Default::default()
+                },
+                raw: "hello there",
+                worker,
+                cpu: true,
+            })
+        };
+        let worker = new_worker();
+        stop(&worker);
+        assert_eq!(request(&worker).unwrap_err(), "Cancelled");
+        assert!(!dir.path().join("args").exists());
+        assert!(request(&new_worker()).is_ok());
+        assert!(dir.path().join("args").exists());
+    }
+    /// Quitting calls `stop` and then exits, so nothing is left to end the assistant later.
+    #[cfg(unix)]
+    #[test]
+    fn stopping_ends_the_assistant_and_its_children_before_it_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let worker = new_worker();
+        let (running, start) = (worker.clone(), Instant::now());
+        let request = std::thread::spawn(move || {
+            let body = "sleep 60 & echo $! > child; echo $$ > own; wait";
+            crate::assistant::tests::install(&path, "codex", body);
+            enhanced_cleanup(CleanupRequest {
+                workers: &path,
+                data: &path,
+                snapshot: &Snapshot {
+                    enhanced: "codex".into(),
+                    ..Default::default()
+                },
+                raw: "hello there",
+                worker: &running,
+                cpu: true,
+            })
+        });
+        let pid = |name: &str| loop {
+            let text = std::fs::read_to_string(dir.path().join(name)).unwrap_or_default();
+            if text.ends_with('\n') {
+                return text.trim().to_owned();
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "{name}");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let alive = |pid: &str| {
+            let mut check = Command::new("kill");
+            check.args(["-0", pid]).stderr(Stdio::null());
+            check.status().unwrap().success()
+        };
+        let (own, child) = (pid("own"), pid("child"));
+        stop(&worker);
+        assert!(!alive(&own), "the assistant outlived stop");
+        let stopped = Instant::now();
+        while alive(&child) && stopped.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let survived = alive(&child);
+        if survived {
+            let _ = Command::new("kill").arg(&child).status();
+        }
+        assert!(!survived, "a child of the assistant outlived stop");
+        assert_eq!(request.join().unwrap().unwrap_err(), "Cancelled");
     }
     /// Behavior table row "Managed S1-mini cleanup".
     #[test]

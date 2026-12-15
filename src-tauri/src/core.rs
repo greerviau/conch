@@ -841,7 +841,7 @@ pub fn validate_enhanced(before: &str, after: &str, masked: &Masked) -> Option<S
     .unwrap();
     let extract = |s: &str| {
         constraints
-            .find_iter(s)
+            .find_iter(&straight_apostrophes(s))
             .map(|m| m.as_str().to_lowercase())
             .collect::<Vec<_>>()
     };
@@ -851,19 +851,42 @@ pub fn validate_enhanced(before: &str, after: &str, masked: &Masked) -> Option<S
     masked.restore(after)
 }
 
-/// Whether `after` still has at least half of the distinct words of `before`. A character of a
-/// script written without spaces counts as a word.
-pub fn keeps_most_words(before: &str, after: &str) -> bool {
+/// Whether `after` is `before` cleaned: at least half of the words are left, in their order, and
+/// at most one word in four is new. One new word is always allowed, for a corrected word in a
+/// short text. A repeated word counts once, and a character of a script written without spaces
+/// counts as a word.
+pub fn keeps_the_words(before: &str, after: &str) -> bool {
     static WORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         let unspaced = r"\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}";
         regex::Regex::new(&format!(r"[{unspaced}]|[\p{{L}}\p{{N}}_'&&[^{unspaced}]]+")).unwrap()
     });
-    let words = |text: &str| -> std::collections::HashSet<String> {
-        let text = text.to_lowercase();
-        WORD.find_iter(&text).map(|m| m.as_str().into()).collect()
+    let words = |text: &str| -> Vec<String> {
+        let text = straight_apostrophes(text).to_lowercase();
+        let mut words: Vec<_> = WORD.find_iter(&text).map(|m| m.as_str().into()).collect();
+        words.dedup();
+        words
     };
     let (before, after) = (words(before), words(after));
-    before.intersection(&after).count() * 2 >= before.len()
+    // The length of the longest common subsequence, one row at a time.
+    let mut kept = vec![0; after.len() + 1];
+    for word in &before {
+        let mut diagonal = 0;
+        for (i, other) in after.iter().enumerate() {
+            let above = kept[i + 1];
+            kept[i + 1] = if word == other {
+                diagonal + 1
+            } else {
+                above.max(kept[i])
+            };
+            diagonal = above;
+        }
+    }
+    let kept = kept[after.len()];
+    kept * 2 >= before.len() && after.len() - kept <= (after.len() / 4).max(1)
+}
+/// Models often write a curly apostrophe where the transcript has a straight one.
+fn straight_apostrophes(text: &str) -> String {
+    text.replace('\u{2019}', "'")
 }
 pub fn edit_result(result: &mut ResultText, text: String) {
     result.edits.retain_mut(|edit| {
@@ -1683,8 +1706,21 @@ mod tests {
         assert_eq!(r.suggestions[0].candidates[0].text, "maxGroups");
     }
     #[test]
-    fn cleaning_keeps_most_words_and_an_answer_or_a_lost_clause_does_not() {
+    fn cleaning_keeps_the_words_and_an_answer_or_a_lost_clause_does_not() {
         for (before, after) in [
+            (
+                "i don't think it's ready",
+                "I don\u{2019}t think it\u{2019}s ready.",
+            ),
+            ("no no no no yes", "No, yes."),
+            (
+                "i'm gonna go to the store and then we gotta fix the login bug because it's blocking everyone",
+                "I'm going to go to the store, and then we've got to fix the login bug because it's blocking everyone.",
+            ),
+            (
+                "lets meet on tuesday wait on wednesday at noon in the big room",
+                "Let's meet on Wednesday at noon in the big room.",
+            ),
             (
                 "so can you uh send me the the notes",
                 "Can you send me the notes?",
@@ -1696,7 +1732,7 @@ mod tests {
             ),
             ("", ""),
         ] {
-            assert!(keeps_most_words(before, after), "{before}");
+            assert!(keeps_the_words(before, after), "{before}");
         }
         for (before, after) in [
             (
@@ -1707,9 +1743,26 @@ mod tests {
                 "can you write me a haiku about the login page",
                 "Login page glows soft, a password waits in silence",
             ),
+            (
+                "what is the capital of france",
+                "The capital of France is Paris.",
+            ),
+            ("send the report to anna", "Anna, to the report, send."),
+            (
+                "write a short note to the team about the release",
+                "Write a short note to the team about the release. Hi team, the release is out today.",
+            ),
         ] {
-            assert!(!keeps_most_words(before, after), "{before}");
+            assert!(!keeps_the_words(before, after), "{before}");
         }
+    }
+    #[test]
+    fn a_typographic_apostrophe_keeps_a_negation() {
+        let masked = mask("don't push it", &Snapshot::default());
+        assert_eq!(
+            validate_enhanced("don't push it", "Don\u{2019}t push it.", &masked).as_deref(),
+            Some("Don\u{2019}t push it.")
+        );
     }
     #[test]
     fn claude_cleanup_defaults_to_haiku() {
