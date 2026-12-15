@@ -250,10 +250,11 @@ function Step({ done, number }: { done: boolean; number: number }) {
 /**
  * Keys that need Command, Control, or Alt. A registered shortcut takes its key from every
  * app, so one of these alone would stop the user typing. Caps Lock toggles instead of
- * reporting a press and a release.
+ * reporting a press and a release. global-hotkey registers the wrong key for the last three:
+ * on Windows Enter for NumpadEnter and E for NumpadEqual, on X11 F1 for NumLock.
  */
 const NEEDS_MODIFIER =
-  /^(Key[A-Z]|Digit\d|Space|Enter|Tab|Backspace|CapsLock|Minus|Equal|Bracket(Left|Right)|(Intl)?Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|Intl(Ro|Yen))$/;
+  /^(Key[A-Z]|Digit\d|Space|Enter|Tab|Backspace|CapsLock|Minus|Equal|Bracket(Left|Right)|(Intl)?Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|Intl(Ro|Yen)|NumpadEnter|NumpadEqual|NumLock)$/;
 export function ShortcutRecorder({
   value,
   onChange,
@@ -364,6 +365,7 @@ export function ShortcutRecorder({
           if (
             capturing &&
             chord.current &&
+            (chord.current.includes("+") || e.code === chord.current) &&
             !e.ctrlKey &&
             !e.metaKey &&
             !e.altKey &&

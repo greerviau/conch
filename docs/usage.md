@@ -114,7 +114,7 @@ If a repository suggestion appears for a phrase you say often, choose Accept and
 To skip the review step, turn on Auto-accept in a profile. Conch then replaces a heard phrase with the identifier it sounds like whenever the words match one indexed spelling, so the pasted text contains the symbol name. A phrase that matches several different spellings, overlaps another suggestion, or conflicts with mappings still waits for review. Each replacement is listed under Accepted edits with an Undo button; Undo changes the result in Conch only, so copy it again to replace text that was already pasted. Auto-accept is off by default, and a wrong match is possible because the matching is by sound.
 The default shortcut is Command-or-Control + Shift + Space in push-to-talk mode.
 In Settings, click Change shortcut and press a key, such as F5, or a key combination.
-Keys that type or edit text (letters, digits, punctuation, Space, Enter, Tab, and Backspace) and Caps Lock need Command, Control, or Alt, because Conch takes the shortcut's key from every other app. Number pad keys work alone.
+Keys that type or edit text (letters, digits, punctuation, Space, Enter, Tab, and Backspace) need Command, Control, or Alt, because Conch takes the shortcut's key from every other app. So do Caps Lock, Num Lock, and the number pad's Enter and = keys. The other number pad keys work alone.
 A modifier key alone, such as Right Option or Fn, cannot be the shortcut.
 On a Mac keyboard, hold Fn with F1 to F12 unless "Use F1, F2, etc. keys as standard function keys" is on in System Settings.
 Conch pauses its registered shortcut during capture and ignores repeat events.

@@ -372,6 +372,9 @@ describe("shortcut capture", () => {
     ["Backspace", {}],
     ["Slash", {}],
     ["CapsLock", {}],
+    ["NumLock", {}],
+    ["NumpadEnter", {}],
+    ["NumpadEqual", {}],
   ])("refuses %s with %o held and keeps capturing", async (code, held) => {
     const change = vi.fn();
     render(<ShortcutRecorder value="Control+Space" onChange={change} />);
@@ -387,6 +390,20 @@ describe("shortcut capture", () => {
     expect(change).not.toHaveBeenCalled();
     fireEvent.keyDown(capture, { code: "F6" });
     expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.keyUp(capture, { code: "F6" });
+    await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith("F6"));
+  });
+  it("waits for the release of the single key it shows", async () => {
+    const change = vi.fn();
+    render(<ShortcutRecorder value="Control+Space" onChange={change} />);
+    fireEvent.click(screen.getByRole("button", { name: /change shortcut/i }));
+    const capture = await screen.findByRole("button", {
+      name: /press.*shortcut/i,
+    });
+    fireEvent.keyDown(capture, { code: "F5" });
+    fireEvent.keyDown(capture, { code: "F6" });
+    fireEvent.keyUp(capture, { code: "F5" });
+    expect(capture.textContent).toBe("Release F6 to use it");
     fireEvent.keyUp(capture, { code: "F6" });
     await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith("F6"));
   });
