@@ -12,7 +12,7 @@ Vocabulary in the sidebar, then a tab.
 
 Click the button `Vocabulary`, then `Mappings`, `Repositories`, or `Cleanup words`.
 `Add mapping` puts the cursor in the new `Spoken phrase`: type it, press Tab, type the replacement, and click `Save changes`. Confirm `mappings` in the database.
-Add about 14 mappings to make the list scroll, then compare the frames of the `Vocabulary` heading and `Add mapping` before and after `app.scroll`.
+`scripts/scroll.js` adds enough mappings to make the list scroll and checks that only the list moves.
 
 ## Gotchas
 

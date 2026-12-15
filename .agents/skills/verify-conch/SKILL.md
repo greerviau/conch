@@ -11,12 +11,13 @@ The recipe runs on macOS and drives the window through accessibility with [Cua D
 ## Launch
 
 ```sh
-export CONCH_VERIFY_DIR=$(mktemp -d)
-.agents/skills/verify-conch/scripts/launch.sh
+CONCH_VERIFY_DIR=$(.agents/skills/verify-conch/scripts/launch.sh)
+export CONCH_VERIFY_DIR
 ```
 
 It builds a debug copy with the identifier `app.conch.verify`, so its data directory is separate from an installed Conch and both can run at once. It is ready when the script prints `ready`, the process ID, and the window ID.
-The launch stops if that data directory already exists, because another run may own it.
+The script makes the run directory, prints its path, and records it as the owner of the data directory.
+A launch stops when that data directory exists, and one that fails removes it again.
 
 The copy registers the default shortcut too, so avoid pressing Command + Shift + Space while it runs.
 
@@ -27,6 +28,8 @@ The copy registers the default shortcut too, so avoid pressing Command + Shift +
 ```
 
 It returns the window's headings and status. A fresh copy shows Dictation and Setup needed.
+
+`scripts/scroll.js`, run the same way, checks that a long mapping list scrolls while the page's heading, tabs, and Add mapping stay in place. Unit tests cannot check that, because jsdom has no layout. Run it after a change to `src/style.css`.
 
 ## Drive
 
@@ -60,4 +63,4 @@ Write screenshots and script output to a directory outside the checkout and outs
 .agents/skills/verify-conch/scripts/stop.sh
 ```
 
-It stops the recorded process after checking that it is still the debug copy, then removes the copy's data directory and `CONCH_VERIFY_DIR`.
+It stops the recorded process, then removes the copy's data directory and `CONCH_VERIFY_DIR`. It refuses, and removes nothing, when the data directory belongs to another run or the process is not the debug copy.

@@ -99,9 +99,13 @@ export function History({
         <Row
           title="Keep history"
           note={
-            keep
-              ? "Conch saves each delivered result and its raw transcript on this device, up to 500. The file is not encrypted."
-              : "New results are not saved. Conch keeps only the latest one, in memory."
+            keep !== enabled
+              ? enabled
+                ? "Conch still saves each result. Save changes to turn history off."
+                : "New results are not saved yet. Save changes to turn history on."
+              : enabled
+                ? "Conch saves each delivered result and its raw transcript on this device, up to 500. The file is not encrypted."
+                : "New results are not saved. Conch keeps only the latest one, in memory."
           }
         >
           <Toggle
@@ -158,7 +162,7 @@ export function History({
           {page && total === 0 ? (
             <p className="empty-note">No matches</p>
           ) : (
-            <Scroll key={shown}>
+            <Scroll key={`${shown} ${query}`}>
               <div className="list">
                 {page?.items.map((entry) => (
                   <div className="entry" key={entry.id}>

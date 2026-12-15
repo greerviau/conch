@@ -382,7 +382,8 @@ kbd {
 .light.processing {
   background: var(--warn);
 }
-/* Only .scroll moves. The space beside it belongs to it, so the scroll bar sits
+/* Only .scroll moves, unless the window is too short for the controls and a few
+   rows; then the page scrolls too. The space beside it belongs to it, so the scroll bar sits
    at the window's edge and focus rings are not cut off. Its content has the width
    of the controls above it, whether or not the scroll bar takes up space. */
 .page {
@@ -394,13 +395,19 @@ kbd {
   min-width: 0;
   min-height: 0;
   padding: 32px var(--end) 24px var(--start);
+  overflow: hidden auto;
+}
+.page > *,
+:is(.history, .logs, .terms) > * {
+  flex: none;
 }
 .history,
 .logs,
 .terms {
   display: contents;
 }
-.scroll {
+.page .scroll {
+  flex: 0 1 auto;
   min-height: 0;
   margin: -4px calc(-1 * var(--end)) 0 calc(-1 * var(--start));
   padding: 4px 0 4px var(--start);
@@ -410,9 +417,7 @@ kbd {
   width: calc(100vw - var(--rail-width) - var(--start) - var(--end));
 }
 /* An edge for content to slide under, where the controls above draw none. */
-:is(.intro, .terms-tools, .active-profile)
-  + .scroll:not(:has(.mapping))
-  > div::before {
+:is(.intro, .terms-tools, .active-profile) + .scroll > div::before {
   content: "";
   position: sticky;
   top: -4px;
@@ -421,7 +426,7 @@ kbd {
   height: 1px;
   background: var(--line);
 }
-.subpages + .scroll {
+.page .subpages + .scroll {
   margin-top: -24px;
   padding-top: 24px;
 }
@@ -634,11 +639,16 @@ pre {
   gap: 12px 16px;
   margin-top: 24px;
 }
-.active-profile + .scroll {
+.page .active-profile + .scroll {
   margin-top: 24px;
 }
 .active-profile + .scroll > div > .card:first-child {
   margin-top: 24px;
+}
+.result-head {
+  margin-top: 24px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
 }
 .active-profile select {
   flex: none;
@@ -651,22 +661,35 @@ pre {
 .active-profile b {
   font-weight: 610;
 }
+/* Three rows at most, so many repositories leave room for the result. */
 .chips {
   display: flex;
   flex: 1 0 100%;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-height: 120px;
+  margin: -4px;
+  padding: 4px;
+  overflow-y: auto;
 }
 .chip {
   display: flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
   min-height: 32px;
   padding: 4px 12px 4px 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
   cursor: pointer;
+}
+.chip span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .chip:has(input:checked) {
   background: var(--tint);
@@ -691,10 +714,10 @@ pre {
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
-.card details {
+.last-result details {
   margin-top: 12px;
 }
-.card details h3 {
+.last-result details h3 {
   margin: 16px 0 8px;
 }
 .review {
@@ -915,6 +938,7 @@ pre {
 .meta b {
   display: block;
   font-weight: 610;
+  overflow-wrap: anywhere;
 }
 .path {
   display: block;
@@ -982,6 +1006,8 @@ pre {
   color: var(--muted);
 }
 .crumb {
+  align-self: flex-start;
+  max-width: 100%;
   background: none;
   border: 0;
   padding: 0;
@@ -989,6 +1015,9 @@ pre {
   color: var(--muted);
 }
 .crumb b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text);
   font-weight: 610;
 }
@@ -1169,12 +1198,12 @@ details.log[open] > summary .msg::after {
   border-bottom: 1px solid var(--line);
 }
 .mapping.head {
-  position: sticky;
-  top: -4px;
-  z-index: 2;
   padding: 8px 0;
-  background: var(--surface);
   color: var(--muted);
+}
+.page .mapping.head + .scroll {
+  margin-top: 0;
+  padding-top: 0;
 }
 .mapping.off input,
 .mapping.off select {
@@ -1204,17 +1233,39 @@ details.log[open] > summary .msg::after {
   padding-bottom: 16px;
   border-bottom: 1px solid var(--line);
 }
+/* About two rows and a half, so many profiles leave room for the editor. */
 .profile-list > div {
-  display: flex;
-  flex-wrap: wrap;
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 232px), 1fr));
   gap: 8px;
   min-width: 0;
+  max-height: 152px;
+  margin: -4px;
+  padding: 4px;
+  overflow-y: auto;
 }
 .profile-list > div button {
-  max-width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, auto) 1fr;
+  align-items: baseline;
+  align-content: start;
+  gap: 0 8px;
+  padding: 8px 12px;
   border-color: transparent;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  text-align: left;
+}
+.profile-list > div button :is(b, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.profile-list > div button b {
+  font-weight: 610;
+}
+.profile-list > div button small {
+  grid-column: 1 / -1;
+  font-size: 13px;
+  font-weight: 400;
 }
 .profile-list > div button[aria-pressed="true"] {
   background: var(--tint);
@@ -1240,12 +1291,17 @@ details.log[open] > summary .msg::after {
   min-height: 40px;
   cursor: pointer;
 }
+.repolist label > span:not(.rmeta) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .repolist .rmeta {
+  flex: none;
   margin-left: auto;
   color: var(--muted);
 }
 .profile-actions {
-  margin-top: 24px;
+  padding-top: 16px;
 }
 
 /* Unsaved changes */
@@ -1503,30 +1559,41 @@ body.overlay-surface {
     padding-top: 24px;
   }
 }
-/* Too little room to keep the controls in view: the page scrolls as a whole. */
-@media (max-width: 640px), (max-height: 600px) {
+@media (max-height: 720px) {
   .page {
-    display: block;
-    overflow-y: auto;
+    padding: 16px var(--end) 16px var(--start);
   }
-  .scroll {
-    overflow: visible;
+  .page-head,
+  .subpages {
+    margin-bottom: 16px;
   }
-  .scroll > div {
-    width: auto;
-    margin-right: var(--end);
+  .page .subpages + .scroll {
+    margin-top: -16px;
+    padding-top: 16px;
   }
-  .mapping.head {
-    position: static;
+  .page .scroll {
+    min-height: 160px;
   }
+  .recorder {
+    padding: 12px 0;
+  }
+  .active-profile,
+  .result-head,
   .savebar {
-    position: sticky;
-    bottom: 0;
-    z-index: 5;
+    margin-top: 12px;
+  }
+  .chips {
+    max-height: 80px;
+  }
+  .profile-list > div {
+    max-height: 88px;
   }
 }
 @media (max-width: 640px) {
-  button {
+  .page .scroll {
+    min-height: 240px;
+  }
+  .app button {
     max-width: 100%;
     white-space: normal;
   }

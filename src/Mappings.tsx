@@ -55,16 +55,16 @@ export function Mappings({
         </div>
       ) : (
         <>
+          <div className="mapping head" aria-hidden="true">
+            <span />
+            <span>You say</span>
+            <span />
+            <span>Conch writes</span>
+            <span>Scope</span>
+            <span />
+          </div>
           <Scroll>
             <div ref={list}>
-              <div className="mapping head" aria-hidden="true">
-                <span />
-                <span>You say</span>
-                <span />
-                <span>Conch writes</span>
-                <span>Scope</span>
-                <span />
-              </div>
               {mappings.map((m, i) => (
                 <div className={`mapping${m.enabled ? "" : " off"}`} key={i}>
                   <Toggle

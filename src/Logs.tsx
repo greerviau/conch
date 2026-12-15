@@ -223,7 +223,10 @@ export function Logs({
           {page && total === 0 ? (
             <p className="empty-note">No matches</p>
           ) : (
-            <Scroll key={shown} label="Log entries">
+            <Scroll
+              key={`${shown} ${level} ${source} ${query}`}
+              label="Log entries"
+            >
               <div className="list">
                 {page?.items.map((entry, i) => {
                   const [tone, label] = LABELS[entry.level];

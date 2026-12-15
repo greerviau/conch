@@ -1567,12 +1567,12 @@ pub fn shortcut_capture(
 }
 
 #[tauri::command]
-pub fn repair_accessibility(state: State<'_, AppState>) -> Result<(), String> {
+pub fn repair_accessibility(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let inner = state.inner.locked();
     if inner.session.phase != Phase::Idle || inner.downloading || inner.capturing_shortcut {
         return Err("Finish active work before repairing Accessibility access".into());
     }
-    platform::repair_accessibility()
+    platform::repair_accessibility(&app.config().identifier)
 }
 #[tauri::command]
 pub fn restart_for_accessibility(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {

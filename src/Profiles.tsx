@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   LanguageMenu,
   ModelStatus,
@@ -83,10 +83,19 @@ export function Profiles({
   claudeModels: AssistantModel[];
 }) {
   const [editingId, setEditingId] = useState(settings.active_profile);
+  // A profile added here opens with the cursor in its name.
+  const [addedId, setAddedId] = useState<string>();
   const profile =
     settings.profiles.find((p) => p.id === editingId) ??
     activeProfile(settings);
   const active = activeProfile(settings).id;
+  const list = useRef<HTMLDivElement>(null);
+  // An added profile goes below the ones on screen, so the list scrolls to it.
+  useEffect(() => {
+    list.current
+      ?.querySelector("[aria-pressed=true]")
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [profile.id]);
   const update = (patch: Partial<Profile>) =>
     onChange({
       ...settings,
@@ -101,6 +110,7 @@ export function Profiles({
     const added: Profile = { ...from, id: crypto.randomUUID(), name };
     onChange({ ...settings, profiles: [...settings.profiles, added] });
     setEditingId(added.id);
+    setAddedId(added.id);
   };
   const remove = () => {
     const profiles = settings.profiles.filter((p) => p.id !== profile.id);
@@ -136,15 +146,19 @@ export function Profiles({
         icon, or on the recording indicator.
       </p>
       <div className="profile-list">
-        <div role="group" aria-label="Profiles">
+        <div role="group" aria-label="Profiles" ref={list}>
           {settings.profiles.map((p) => (
             <button
               key={p.id}
               aria-pressed={p.id === profile.id}
-              onClick={() => setEditingId(p.id)}
+              onClick={() => {
+                setEditingId(p.id);
+                setAddedId(undefined);
+              }}
             >
-              {p.name || "Unnamed profile"}
+              <b>{p.name || "Unnamed profile"}</b>
               {p.id === active && <span className="badge">Active</span>}
+              <small>{profileSummary(p, models)}</small>
             </button>
           ))}
         </div>
@@ -166,11 +180,12 @@ export function Profiles({
           Add profile
         </button>
       </div>
-      <Scroll>
+      <Scroll key={profile.id}>
         <div className="rows">
           <Row title="Name">
             <input
               aria-label="Profile name"
+              autoFocus={profile.id === addedId}
               value={profile.name}
               onChange={(e) => update({ name: e.target.value })}
             />
@@ -398,27 +413,27 @@ export function Profiles({
             />
           </Row>
         </div>
-        <div className="actions profile-actions">
-          {profile.id !== active && (
-            <button
-              onClick={() =>
-                onChange({ ...settings, active_profile: profile.id })
-              }
-            >
-              Make active
-            </button>
-          )}
-          <button onClick={() => add(profile, `${profile.name} copy`)}>
-            Duplicate
-          </button>
-          <span className="spacer" />
-          {settings.profiles.length > 1 && (
-            <button className="ghost danger-text" onClick={remove}>
-              Delete profile
-            </button>
-          )}
-        </div>
       </Scroll>
+      <div className="actions profile-actions">
+        {profile.id !== active && (
+          <button
+            onClick={() =>
+              onChange({ ...settings, active_profile: profile.id })
+            }
+          >
+            Make active
+          </button>
+        )}
+        <button onClick={() => add(profile, `${profile.name} copy`)}>
+          Duplicate
+        </button>
+        <span className="spacer" />
+        {settings.profiles.length > 1 && (
+          <button className="ghost danger-text" onClick={remove}>
+            Delete profile
+          </button>
+        )}
+      </div>
     </>
   );
 }

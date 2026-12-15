@@ -599,7 +599,9 @@ it("says History is off on the History page and keeps the switch off the Setting
 });
 it("opens the logs inside Settings", async () => {
   render(<App />);
-  await go("Settings", "Logs");
+  await go("Settings");
+  const tabs = screen.getByRole("navigation", { name: "Settings pages" });
+  fireEvent.click(within(tabs).getByRole("button", { name: "Logs" }));
   expect(
     await screen.findByText(/never contain audio, transcripts, result text/),
   ).toBeTruthy();
@@ -850,10 +852,17 @@ it("keeps one save bar across the Vocabulary tabs", async () => {
   expect(screen.getByText("No mappings yet")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Save mappings" })).toBeNull();
   await go("Add mapping");
+  fireEvent.change(screen.getByLabelText("Spoken phrase"), {
+    target: { value: "git hub" },
+  });
   expect(screen.getByText("Unsaved changes")).toBeTruthy();
   await go("Repositories");
   expect(screen.getByText("Unsaved changes")).toBeTruthy();
   expect(screen.getByText("No repositories yet")).toBeTruthy();
+  await go("Mappings");
+  expect(
+    (screen.getByLabelText("Spoken phrase") as HTMLInputElement).value,
+  ).toBe("git hub");
   await go("Discard changes");
   expect(screen.queryByText("Unsaved changes")).toBeNull();
 });
@@ -896,6 +905,124 @@ it("keeps the page controls out of the list that scrolls", async () => {
   expect(settings.contains(screen.getByRole("button", { name: "Logs" }))).toBe(
     false,
   );
+});
+it("keeps the recording and result controls out of the part of Dictation that scrolls", async () => {
+  install("tiny.en", "silero-vad");
+  view.accessibility = true;
+  view.microphone = "granted";
+  view.result = suggestionResult(false);
+  render(<App />);
+  const result = await screen.findByLabelText("Editable result");
+  const scroll = result.closest(".scroll")!;
+  expect(scroll).toBeTruthy();
+  for (const name of ["Copy result", "Start recording"])
+    expect(scroll.contains(screen.getByRole("button", { name }))).toBe(false);
+});
+it("keeps the recording controls above the setup steps that scroll", async () => {
+  render(<App />);
+  const start = await screen.findByRole("button", { name: "Start recording" });
+  expect(start.closest(".scroll")).toBeNull();
+  expect(
+    screen
+      .getByRole("button", { name: "Enable microphone" })
+      .closest(".scroll"),
+  ).toBeTruthy();
+});
+it("keeps the profile actions out of the editor that scrolls", async () => {
+  view.settings.profiles.push({
+    ...view.settings.profiles[0],
+    id: "b",
+    name: "Second",
+  });
+  render(<App />);
+  await openProfiles();
+  fireEvent.click(screen.getByRole("button", { name: /^Second/ }));
+  const editor = screen.getByLabelText("Profile name").closest(".scroll")!;
+  expect(editor).toBeTruthy();
+  for (const name of ["Make active", "Duplicate", "Delete profile"])
+    expect(editor.contains(screen.getByRole("button", { name }))).toBe(false);
+});
+it("starts the editor at the name of a profile it adds", async () => {
+  render(<App />);
+  await openProfiles();
+  for (const [button, name] of [
+    ["Duplicate", "Default copy"],
+    ["Add profile", "New profile"],
+  ]) {
+    screen.getByLabelText("Profile name").closest(".scroll")!.scrollTop = 400;
+    await go(button);
+    const field = screen.getByLabelText("Profile name") as HTMLInputElement;
+    expect(field.value).toBe(name);
+    expect(document.activeElement).toBe(field);
+    expect(field.closest(".scroll")!.scrollTop).toBe(0);
+  }
+});
+it("summarizes each profile where you pick the one to edit", async () => {
+  view.settings.profiles.push({
+    ...view.settings.profiles[0],
+    id: "b",
+    name: "Second",
+    enhanced: "claude",
+    repositories: ["r"],
+  });
+  render(<App />);
+  await openProfiles();
+  const list = within(screen.getByRole("group", { name: "Profiles" }));
+  expect(
+    list.getByText("Tiny (English), Basic only, No repositories"),
+  ).toBeTruthy();
+  expect(
+    list.getByText("Tiny (English), Claude Code, 1 repository"),
+  ).toBeTruthy();
+});
+it("moves focus to the way back when Profiles opens and to the link that opened it when it closes", async () => {
+  render(<App />);
+  await openProfiles();
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Back to Dictation" }),
+  );
+  await go("Back to Dictation");
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Edit profiles" }),
+  );
+  await go("Vocabulary", "Dictation");
+  expect(document.activeElement).not.toBe(
+    screen.getByRole("button", { name: "Edit profiles" }),
+  );
+});
+it("starts each page at its top", async () => {
+  render(<App />);
+  const main = (
+    await screen.findByRole("heading", { level: 1, name: "Dictation" })
+  ).closest("main")!;
+  for (const path of [
+    ["Vocabulary"],
+    ["Repositories"],
+    ["Settings"],
+    ["Logs"],
+  ]) {
+    main.scrollTop = 300;
+    await go(...path);
+    expect(main.scrollTop).toBe(0);
+  }
+});
+it("says where the transcript goes only when the assistant is installed", async () => {
+  view.settings.profiles[0].enhanced = "codex";
+  const first = render(<App />);
+  expect(
+    await screen.findByText(
+      "Codex is not installed, so Basic cleanup runs. Speech and cleanup stay on this device.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(/goes to OpenAI/)).toBeNull();
+  first.unmount();
+  view.assistants[1].installed = true;
+  render(<App />);
+  expect(
+    await screen.findByText(
+      "Speech stays on this device. The transcript goes to OpenAI.",
+    ),
+  ).toBeTruthy();
 });
 it("opens the Profiles page from the menu bar icon and goes back to Dictation", async () => {
   render(<App />);
@@ -1598,10 +1725,14 @@ it("adds, renames, activates, and deletes profiles on the Profiles page", async 
   const shown = () =>
     within(list)
       .getAllByRole("button")
-      .map((b) => [b.textContent, b.getAttribute("aria-pressed")]);
+      .map((b) => [
+        b.querySelector("b")!.textContent,
+        within(b).queryByText("Active") !== null,
+        b.getAttribute("aria-pressed"),
+      ]);
   expect(shown()).toEqual([
-    ["Default", "false"],
-    ["WritingActive", "true"],
+    ["Default", false, "false"],
+    ["Writing", true, "true"],
   ]);
   const saved = await savedSettings();
   expect(saved.profiles.map((p) => [p.name, p.enhanced])).toEqual([
@@ -1610,7 +1741,7 @@ it("adds, renames, activates, and deletes profiles on the Profiles page", async 
   ]);
   expect(saved.active_profile).toBe(saved.profiles[1].id);
   fireEvent.click(screen.getByRole("button", { name: "Delete profile" }));
-  expect(shown()).toEqual([["DefaultActive", "true"]]);
+  expect(shown()).toEqual([["Default", true, "true"]]);
 });
 it("keeps recognition, Enhanced cleanup, and Auto-accept off the Settings page", async () => {
   render(<App />);

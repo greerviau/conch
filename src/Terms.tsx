@@ -132,7 +132,7 @@ export function RepositoryTerms({
         </p>
       ) : (
         <>
-          <Scroll key={shown} label="Terms">
+          <Scroll key={`${shown} ${kind} ${query}`} label="Terms">
             <div className="list">
               {page?.items.map((term, i) => (
                 <div className="term" key={`${shown}-${i}`}>

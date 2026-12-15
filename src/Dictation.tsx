@@ -3,14 +3,23 @@ import { profileSummary } from "./Profiles";
 import { shortcutLabel } from "./Setup";
 import { Mic, Sliders, Stop } from "./icons";
 import { PageHead, Scroll } from "./ui";
-import { activeProfile, folderName, type Profile, type View } from "./types";
+import {
+  activeProfile,
+  folderName,
+  type Assistant,
+  type Profile,
+  type View,
+} from "./types";
 
 /** Where the text of a recording goes while Conch cleans it. */
-function destination(profile: Profile) {
-  const company = { claude: "Anthropic", codex: "OpenAI" }[profile.enhanced];
-  return company
-    ? `Speech stays on this device. The transcript goes to ${company}.`
-    : "Speech and cleanup stay on this device.";
+function destination(profile: Profile, assistants: Assistant[]) {
+  const local = "Speech and cleanup stay on this device.";
+  const assistant = assistants.find((a) => a.id === profile.enhanced);
+  if (!assistant) return local;
+  if (!assistant.installed)
+    return `${assistant.name} is not installed, so Basic cleanup runs. ${local}`;
+  const company = assistant.id === "claude" ? "Anthropic" : "OpenAI";
+  return `Speech stays on this device. The transcript goes to ${company}.`;
 }
 
 export function Dictation({
@@ -25,6 +34,7 @@ export function Dictation({
   onProfile,
   onContext,
   onEditProfiles,
+  returned,
   onSettings,
   onLogs,
 }: {
@@ -45,6 +55,8 @@ export function Dictation({
   /** Saves the repositories of the active profile. */
   onContext: (repositories: string[]) => void;
   onEditProfiles: () => void;
+  /** Whether the page opened from Back to Dictation, so Edit profiles takes focus. */
+  returned: boolean;
   onSettings: () => void;
   onLogs: () => void;
 }) {
@@ -84,8 +96,27 @@ export function Dictation({
       : canRecord
         ? "Recordings stop after 180 seconds."
         : null;
-  const controls = (
+  const resultHead = (canRecord || view.result) && (
+    <div className="card-head result-head">
+      <h2>Last dictation</h2>
+      <button
+        disabled={!view.result}
+        onClick={async () => {
+          if (await saveEdit()) await command("copy", { raw: false });
+        }}
+      >
+        Copy result
+      </button>
+    </div>
+  );
+  return (
     <>
+      <PageHead title="Dictation">
+        <button className="ghost" onClick={onSettings}>
+          <Sliders size={16} />
+          Recording settings
+        </button>
+      </PageHead>
       <section className="recorder" aria-label="Recorder">
         <div>
           <h2>{title}</h2>
@@ -132,9 +163,9 @@ export function Dictation({
         )}
         <div className="summary">
           <b>{profileSummary(profile, view.models)}</b>
-          <p className="note">{destination(profile)}</p>
+          <p className="note">{destination(profile, view.assistants)}</p>
         </div>
-        <button className="link" onClick={onEditProfiles}>
+        <button className="link" autoFocus={returned} onClick={onEditProfiles}>
           Edit profiles
         </button>
         {repositories.length > 0 && (
@@ -160,40 +191,19 @@ export function Dictation({
                       )
                     }
                   />
-                  {folderName(r.root)}
+                  <span>{folderName(r.root)}</span>
                 </label>
               );
             })}
           </div>
         )}
       </section>
-    </>
-  );
-  return (
-    <>
-      <PageHead title="Dictation">
-        <button className="ghost" onClick={onSettings}>
-          <Sliders size={16} />
-          Recording settings
-        </button>
-      </PageHead>
-      {!setup && controls}
+      {!setup && resultHead}
       <Scroll>
         {setup}
-        {setup && controls}
-        {(canRecord || view.result) && (
-          <section className="card">
-            <div className="card-head">
-              <h2>Last dictation</h2>
-              <button
-                disabled={!view.result}
-                onClick={async () => {
-                  if (await saveEdit()) await command("copy", { raw: false });
-                }}
-              >
-                Copy result
-              </button>
-            </div>
+        {setup && resultHead}
+        {resultHead && (
+          <section className="last-result" aria-label="Last dictation">
             <textarea
               aria-label="Editable result"
               className="result"

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Dictation } from "./Dictation";
@@ -41,6 +47,8 @@ export default function App() {
   const [view, setView] = useState<View>();
   const [draft, setDraft] = useState<Settings>();
   const [page, setPage] = useState<Page>("Dictation");
+  // Whether Back to Dictation opened the page, so focus returns to the link that left it.
+  const [returned, setReturned] = useState(false);
   const [vocabularyTab, setVocabularyTab] = useState<VocabularyTab>("Mappings");
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("Recording");
   const [error, setError] = useState("");
@@ -50,6 +58,11 @@ export default function App() {
   const [percent, setPercent] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const main = useRef<HTMLElement>(null);
+  // A small window scrolls the whole page, so the next page must not open part way down.
+  useLayoutEffect(() => {
+    if (main.current) main.current.scrollTop = 0;
+  }, [page, vocabularyTab, settingsTab]);
   const captureShortcut = useCallback(async (active: boolean) => {
     try {
       await invoke("shortcut_capture", { active });
@@ -309,7 +322,10 @@ export default function App() {
           ? "page"
           : undefined
       }
-      onClick={() => setPage(name)}
+      onClick={() => {
+        setPage(name);
+        setReturned(false);
+      }}
     >
       <Icon />
       {name}
@@ -333,7 +349,7 @@ export default function App() {
           {statusLabel}
         </div>
       </header>
-      <main className="page">
+      <main className="page" ref={main}>
         {(error || view.error) && (
           <Banner
             kind="error"
@@ -408,6 +424,7 @@ export default function App() {
               void save(withActive(view.settings, { repositories }), true)
             }
             onEditProfiles={() => setPage("Profiles")}
+            returned={returned}
             onSettings={openRecording}
             onLogs={() => openSettings("Logs")}
           />
@@ -415,7 +432,14 @@ export default function App() {
         {page === "Profiles" && (
           <>
             <PageHead title="Profiles">
-              <button className="ghost" onClick={() => setPage("Dictation")}>
+              <button
+                className="ghost"
+                autoFocus
+                onClick={() => {
+                  setPage("Dictation");
+                  setReturned(true);
+                }}
+              >
                 <Back />
                 Back to Dictation
               </button>

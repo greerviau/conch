@@ -117,6 +117,14 @@ it("scrolls the entries from the keyboard and starts each page at the top", asyn
   await screen.findByText(/^51-60 of 60/);
   expect(screen.getByRole("region", { name: "Log entries" }).scrollTop).toBe(0);
 });
+it("starts the entries that match a filter at the top", async () => {
+  open();
+  const list = await screen.findByRole("region", { name: "Log entries" });
+  list.scrollTop = 400;
+  fireEvent.click(screen.getByRole("button", { name: "Errors" }));
+  await screen.findByText(/matches/);
+  expect(screen.getByRole("region", { name: "Log entries" }).scrollTop).toBe(0);
+});
 it("shows an entry's detail only when it has one, behind a Details toggle", async () => {
   open();
   const row = (await screen.findByText("Stop to text 412 ms")).closest(".log")!;

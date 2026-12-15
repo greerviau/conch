@@ -47,7 +47,8 @@ export function PageHead({
 
 /**
  * The part of a page that scrolls, while the heading, tabs, and controls around it stay put.
- * Give a `label` when it holds only text, so the keyboard can reach it to scroll.
+ * Give a `label` when it holds only text, so the keyboard can reach it to scroll, and a
+ * `key` that changes with the content when new content should start at the top.
  */
 export function Scroll({
   label,

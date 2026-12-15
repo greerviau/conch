@@ -6,7 +6,7 @@ The Dictation page shows the setup checklist. Its first step has a Language menu
 English and Small (Whisper small.en, 487.6 MB) are the defaults for a new install. Picking another language or model there saves it to the active profile at once.
 Once a model is installed the step names it and offers Change model.
 Enable microphone access and automatic paste from the same checklist.
-The paste step disappears while Automatic paste is off under Recording in Settings.
+While Automatic paste is off under Recording in Settings, the paste step becomes Clipboard delivery and asks for nothing.
 Conch reports permission status when you return from System Settings.
 The optional S1-mini by Superwhisper download enables managed Enhanced cleanup.
 Conch verifies model size and SHA-256 before installation.
@@ -68,7 +68,7 @@ Copies that installed Tiny before this model existed keep Tiny and show Download
 ## Cleanup
 
 Basic cleanup always runs. It removes the hesitation tokens and repairs the spacing and punctuation around them.
-Each recognition language has its own list. English starts with `um` and `uh`, and every other language starts empty, because a shared list would delete real words: `um` is a Portuguese article and a German preposition. Cleanup words in Vocabulary edits them: pick a language, then type its tokens. It starts at the active profile's language.
+Each recognition language has its own list. English starts with `um` and `uh`, and every other language starts empty, because a shared list would delete real words: `um` is a Portuguese article and a German preposition. Cleanup words in Vocabulary edits them: pick a language, then type its tokens. It starts at the active profile's language, or at English when the profile uses Auto-detect.
 A hesitation list saved before languages existed loads as the English list.
 Auto-detect removes no hesitation tokens.
 Leave Hesitation tokens blank and Basic cleanup leaves the transcript exactly as recognized.
@@ -106,7 +106,7 @@ With Automatic paste off, Conch does not ask for the Accessibility permission.
 
 The sidebar switches between Dictation, Vocabulary, History, and Settings, and shows whether Conch is ready. In a narrow window it moves to the top.
 Vocabulary holds Mappings, Repositories, and Cleanup words. Settings holds Recording, General, and Logs.
-Only the list or the settings on a page scroll; the heading, tabs, and buttons around them stay in view. In a small window the whole page scrolls.
+Only the list or the settings on a page scroll; the heading, tabs, and buttons around them stay in view. In a window too short for both, the page scrolls too.
 On Repositories, click Add repository to choose a folder, or Enter a path instead to type one.
 Changes to repositories, mappings, and settings stay in a draft until you click Save changes in the bar that appears at the bottom.
 Conch indexes a saved repository within a few seconds and indexes it again when its files change. Changes inside hidden folders such as `.git` and inside `node_modules`, `target`, `dist`, `build`, `vendor`, and `__pycache__` do not start a new index. Click Refresh indexes to index every repository now from every file; on macOS and Linux the automatic index reads only the files that changed.

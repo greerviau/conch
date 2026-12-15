@@ -220,3 +220,29 @@ it("retries a page that failed to load when Next is clicked again", async () => 
   expect(await screen.findByText("51-60 of 60 entries")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
 });
+it("describes what is saved now until Save changes applies the switch", async () => {
+  const { unmount } = open({ enabled: true, keep: false });
+  expect(
+    await screen.findByText(
+      "Conch still saves each result. Save changes to turn history off.",
+    ),
+  ).toBeTruthy();
+  unmount();
+  open({ enabled: false, keep: true });
+  expect(
+    await screen.findByText(
+      "New results are not saved yet. Save changes to turn history on.",
+    ),
+  ).toBeTruthy();
+});
+it("starts the matches of a search at the top", async () => {
+  open();
+  const list = () => screen.getByText("open main.rs").closest(".scroll")!;
+  await screen.findByText("open main.rs");
+  list().scrollTop = 400;
+  fireEvent.change(screen.getByLabelText("Search history"), {
+    target: { value: "main" },
+  });
+  await screen.findByText("1-1 of 1 matches");
+  expect(list().scrollTop).toBe(0);
+});
