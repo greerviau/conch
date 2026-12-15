@@ -350,6 +350,12 @@ kbd {
 .sidebar nav button:last-child {
   margin-top: auto;
 }
+.sidebar nav hr {
+  width: calc(100% - 24px);
+  margin: 8px 12px;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
 .sidebar nav button:hover {
   background: var(--soft);
 }
@@ -1322,6 +1328,216 @@ details.log[open] > summary .msg::after {
   font-weight: 550;
 }
 
+/* Computer use: the settings beside a sample of the widget */
+.computer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 40px;
+  min-height: 0;
+}
+.page > .computer {
+  flex: 0 1 auto;
+}
+.computer-settings {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.computer-settings > .subpages {
+  flex: none;
+}
+.computer .scroll {
+  margin-right: -20px;
+  margin-left: -4px;
+  padding-right: 20px;
+  padding-left: 4px;
+}
+.computer .scroll > div {
+  width: auto;
+}
+.computer .scroll h2:not(:first-child) {
+  margin-top: 32px;
+}
+.computer .scroll h2 + .note {
+  margin-top: 4px;
+}
+.computer .shortcut-control small {
+  text-align: right;
+}
+.with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.setup-end {
+  margin: 24px 0 12px;
+}
+.sample {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sample > h2 {
+  line-height: 40px;
+}
+.stage {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 360px;
+  padding: 12px;
+  border-radius: 12px;
+  background: linear-gradient(var(--tint), var(--soft));
+}
+.stage .widget {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+.sample .segmented button {
+  flex: 1;
+  padding: 0 4px;
+}
+
+/* The widget: the whole page in its own window, or a sample on the Computer use page */
+html.widget-surface,
+html.widget-surface body {
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface);
+}
+.widget {
+  background: var(--surface);
+}
+.widget header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 8px 8px 0 16px;
+  user-select: none;
+  cursor: default;
+}
+.widget header img {
+  width: 22px;
+  height: 22px;
+}
+.widget header b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 620;
+}
+.widget-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 440px;
+  padding: 4px 16px 12px;
+  overflow-y: auto;
+}
+.widget ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.widget li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+}
+.widget li svg {
+  flex: none;
+  margin-top: 4px;
+  color: var(--accent);
+}
+.widget li:is(.failed, .stopped) svg {
+  color: var(--danger);
+}
+/* A typed text can be long. The approval shows it whole; a step needs only its start. */
+.widget li > span {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.widget .reply,
+.widget .field {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.widget .reply {
+  font-size: 16px;
+}
+.widget .ask {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.widget .ask h2 {
+  font-size: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.widget .field {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--soft);
+}
+.widget form:has(input:focus-visible) {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+.widget form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 8px 8px 12px;
+  border-top: 1px solid var(--line);
+}
+.widget form input {
+  flex: 1;
+  padding: 4px;
+  background: none;
+  border: 0;
+  outline: none;
+  font-size: 16px;
+}
+.widget form button {
+  flex: none;
+}
+.widget .stop kbd {
+  padding: 0 4px;
+  background: none;
+  border-color: currentColor;
+  font-size: 11px;
+}
+.spinner {
+  animation: turn 0.9s linear infinite;
+}
+@keyframes turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}
+@media (max-width: 1000px) {
+  .computer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .computer > .sample {
+    display: none;
+  }
+}
+
 /* Recording indicator: always dark, because it floats over other apps. */
 .sr-only {
   position: absolute;
@@ -1545,7 +1761,7 @@ body.overlay-surface {
   .sidebar nav button:last-child {
     margin: 0;
   }
-  .sidebar nav svg {
+  .sidebar nav :is(svg, hr) {
     display: none;
   }
   .state {

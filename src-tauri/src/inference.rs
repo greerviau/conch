@@ -1014,45 +1014,68 @@ fn vad_path(model: &Path) -> PathBuf {
     model.with_file_name(VAD.name)
 }
 pub fn download(data: &Path, model: Model, progress: impl Fn(u64, u64)) -> Result<PathBuf, String> {
+    let file = Remote {
+        name: model.name,
+        url: model.url,
+        sha256: model.sha256,
+        size: model.size,
+    };
+    fetch(data, &file, "Model", progress)
+}
+/// A file to download, with the size and hash it must have.
+pub struct Remote {
+    pub name: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub size: u64,
+}
+/// Downloads `remote` into `data` and returns its path once its hash is right. `what` names it in
+/// errors.
+pub fn fetch(
+    data: &Path,
+    remote: &Remote,
+    what: &str,
+    progress: impl Fn(u64, u64),
+) -> Result<PathBuf, String> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
-    std::fs::create_dir_all(data).map_err(|_| "Cannot create model directory")?;
-    let destination = data.join(model.name);
-    let partial = data.join(format!("{}.partial", model.name));
+    std::fs::create_dir_all(data).map_err(|_| "Cannot create the download directory")?;
+    let destination = data.join(remote.name);
+    let partial = data.join(format!("{}.partial", remote.name));
     let result = (|| {
         let mut response = Client::builder()
             .timeout(Duration::from_secs(600))
             .build()
             .map_err(|_| "Cannot initialize downloader")?
-            .get(model.url)
+            .get(remote.url)
             .send()
             .and_then(|r| r.error_for_status())
-            .map_err(|_| "Model download failed")?;
-        let mut file = std::fs::File::create(&partial).map_err(|_| "Cannot write model")?;
+            .map_err(|_| format!("{what} download failed"))?;
+        let mut file = std::fs::File::create(&partial).map_err(|_| "Cannot write the download")?;
         let mut hash = Sha256::new();
         let mut size = 0;
         let mut chunk = [0u8; 65536];
         loop {
             let n = response
                 .read(&mut chunk)
-                .map_err(|_| "Model download interrupted")?;
+                .map_err(|_| format!("{what} download interrupted"))?;
             if n == 0 {
                 break;
             }
             size += n as u64;
-            if size > model.size {
-                return Err("Model download exceeds expected size".into());
+            if size > remote.size {
+                return Err(format!("{what} download exceeds expected size"));
             }
             hash.update(&chunk[..n]);
             file.write_all(&chunk[..n])
-                .map_err(|_| "Cannot write model")?;
-            progress(size, model.size);
+                .map_err(|_| "Cannot write the download")?;
+            progress(size, remote.size);
         }
-        if size != model.size || format!("{:x}", hash.finalize()) != model.sha256 {
-            return Err("Model checksum mismatch".into());
+        if size != remote.size || format!("{:x}", hash.finalize()) != remote.sha256 {
+            return Err(format!("{what} checksum mismatch"));
         }
-        file.sync_all().map_err(|_| "Cannot save model")?;
-        std::fs::rename(&partial, &destination).map_err(|_| "Cannot install model")?;
+        file.sync_all().map_err(|_| "Cannot save the download")?;
+        std::fs::rename(&partial, &destination).map_err(|_| "Cannot install the download")?;
         Ok(destination)
     })();
     if result.is_err() {

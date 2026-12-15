@@ -1,0 +1,605 @@
+//! The Mac: reads windows and sends input through Cua Driver.
+
+use super::{
+    driver,
+    safety::{Row, text_field},
+};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+/// The longest wait for the driver to take a call and answer it.
+const ANSWER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Window {
+    pub id: i64,
+    pub pid: i64,
+    pub app: String,
+    pub title: String,
+    pub z: i64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    pub snapshot: String,
+    /// The window as text for the model. On-screen words can imitate its format.
+    pub tree: String,
+    /// The same elements as data, which on-screen words cannot imitate.
+    pub rows: Vec<Row>,
+    pub image: Option<String>,
+    /// Whether the driver read less than the whole window.
+    pub partial: bool,
+}
+
+pub trait Desktop: Send {
+    /// Ordinary windows on the current Space, front first.
+    fn windows(&mut self) -> Result<Vec<Window>, String>;
+    /// `reader` keeps separate readings apart, so a check does not expire the ids the model is using.
+    fn view(&mut self, window: &Window, image: bool, reader: &str) -> Result<View, String>;
+    fn open_app(&mut self, name: &str) -> Result<i64, String>;
+    fn open_url(&mut self, url: &str) -> Result<(), String>;
+    fn press(&mut self, token: &str) -> Result<String, String>;
+    /// Types at the cursor of an element. Input can need preparation, such as a second attempt
+    /// or the keyboard, and `go` says whether it may still be sent after that.
+    fn type_text(
+        &mut self,
+        window: &Window,
+        token: &str,
+        text: &str,
+        go: &dyn Fn() -> bool,
+    ) -> Result<String, String>;
+    fn set(&mut self, token: &str, text: &str) -> Result<String, String>;
+    fn key(
+        &mut self,
+        window: &Window,
+        token: Option<&str>,
+        keys: &[String],
+        go: &dyn Fn() -> bool,
+    ) -> Result<String, String>;
+    fn menu(&mut self, window: &Window, path: &[String]) -> Result<String, String>;
+    fn scroll(
+        &mut self,
+        window: &Window,
+        token: Option<&str>,
+        direction: &str,
+    ) -> Result<String, String>;
+    /// Ends the connection to the driver until the next call.
+    fn rest(&mut self) {}
+}
+
+struct Link {
+    child: Child,
+    /// Lines for the driver. A thread writes them, so a driver that stopped reading cannot
+    /// block a call for longer than `ANSWER`.
+    input: Sender<String>,
+    replies: Receiver<Value>,
+    next: u64,
+}
+impl Drop for Link {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Default)]
+pub struct Cua {
+    link: Option<Link>,
+    /// Takes the keyboard from the widget and gives it back.
+    keyboard: Option<Keyboard>,
+}
+/// Called with true before keys are sent to the app in front, and with false afterwards.
+/// Returns whether it is done.
+pub type Keyboard = Box<dyn Fn(bool) -> bool + Send>;
+
+impl Cua {
+    /// A driver that sends keys while `keyboard` keeps them away from the widget.
+    pub fn new(keyboard: Keyboard) -> Self {
+        Self {
+            link: None,
+            keyboard: Some(keyboard),
+        }
+    }
+    /// Brings the window to the front for input that goes wherever the keyboard is. The
+    /// widget holds it while the user types there, so it would take the keys.
+    fn act_in_front(
+        &mut self,
+        tool: &str,
+        window: &Window,
+        mut arguments: Value,
+        go: &dyn Fn() -> bool,
+    ) -> Result<String, String> {
+        arguments["delivery_mode"] = json!("foreground");
+        arguments["window_id"] = json!(window.id);
+        let lend = |keyboard: &Option<Keyboard>, taken| {
+            keyboard.as_ref().is_none_or(|keyboard| keyboard(taken))
+        };
+        let result = if !lend(&self.keyboard, true) {
+            Err("the widget did not give up the keyboard".into())
+        } else if !go() {
+            Err("the user stopped it or turned to something else".into())
+        } else {
+            self.ask(tool, arguments)
+        };
+        lend(&self.keyboard, false);
+        finish(result?)
+    }
+    fn connect(&self) -> Result<Link, String> {
+        let program = driver::program().ok_or("Cua Driver is not installed")?;
+        let mut link = Link::start(driver::command(&program).arg("mcp"))?;
+        link.request(
+            "initialize",
+            json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"conch","version":env!("CARGO_PKG_VERSION")}}),
+        )?;
+        link.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+        Ok(link)
+    }
+    /// Calls a tool and returns its answer, also when that is a refusal.
+    fn ask(&mut self, tool: &str, arguments: Value) -> Result<Value, String> {
+        if self.link.is_none() {
+            self.link = Some(self.connect()?);
+        }
+        let reply = self
+            .link
+            .as_mut()
+            .unwrap()
+            .request("tools/call", json!({"name":tool,"arguments":arguments}));
+        if reply.is_err() {
+            self.link = None;
+        }
+        reply
+    }
+    fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, String> {
+        let result = self.ask(tool, arguments)?;
+        match failure(&result) {
+            Some(error) => Err(error),
+            None => Ok(result),
+        }
+    }
+    /// Reports whether Cua Driver may control the Mac and see the screen.
+    pub fn permissions(&mut self) -> Result<(bool, bool), String> {
+        let result = self.call("check_permissions", json!({"prompt":false}))?;
+        let granted = &result["structuredContent"];
+        Ok((
+            granted["accessibility"] == true,
+            granted["screen_recording"] == true,
+        ))
+    }
+    fn act(&mut self, tool: &str, arguments: Value) -> Result<String, String> {
+        finish(self.ask(tool, arguments)?)
+    }
+}
+
+fn failure(result: &Value) -> Option<String> {
+    let refused = result["structuredContent"]["effect"] == "refused";
+    (result["isError"] == true || refused).then(|| text(result).chars().take(400).collect())
+}
+/// Whether the driver sent nothing and asks for the window to come to the front.
+fn needs_front(result: &Value) -> bool {
+    let found = &result["structuredContent"];
+    found["effect"] == "refused" && found["escalation"]["recommended"] == "foreground"
+}
+fn finish(result: Value) -> Result<String, String> {
+    if let Some(error) = failure(&result) {
+        return Err(error);
+    }
+    Ok(match result["structuredContent"]["effect"].as_str() {
+        Some("unverifiable") => "sent, not confirmed".into(),
+        _ => "ok".into(),
+    })
+}
+
+impl Link {
+    fn start(command: &mut Command) -> Result<Self, String> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("Cannot start Cua Driver: {error}"))?;
+        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let (send, replies) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Ok(reply) = serde_json::from_str(&line)
+                    && send.send(reply).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let (input, lines) = channel::<String>();
+        std::thread::spawn(move || {
+            for line in lines {
+                if writeln!(stdin, "{line}")
+                    .and_then(|_| stdin.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            input,
+            replies,
+            next: 0,
+        })
+    }
+    fn send(&self, value: &Value) -> Result<(), String> {
+        let sent = self.input.send(value.to_string());
+        sent.map_err(|_| "Cua Driver stopped".into())
+    }
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.next += 1;
+        let id = self.next;
+        self.send(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
+        let start = Instant::now();
+        loop {
+            let reply = self
+                .replies
+                .recv_timeout(ANSWER.saturating_sub(start.elapsed()))
+                .map_err(|_| "Cua Driver did not answer")?;
+            if reply["id"] == id {
+                return match reply["error"]["message"].as_str() {
+                    Some(message) => Err(message.to_string()),
+                    None => Ok(reply["result"].clone()),
+                };
+            }
+        }
+    }
+}
+
+fn text(result: &Value) -> String {
+    let parts = result["content"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    parts
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Adds the element, or the window when there is none.
+fn aimed(window: &Window, token: Option<&str>, mut arguments: Value) -> Value {
+    match token {
+        Some(token) => arguments["element_token"] = json!(token),
+        None => {
+            arguments["pid"] = json!(window.pid);
+            arguments["window_id"] = json!(window.id);
+        }
+    }
+    arguments
+}
+
+fn row(element: &Value) -> Option<Row> {
+    let field = element["role"].as_str().is_some_and(text_field);
+    let value = element["value"].as_str().unwrap_or_default();
+    let identifier = element["automation_id"].as_str().unwrap_or_default();
+    let mut names: Vec<&str> = vec![];
+    for key in ["title", "description", "placeholder", "label"] {
+        if let Some(name) = element[key].as_str()
+            && !names.contains(&name)
+            // The driver names an element without a name after its identifier, or a field
+            // after what it holds.
+            && (key != "label" || name != identifier && (name != value || !field))
+        {
+            names.push(name);
+        }
+    }
+    let secure = element["subrole"] == "AXSecureTextField";
+    Some(Row {
+        id: element["element_index"].as_u64()?.try_into().ok()?,
+        role: if secure {
+            "AXSecureTextField"
+        } else {
+            element["role"].as_str()?
+        }
+        .into(),
+        label: names
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        identifier: identifier.into(),
+        value: value.into(),
+    })
+}
+
+impl Desktop for Cua {
+    fn windows(&mut self) -> Result<Vec<Window>, String> {
+        let result = self.call("list_windows", json!({"on_screen_only":true}))?;
+        let mut windows: Vec<Window> = result["structuredContent"]["windows"]
+            .as_array()
+            .ok_or("Cua Driver listed no windows")?
+            .iter()
+            .filter(|window| {
+                window["layer"] == 0
+                    && window["kind"].is_null()
+                    && window["bounds"]["height"].as_f64().unwrap_or(0.0) > 60.0
+                    && window["pid"] != std::process::id()
+            })
+            .map(|window| Window {
+                id: window["window_id"].as_i64().unwrap_or_default(),
+                pid: window["pid"].as_i64().unwrap_or_default(),
+                app: window["app_name"].as_str().unwrap_or_default().into(),
+                title: window["title"].as_str().unwrap_or_default().into(),
+                z: window["z_index"].as_i64().unwrap_or_default(),
+            })
+            .collect();
+        windows.sort_by_key(|window| -window.z);
+        Ok(windows)
+    }
+    fn view(&mut self, window: &Window, image: bool, reader: &str) -> Result<View, String> {
+        let result = self.call(
+            "get_window_state",
+            json!({
+                "pid": window.pid, "window_id": window.id, "session": reader, "max_elements": 600,
+                "timeout_ms": 2500, "include_screenshot": image, "tree_format": "both", "screenshot_format": "jpeg", "max_dimension": 1400,
+            }),
+        )?;
+        let found = &result["structuredContent"];
+        let tree = found["tree_markdown"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| text(&result));
+        if found["degraded"] == true && !tree.contains("- [") && !image {
+            let reason = found["degraded_reason"]
+                .as_str()
+                .unwrap_or("the window could not be read");
+            return Err(reason.chars().take(200).collect());
+        }
+        let parts = result["content"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        Ok(View {
+            snapshot: found["snapshot_id"].as_str().unwrap_or_default().into(),
+            rows: found["elements"]
+                .as_array()
+                .map(|all| all.iter().filter_map(row).collect())
+                .unwrap_or_default(),
+            tree,
+            // `elements_complete` is also false for a whole window, so it says nothing.
+            partial: found["truncated"] == true,
+            image: parts
+                .iter()
+                .find_map(|part| part["data"].as_str())
+                .map(str::to_string),
+        })
+    }
+    fn open_app(&mut self, name: &str) -> Result<i64, String> {
+        let result = self.call("launch_app", json!({"name":name}))?;
+        result["structuredContent"]["pid"]
+            .as_i64()
+            .ok_or(format!("{name} did not open"))
+    }
+    fn open_url(&mut self, url: &str) -> Result<(), String> {
+        // A parsed address starts with its scheme, so `open` cannot read it as an option.
+        let url = tauri::Url::parse(url).map_err(|_| "that is not a web address")?;
+        let status = Command::new("/usr/bin/open")
+            .arg(url.as_str())
+            .status()
+            .map_err(|error| error.to_string())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("the link did not open".into())
+        }
+    }
+    fn press(&mut self, token: &str) -> Result<String, String> {
+        self.act("click", json!({"element_token":token}))
+    }
+    fn type_text(
+        &mut self,
+        window: &Window,
+        token: &str,
+        text: &str,
+        go: &dyn Fn() -> bool,
+    ) -> Result<String, String> {
+        let arguments =
+            json!({"element_token":token,"text":text,"literal":true,"post_action_wait":"none"});
+        let result = self.ask("type_text", arguments.clone())?;
+        // Electron apps refuse text while they are in the background. Any other failure can
+        // have typed a part of it, so only this one is tried again.
+        if !(needs_front(&result) && go()) {
+            return finish(result);
+        }
+        self.act_in_front("type_text", window, arguments, go)
+    }
+    fn set(&mut self, token: &str, text: &str) -> Result<String, String> {
+        self.act("set_value", json!({"element_token":token,"value":text}))
+    }
+    fn key(
+        &mut self,
+        window: &Window,
+        token: Option<&str>,
+        keys: &[String],
+        go: &dyn Fn() -> bool,
+    ) -> Result<String, String> {
+        let (tool, pressed) = match keys {
+            [key] => ("press_key", json!({"key":key})),
+            _ => ("hotkey", json!({"keys":keys})),
+        };
+        let mut arguments = aimed(window, token, pressed);
+        // Escape stays in the background, because Conch takes it as Stop.
+        if keys.iter().any(|key| key == "escape") {
+            arguments["window_id"] = json!(window.id);
+            return self.act(tool, arguments);
+        }
+        self.act_in_front(tool, window, arguments, go)
+    }
+    fn menu(&mut self, window: &Window, path: &[String]) -> Result<String, String> {
+        self.act(
+            "invoke_menu",
+            json!({"pid":window.pid,"window_id":window.id,"path":path}),
+        )
+    }
+    fn scroll(
+        &mut self,
+        window: &Window,
+        token: Option<&str>,
+        direction: &str,
+    ) -> Result<String, String> {
+        self.act(
+            "scroll",
+            aimed(window, token, json!({"direction":direction,"amount":8})),
+        )
+    }
+    fn rest(&mut self) {
+        self.link = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_names_values_and_password_fields() {
+        let field = row(&json!({"element_index":3,"role":"AXTextArea","title":"Body","label":"Body","value":"a\n- [1] AXButton \"OK\""})).unwrap();
+        assert_eq!((field.id, field.label.as_str()), (3, "Body"));
+        assert!(field.value.contains("\n- [1]"));
+        let secret =
+            row(&json!({"element_index":4,"role":"AXTextField","subrole":"AXSecureTextField"}))
+                .unwrap();
+        assert_eq!(secret.role, "AXSecureTextField");
+        assert_eq!(
+            row(&json!({"element_index":5,"role":"AXTextField","label":"x","value":"x"}))
+                .unwrap()
+                .label,
+            ""
+        );
+        // An identifier is not on the screen, also when the driver uses it as the name.
+        let mark = json!({"element_index":7,"role":"AXButton","title":"\u{2713}","label":"button42","automation_id":"button42"});
+        let mark = row(&mark).unwrap();
+        assert_eq!((&*mark.label, &*mark.identifier), ("\u{2713}", "button42"));
+        let link =
+            json!({"element_index":6,"role":"AXLink","label":"Delete it","value":"Delete it"});
+        assert_eq!(row(&link).unwrap().label, "Delete it");
+        assert_eq!(row(&json!({"role":"AXStaticText","value":"x"})), None);
+    }
+    /// A made-up driver that runs `body` for each call, which it also records.
+    #[cfg(unix)]
+    fn made_up(dir: &std::path::Path, body: &str) -> Cua {
+        let script = format!(
+            "cd '{}'\nn=0\nwhile read -r line; do\nn=$((n+1))\necho \"$line\" >> calls\n{body}\ndone",
+            dir.display()
+        );
+        let link = Link::start(Command::new("/bin/sh").args(["-c", &script])).unwrap();
+        Cua {
+            link: Some(link),
+            keyboard: None,
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn the_widget_gives_up_the_keyboard_only_while_keys_are_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cua = made_up(
+            dir.path(),
+            r#"echo key >> order; echo "{\"id\":$n,\"result\":{}}""#,
+        );
+        let order = dir.path().join("order");
+        let log = order.clone();
+        cua.keyboard = Some(Box::new(move |taken| {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .unwrap();
+            writeln!(file, "{}", if taken { "take" } else { "return" }).unwrap();
+            true
+        }));
+        let window = Window::default();
+        let keys = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+        assert!(cua.key(&window, None, &keys(&["delete"]), &|| true).is_ok());
+        assert!(
+            cua.key(&window, None, &keys(&["cmd", "a"]), &|| true)
+                .is_ok()
+        );
+        assert!(cua.key(&window, None, &keys(&["escape"]), &|| true).is_ok());
+        assert!(cua.press("s0:1").is_ok());
+        let order = std::fs::read_to_string(order).unwrap();
+        let order: Vec<_> = order.lines().collect();
+        assert_eq!(order.join(" "), "take key return take key return key key");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn no_key_is_sent_after_a_stop_or_while_the_widget_keeps_the_keyboard() {
+        for (released, go) in [(false, true), (true, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cua = made_up(dir.path(), r#"echo "{\"id\":$n,\"result\":{}}""#);
+            let returned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let given = returned.clone();
+            cua.keyboard = Some(Box::new(move |taken| {
+                given.store(!taken, std::sync::atomic::Ordering::SeqCst);
+                released
+            }));
+            let keys = ["cmd".to_string(), "n".to_string()];
+            let result = cua.key(&Window::default(), None, &keys, &|| go);
+            assert!(result.is_err(), "{released} {go}");
+            assert!(!dir.path().join("calls").exists(), "{released} {go}");
+            assert!(returned.load(std::sync::atomic::Ordering::SeqCst));
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn text_is_typed_again_only_after_a_refusal_and_a_second_look() {
+        let window = Window::default();
+        for (effect, go, calls) in [
+            ("refused", true, 2),
+            ("refused", false, 1),
+            ("partial", true, 1),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let refuse = format!(
+                r#"echo "{{\"id\":$n,\"result\":{{\"isError\":true,\"structuredContent\":{{\"effect\":\"{effect}\",\"escalation\":{{\"recommended\":\"foreground\"}}}}}}}}""#
+            );
+            let mut cua = made_up(dir.path(), &refuse);
+            assert!(cua.type_text(&window, "s0:1", "hi", &|| go).is_err());
+            let heard = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+            assert_eq!(heard.lines().count(), calls, "{effect} {go}: {heard}");
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_driver_that_stops_reading_does_not_block_a_call_for_long() {
+        let mut command = Command::new("/bin/sleep");
+        let link = Link::start(command.arg("60")).unwrap();
+        let mut cua = Cua {
+            link: Some(link),
+            keyboard: None,
+        };
+        let start = Instant::now();
+        let text = "a".repeat(1_000_000);
+        assert_eq!(
+            cua.set("s0:1", &text),
+            Err("Cua Driver did not answer".into())
+        );
+        assert!(start.elapsed() < Duration::from_secs(20));
+        assert!(cua.link.is_none());
+    }
+    #[test]
+    fn only_a_refusal_that_asks_for_the_front_is_tried_again() {
+        let answer = |effect: &str, advice: &str| json!({"isError":true,"content":[{"text":"no"}],"structuredContent":{"effect":effect,"escalation":{"recommended":advice}}});
+        assert!(needs_front(&answer("refused", "foreground")));
+        for (effect, advice) in [
+            ("partial", "foreground"),
+            ("indeterminate", "foreground"),
+            ("unverifiable", "foreground"),
+            ("refused", "px"),
+        ] {
+            assert!(!needs_front(&answer(effect, advice)), "{effect} {advice}");
+        }
+        assert_eq!(finish(answer("partial", "")), Err("no".into()));
+        let sent = json!({"structuredContent":{"effect":"unverifiable"}});
+        assert_eq!(finish(sent), Ok("sent, not confirmed".into()));
+    }
+}

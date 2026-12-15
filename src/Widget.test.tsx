@@ -1,0 +1,210 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { EMPTY, Widget } from "./Widget";
+import type { Board } from "./types";
+
+const ipc = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc }));
+const heard = vi.hoisted(
+  () => new Map<string, (event: { payload: unknown }) => void>(),
+);
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(
+    async (name: string, callback: (event: { payload: unknown }) => void) => {
+      heard.set(name, callback);
+      return () => heard.delete(name);
+    },
+  ),
+}));
+let board: Board = EMPTY;
+beforeEach(() => {
+  board = EMPTY;
+  ipc.mockReset();
+  ipc.mockImplementation(async (name: string) =>
+    name === "computer_state" ? board : undefined,
+  );
+});
+afterEach(cleanup);
+const working: Board = {
+  ...EMPTY,
+  state: "working",
+  phase: "thinking",
+  app: "Mail",
+  steps: [
+    { text: "Open Mail", state: "done" },
+    { text: "Press Reply", state: "running" },
+  ],
+};
+const asking: Board = {
+  ...working,
+  question: {
+    number: 7,
+    step: "Press Send",
+    reason: "send",
+    app: "Mail",
+    window: "New Message",
+    fields: ["To: robin@example.test", "Message body: First\nSecond"],
+    partial: false,
+  },
+};
+const tell = (next: Board) =>
+  act(() => heard.get("computer-state")!({ payload: next }));
+const entry = () => screen.getByLabelText("Request") as HTMLInputElement;
+const type = (value: string) =>
+  fireEvent.change(entry(), { target: { value } });
+const calls = (name: string) =>
+  ipc.mock.calls.filter(([called]) => called === name).map(([, args]) => args);
+const start = async (state: Board) => {
+  board = state;
+  render(<Widget />);
+  await waitFor(() => expect(calls("computer_state")).toHaveLength(1));
+  await act(async () => undefined);
+};
+
+it("sends a typed request and clears the entry", async () => {
+  await start(EMPTY);
+  expect(screen.getByRole("status").textContent).toBe("Ask Conch");
+  type("  reply to Robin ");
+  fireEvent.submit(entry().form!);
+  expect(calls("computer_submit")).toEqual([{ request: "reply to Robin" }]);
+  expect(entry().value).toBe("");
+  type("   ");
+  fireEvent.submit(entry().form!);
+  expect(calls("computer_submit")).toHaveLength(1);
+});
+it("gives the request back with the reason when it is refused", async () => {
+  await start(EMPTY);
+  ipc.mockRejectedValue("Turn on computer use first");
+  type("reply to Robin");
+  fireEvent.submit(entry().form!);
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Turn on computer use first",
+  );
+  expect(entry().value).toBe("reply to Robin");
+});
+it("shows the steps while it works and only the answer when it is done", async () => {
+  await start(working);
+  expect(screen.getByRole("status").textContent).toBe("Working in Mail");
+  expect(screen.getByText("Press Reply")).toBeTruthy();
+  tell({ ...working, state: "done", phase: null, reply: "Sent nothing." });
+  expect(screen.getByRole("status").textContent).toBe("Done");
+  expect(screen.getByText("Sent nothing.")).toBeTruthy();
+  expect(screen.queryByText("Press Reply")).toBeNull();
+});
+it("pauses the request from the first typed character until the entry is empty", async () => {
+  await start(working);
+  type("n");
+  type("no");
+  type("");
+  expect(calls("computer_drafting").map(({ yes }) => yes)).toEqual([
+    false,
+    true,
+    true,
+    false,
+  ]);
+  tell({ ...working, phase: "typing" });
+  expect(screen.getByRole("status").textContent).toBe("Paused while you type");
+  tell({ ...working, phase: "dictating" });
+  expect(screen.getByRole("status").textContent).toBe(
+    "Paused while you dictate",
+  );
+});
+it("asks with the whole text of the window and answers that question only", async () => {
+  await start(asking);
+  expect(screen.getByRole("status").textContent).toBe("Review in Mail");
+  expect(screen.getByRole("heading", { name: "Press Send?" })).toBeTruthy();
+  expect(screen.getByText("Mail / New Message")).toBeTruthy();
+  expect(screen.getByText(/First\s+Second/).textContent).toBe(
+    "Message body: First\nSecond",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Do not allow" }));
+  fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+  expect(calls("computer_answer")).toEqual([
+    { question: 7, yes: false },
+    { question: 7, yes: true },
+  ]);
+  tell(working);
+  expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+});
+it("pauses again when a hidden widget with a draft comes back", async () => {
+  await start(working);
+  type("no, to");
+  ipc.mockClear();
+  fireEvent.focus(window);
+  expect(calls("computer_drafting")).toEqual([{ yes: true }]);
+});
+it("allows only with its button, never with a key in the entry", async () => {
+  await start(asking);
+  expect(document.activeElement?.textContent).not.toBe("Allow once");
+  for (const key of ["Enter", " ", "y"])
+    for (const target of [entry(), document.body]) {
+      fireEvent.keyDown(target, { key });
+      fireEvent.keyUp(target, { key });
+    }
+  fireEvent.submit(entry().form!);
+  expect(calls("computer_answer")).toEqual([]);
+});
+it("names no window for an action outside of one", async () => {
+  await start({
+    ...asking,
+    question: { ...asking.question!, app: "", window: "", fields: [] },
+  });
+  expect(screen.getByRole("status").textContent).toBe("Review");
+  expect(screen.queryByText(/New Message/)).toBeNull();
+});
+it("says when it could read only part of the window", async () => {
+  await start(asking);
+  expect(screen.queryByText(/only part of this window/)).toBeNull();
+  tell({ ...asking, question: { ...asking.question!, partial: true } });
+  expect(screen.getByText(/only part of this window/)).toBeTruthy();
+});
+it("stops with Escape or the button while it works, and hides otherwise", async () => {
+  await start(working);
+  expect(screen.queryByRole("button", { name: "Hide widget" })).toBeNull();
+  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Stop Esc" }));
+  expect(calls("computer_stop")).toHaveLength(2);
+  expect(calls("computer_hide")).toHaveLength(0);
+  tell({ ...working, state: "stopped" });
+  expect(screen.queryByRole("button", { name: "Stop Esc" })).toBeNull();
+  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Hide widget" }));
+  expect(calls("computer_stop")).toHaveLength(2);
+  expect(calls("computer_hide")).toHaveLength(2);
+});
+it("takes the cursor when the shortcut opens it", async () => {
+  await start(EMPTY);
+  act(() => heard.get("computer-focus")!({ payload: null }));
+  expect(document.activeElement).toBe(entry());
+});
+it("keeps a newer event when the first answer arrives after it", async () => {
+  let answer: (board: Board) => void = () => {};
+  ipc.mockImplementation((name: string) =>
+    name === "computer_state"
+      ? new Promise((resolve) => (answer = resolve))
+      : Promise.resolve(),
+  );
+  render(<Widget />);
+  tell(working);
+  await act(async () => answer(EMPTY));
+  expect(screen.getByRole("status").textContent).toBe("Working in Mail");
+});
+it("gives the window the height of the page once for each height", async () => {
+  let height = 120;
+  const measured = vi
+    .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockImplementation(() => height);
+  await start(EMPTY);
+  type("a");
+  height = 200;
+  tell(working);
+  expect(calls("computer_fit")).toEqual([{ height: 120 }, { height: 200 }]);
+  measured.mockRestore();
+});

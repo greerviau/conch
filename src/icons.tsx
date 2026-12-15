@@ -96,3 +96,33 @@ export const Sliders = ({ size = 18 }: { size?: number }) => (
     <path d="M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10M9 4v4M18 10v4M6 16v4" />
   </Icon>
 );
+export const Pointer = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M4 4l6.5 16 2.3-6.7L19.5 11z" />
+  </Icon>
+);
+export const Up = ({ size = 16 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M12 19V5M6 11l6-6 6 6" />
+  </Icon>
+);
+export const Lock = ({ size = 15 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3" />
+  </Icon>
+);
+export const Spinner = ({ size = 14 }: { size?: number }) => (
+  <svg
+    className="spinner"
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="3"
+    strokeLinecap="round"
+    aria-hidden="true"
+  >
+    <path d="M12 3a9 9 0 1 1-9 9" />
+  </svg>
+);

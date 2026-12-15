@@ -50,6 +50,7 @@ export type Settings = {
   /** Never empty. */
   profiles: Profile[];
   active_profile: string;
+  computer_use: ComputerUse;
 };
 /** The profile a recording uses: the active one, or the first when the id is unknown. */
 export const activeProfile = (settings: Settings) =>
@@ -189,3 +190,40 @@ export type View = {
 export type UpdateStatus = { state: string; detail?: string };
 export const folderName = (root: string) =>
   root.split(/[\\/]/).filter(Boolean).pop() ?? root;
+
+/** What computer use may do in an app, from the widest to the strictest. */
+export type Access = "sensitive" | "every" | "blocked";
+export type AppRule = { name: string; access: Access };
+export type ComputerUse = {
+  enabled: boolean;
+  shortcut: string;
+  model: string;
+  /** The access of every app without a rule. */
+  access: Access;
+  apps: AppRule[];
+};
+/** What computer use needs on this Mac. */
+export type Needs = {
+  driver: boolean;
+  accessibility: boolean;
+  screen: boolean;
+  assistant: boolean;
+};
+/** What the widget shows. */
+export type Board = {
+  state: "idle" | "working" | "done" | "stopped" | "failed";
+  phase: null | "looking" | "thinking" | "typing" | "dictating";
+  app: string;
+  steps: { text: string; state: "running" | "done" | "failed" | "stopped" }[];
+  question: null | {
+    number: number;
+    step: string;
+    reason: string;
+    app: string;
+    window: string;
+    fields: string[];
+    /** Whether Conch could read only a part of the window. */
+    partial: boolean;
+  };
+  reply: string;
+};

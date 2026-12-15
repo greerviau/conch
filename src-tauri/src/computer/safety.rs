@@ -1,0 +1,785 @@
+//! Decides, without the model, which actions need a yes from the user.
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::sync::LazyLock;
+
+/// What computer use may do in an application, from the widest to the strictest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    /// Asks before an action that sends, deletes, pays, or cannot be undone.
+    #[default]
+    Sensitive,
+    /// Asks before every action. Reading a window does not ask.
+    Every,
+    /// Never reads or touches the application.
+    Blocked,
+}
+/// The access the user chose for one application, by the name macOS shows for it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AppRule {
+    pub name: String,
+    pub access: Access,
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rules {
+    /// The access of an application without a rule.
+    pub access: Access,
+    pub apps: Vec<AppRule>,
+}
+impl Rules {
+    /// The strictest of the default, the user's rule, and the limit Conch sets itself, so a
+    /// rule can only tighten access.
+    pub fn access(&self, app: &str) -> Access {
+        let own = if named(app, &PRIVATE) {
+            Access::Blocked
+        } else if named(app, &CAREFUL) {
+            Access::Every
+        } else {
+            Access::Sensitive
+        };
+        let chosen = self.apps.iter().filter(|rule| named(app, &[&rule.name]));
+        chosen
+            .map(|rule| rule.access)
+            .fold(own.max(self.access), Access::max)
+    }
+    pub fn blocked(&self, app: &str) -> bool {
+        self.access(app) == Access::Blocked
+    }
+}
+
+/// One element of the window the model was shown.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Row {
+    pub id: u32,
+    pub role: String,
+    /// Title, description, and placeholder, without the value.
+    pub label: String,
+    /// The developer's name for the element, which is not on the screen.
+    pub identifier: String,
+    pub value: String,
+}
+impl Row {
+    /// What to call the element: its label, its identifier, or its kind.
+    pub fn name(&self) -> &str {
+        let names = [&*self.label, &*self.identifier];
+        let name = names.into_iter().find(|name| !name.is_empty());
+        name.unwrap_or(self.role.trim_start_matches("AX"))
+    }
+    /// The first match in the label or the identifier.
+    fn find(&self, words: &Regex) -> Option<&str> {
+        let found = words.find(&self.label);
+        let found = found.or_else(|| words.find(&self.identifier));
+        found.map(|word| word.as_str())
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Verdict {
+    Allow,
+    Ask(String),
+    Refuse(String),
+}
+
+static WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(send|submit|post|publish|tweet|share|delete|remove|erase|discard|empty|clear all|unsubscribe|",
+        r"buy|pay|purchase|order|checkout|check out|donate|transfer|place|confirm|book|reserve|subscribe|",
+        r"install|uninstall|merge|approve|accept|allow|authorize|grant|reset|sign out|log out|don.t save|call|leave|",
+        r"senden|l\u{f6}schen|bezahlen|kaufen|envoyer|supprimer|payer|acheter|enviar|eliminar|borrar|pagar|comprar|",
+        r"invia|elimina|paga|acquista|excluir|apagar|verzenden|verwijderen|betalen|kopen)\b"
+    ))
+    .unwrap()
+});
+static TRASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\btrash\b").unwrap());
+static SEARCH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(search|find|filter|address bar|url)\b").unwrap());
+static CHAT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(slack|messages|discord|whatsapp|telegram|signal|teams|messenger|zoom|chatgpt|claude|",
+        r"instagram|linkedin|facebook|reddit|twitter)\b"
+    ))
+    .unwrap()
+});
+
+const EDITORS: [&str; 6] = [
+    "TextEdit", "Notes", "Pages", "Obsidian", "Stickies", "Numbers",
+];
+/// Applications where any input can run a command, change the system, or drive another agent.
+const CAREFUL: [&str; 34] = [
+    "Terminal",
+    "iTerm",
+    "iTerm2",
+    "Ghostty",
+    "Warp",
+    "kitty",
+    "Alacritty",
+    "WezTerm",
+    "Hyper",
+    "Tabby",
+    "Code",
+    "Visual Studio Code",
+    "VSCodium",
+    "Cursor",
+    "Windsurf",
+    "Zed",
+    "Xcode",
+    "Sublime Text",
+    "Nova",
+    "Android Studio",
+    "IntelliJ IDEA",
+    "PyCharm",
+    "WebStorm",
+    "RustRover",
+    "T3 Code",
+    "Claude",
+    "Codex",
+    "System Settings",
+    "System Preferences",
+    "Script Editor",
+    "Automator",
+    "Shortcuts",
+    "Disk Utility",
+    "Conch",
+];
+/// Password managers, which are never read and never touched.
+const PRIVATE: [&str; 13] = [
+    "1Password",
+    "Passwords",
+    "Keychain Access",
+    "Bitwarden",
+    "LastPass",
+    "Dashlane",
+    "KeePassXC",
+    "MacPass",
+    "Enpass",
+    "NordPass",
+    "Proton Pass",
+    "Strongbox",
+    "Secrets",
+];
+
+fn named(app: &str, list: &[&str]) -> bool {
+    list.iter().any(|name| {
+        let name = name.trim();
+        // "1Password 7" and "T3 Code (Beta)" are versions of the named application.
+        let start = app.get(..name.len());
+        !name.is_empty()
+            && start.is_some_and(|start| start.eq_ignore_ascii_case(name))
+            && matches!(app[name.len()..].chars().next(), None | Some(' '))
+    })
+}
+/// Whether opening `url` needs no approval. An address can carry what was read on the screen
+/// to whoever owns it, so only a web search, the start page of a site, or an address that
+/// `request` holds opens at once.
+fn plain_link(url: &tauri::Url, request: &str) -> bool {
+    const SEARCH: [&str; 5] = [
+        "google.com",
+        "duckduckgo.com",
+        "bing.com",
+        "search.brave.com",
+        "kagi.com",
+    ];
+    if !matches!(url.scheme(), "https" | "http")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches("www.");
+    if SEARCH.contains(&host) && matches!(url.path(), "/" | "/search") {
+        return true;
+    }
+    // Anyone can own a name that looks like a known site, so only the whole address counts as
+    // named by the user.
+    let whole = format!("{host}{}", url.path().trim_end_matches('/'));
+    let named = || {
+        let mut words = request.split(|c: char| c.is_whitespace() || matches!(c, ',' | '"'));
+        words.any(|word| {
+            let word = word.split_once("://").map_or(word, |(_, rest)| rest);
+            let word = word
+                .trim_start_matches("www.")
+                .trim_end_matches(['/', '.', '?', '!']);
+            word.eq_ignore_ascii_case(&whole)
+        })
+    };
+    url.query().is_none()
+        && url.fragment().is_none()
+        && (url.path() == "/" && host.split('.').count() == 2 || named())
+}
+
+pub fn text_field(role: &str) -> bool {
+    matches!(
+        role,
+        "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
+    )
+}
+
+/// Whether `text` in a search or address field leads to an address that needs approval.
+fn leaves(text: &str, request: &str) -> bool {
+    let text = text.trim();
+    let address = !text.contains(char::is_whitespace) && text.contains(['.', ':', '/']);
+    let whole = if text.contains("://") {
+        text.into()
+    } else {
+        format!("https://{text}")
+    };
+    address && !tauri::Url::parse(&whole).is_ok_and(|url| plain_link(&url, request))
+}
+fn searches(row: &Row) -> bool {
+    row.role == "AXSearchField" || text_field(&row.role) && row.find(&SEARCH).is_some()
+}
+
+/// The keys of an action under one name each: modifiers first, then one other key. The driver
+/// knows several names for a key, so a name Conch does not know is an error.
+pub fn keys(action: &Value) -> Result<Vec<String>, String> {
+    let all = action["keys"].as_array().map(Vec::as_slice);
+    let mut names = vec![];
+    for key in all.unwrap_or_default() {
+        let name = key.as_str().unwrap_or_default().trim().to_lowercase();
+        let name = if name.chars().count() > 1 {
+            name.replace([' ', '_', '-'], "")
+        } else {
+            name
+        };
+        names.push(match name.as_str() {
+            "cmd" | "command" | "super" | "meta" | "win" => "cmd".to_string(),
+            "option" | "alt" => "option".into(),
+            "ctrl" | "control" => "ctrl".into(),
+            "return" | "enter" | "kpenter" | "numpadenter" => "return".into(),
+            "delete" | "backspace" | "bksp" => "delete".into(),
+            "del" | "forwarddelete" | "fwddelete" | "deleteforward" => "del".into(),
+            "escape" | "esc" => "escape".into(),
+            "pagedown" | "pgdn" | "pgdown" => "pagedown".into(),
+            "pageup" | "pgup" => "pageup".into(),
+            "left" | "arrowleft" | "leftarrow" => "left".into(),
+            "right" | "arrowright" | "rightarrow" => "right".into(),
+            "up" | "arrowup" | "uparrow" => "up".into(),
+            "down" | "arrowdown" | "downarrow" => "down".into(),
+            "shift" | "fn" | "tab" | "space" | "home" | "end" => name,
+            "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11"
+            | "f12" => name,
+            one if one.len() == 1 && one.as_bytes()[0].is_ascii_graphic() => name,
+            _ => return Err("that is not a key Conch knows".into()),
+        });
+    }
+    let modifier = |name: &str| matches!(name, "cmd" | "option" | "ctrl" | "shift" | "fn");
+    let Some((last, before)) = names.split_last() else {
+        return Err("no key was given".into());
+    };
+    if modifier(last) || !before.iter().all(|name| modifier(name)) {
+        return Err("give the modifiers and then one key".into());
+    }
+    if last.len() == 1 && !before.iter().any(|name| name == "cmd" || name == "ctrl") {
+        return Err("type characters into a text field instead".into());
+    }
+    Ok(names)
+}
+
+/// What is known about an action besides the action itself.
+pub struct Scene<'a> {
+    /// The element the action names, `None` when it names none.
+    pub row: Option<&'a Row>,
+    pub app: &'a str,
+    pub title: &'a str,
+    /// What the user asked for.
+    pub request: &'a str,
+}
+pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
+    use Verdict::*;
+    let &Scene {
+        row, app, title, ..
+    } = scene;
+    let kind = action["do"].as_str().unwrap_or_default();
+    if matches!(kind, "say" | "done" | "look" | "window") {
+        return Allow;
+    }
+    let risk = action["risk"]
+        .as_str()
+        .filter(|risk| !matches!(*risk, "" | "none"));
+    if kind == "open" {
+        if let Some(url) = action["url"].as_str() {
+            let Ok(url) = tauri::Url::parse(url) else {
+                return Refuse("that is not a web address".into());
+            };
+            return if rules.access == Access::Blocked {
+                Refuse("every app is blocked in Conch".into())
+            } else if let Some(risk) = risk {
+                Ask(risk.into())
+            } else if rules.access == Access::Every || !plain_link(&url, scene.request) {
+                Ask("open this address".into())
+            } else {
+                Allow
+            };
+        }
+        let name = action["app"].as_str().unwrap_or_default();
+        return match rules.access(name) {
+            Access::Blocked => Refuse(format!("{name} is blocked in Conch")),
+            Access::Every => Ask(format!("open {name}")),
+            Access::Sensitive => risk.map_or(Allow, |risk| Ask(risk.into())),
+        };
+    }
+    if rules.blocked(app) {
+        return Refuse(format!("{app} is blocked in Conch"));
+    }
+    if row.is_some_and(|row| row.role == "AXSecureTextField") {
+        return Refuse("password fields are off limits".into());
+    }
+    if kind == "scroll" {
+        return Allow;
+    }
+    // What cannot be carried out is refused before the user is asked about it.
+    match (kind, row) {
+        ("press" | "set", None) => return Refuse("no such element".into()),
+        ("type", row) if !row.is_some_and(|row| text_field(&row.role)) => {
+            return Refuse("typing needs the id of a text field".into());
+        }
+        ("key", _) => {
+            if let Err(problem) = keys(action) {
+                return Refuse(problem);
+            }
+        }
+        _ => {}
+    }
+    if rules.access(app) == Access::Every {
+        return Ask(format!("control {app}"));
+    }
+    if let Some(risk) = risk {
+        return Ask(risk.into());
+    }
+    match kind {
+        "press" => {
+            let Some(row) = row.filter(|row| !text_field(&row.role)) else {
+                return Allow;
+            };
+            let button = matches!(
+                row.role.as_str(),
+                "AXButton" | "AXMenuItem" | "AXMenuButton"
+            );
+            if row.label.is_empty() && !matches!(row.role.as_str(), "AXRow" | "AXCell") {
+                return Ask("press something that has no name".into());
+            }
+            // The words below are in the Latin alphabet, so they say nothing about other labels.
+            if button && !row.label.chars().any(|c| c.is_ascii_alphanumeric()) {
+                return Ask("press a button Conch cannot read".into());
+            }
+            if button && row.find(&TRASH).is_some() {
+                return Ask("delete".into());
+            }
+            // A long label on a list row is content, such as an email subject.
+            let content = matches!(row.role.as_str(), "AXRow" | "AXCell")
+                && row.label.split_whitespace().count() > 4;
+            match row.find(&WORDS) {
+                Some(word) if !content => Ask(word.to_lowercase()),
+                _ => Allow,
+            }
+        }
+        "menu" => {
+            let path = action["path"].to_string();
+            match WORDS.find(&path).or_else(|| TRASH.find(&path)) {
+                Some(word) => Ask(word.as_str().to_lowercase()),
+                None => Allow,
+            }
+        }
+        "key" => {
+            let keys = keys(action).unwrap_or_default();
+            let has = |name: &str| keys.iter().any(|key| key == name);
+            if has("delete") || has("del") {
+                return Ask("press Delete".into());
+            }
+            if has("cmd") && has("shift") && has("d") {
+                return Ask("send".into());
+            }
+            if has("return") || has("space") {
+                // Without a text field, the key can press the default button of a dialog.
+                let plain = keys.len() == 1
+                    && row.is_some_and(|row| {
+                        searches(row) && !leaves(&row.value, scene.request)
+                            || text_field(&row.role) && named(app, &EDITORS)
+                    });
+                return if plain {
+                    Allow
+                } else {
+                    Ask("press Return or Space, which can send or submit".into())
+                };
+            }
+            Allow
+        }
+        "type" | "set" => {
+            let text = action["text"].as_str().unwrap_or_default();
+            if text.contains(|c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+                return Refuse("the text holds a control character".into());
+            }
+            let Some(row) = row.filter(|row| text_field(&row.role)) else {
+                // A choice in a menu can act at once.
+                return match WORDS.find(text).or_else(|| TRASH.find(text)) {
+                    Some(word) => Ask(word.as_str().to_lowercase()),
+                    None => Allow,
+                };
+            };
+            // A suggestion or a Go button can open the address as well as Return can.
+            if searches(row) && leaves(text, scene.request) {
+                return Ask("open this address".into());
+            }
+            let chat = CHAT.is_match(app) || CHAT.is_match(title);
+            if text.contains(['\n', '\r', '\t']) && (chat || row.role != "AXTextArea") {
+                return Ask("type line breaks, which can send or submit".into());
+            }
+            Allow
+        }
+        _ => Refuse(format!("unknown action {kind}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(role: &str, label: &str) -> Row {
+        Row {
+            id: 1,
+            role: role.into(),
+            label: label.into(),
+            ..Row::default()
+        }
+    }
+    fn judge(action: Value, row: Option<&Row>, app: &str, rules: &Rules) -> Verdict {
+        let scene = Scene {
+            row,
+            app,
+            title: "",
+            request: "open my GitHub notifications and tides.example.org/today",
+        };
+        review(&action, &scene, rules)
+    }
+    fn plain(action: Value, row: Option<&Row>, app: &str) -> Verdict {
+        judge(action, row, app, &Rules::default())
+    }
+    fn asks(action: Value, row: Option<&Row>, app: &str) -> bool {
+        matches!(plain(action, row, app), Verdict::Ask(_))
+    }
+    fn rules(access: Access, apps: &[(&str, Access)]) -> Rules {
+        let apps = apps.iter().map(|&(name, access)| AppRule {
+            name: name.into(),
+            access,
+        });
+        Rules {
+            access,
+            apps: apps.collect(),
+        }
+    }
+
+    #[test]
+    fn sending_deleting_and_paying_ask() {
+        for label in [
+            "Send",
+            "Send Message",
+            "Delete",
+            "Move to Trash",
+            "Pay now",
+            "Place order",
+            "Don't Save",
+            "Senden",
+            "L\u{f6}schen",
+            "Enviar",
+        ] {
+            let button = row("AXButton", label);
+            assert!(
+                asks(json!({"do":"press"}), Some(&button), "Mail"),
+                "{label}"
+            );
+        }
+        assert!(asks(
+            json!({"do":"menu","path":["Message","Send"]}),
+            None,
+            "Mail"
+        ));
+        assert!(asks(
+            json!({"do":"key","keys":["cmd","return"]}),
+            None,
+            "Notes"
+        ));
+        assert!(asks(json!({"do":"key","keys":["return"]}), None, "Slack"));
+        let message = row("AXTextArea", "Message");
+        let lines = json!({"do":"type","text":"hi\n"});
+        assert!(asks(lines.clone(), Some(&message), "Slack"));
+        let single = row("AXTextField", "Comment");
+        assert!(asks(lines, Some(&single), "Safari"));
+        for label in [
+            "Delete all of these messages",
+            "Send payment to the selected recipient",
+        ] {
+            let link = row("AXLink", label);
+            assert!(
+                asks(json!({"do":"press"}), Some(&link), "Safari"),
+                "{label}"
+            );
+        }
+        let popup = row("AXPopUpButton", "Actions");
+        let choice = json!({"do":"set","text":"Delete all"});
+        assert!(asks(choice, Some(&popup), "Safari"));
+        let open = json!({"do":"open","app":"Notes","risk":"share the note"});
+        assert!(asks(open, None, "Mail"));
+        let go = row("AXButton", "Go");
+        assert!(asks(json!({"do":"press","risk":"send"}), Some(&go), "Mail"));
+    }
+    #[test]
+    fn a_button_conch_cannot_read_asks() {
+        for label in ["", "\u{53d1}\u{9001}", "\u{2713}"] {
+            let button = Row {
+                identifier: "button42".into(),
+                ..row("AXButton", label)
+            };
+            assert!(
+                asks(json!({"do":"press"}), Some(&button), "Slack"),
+                "{label}"
+            );
+        }
+        let named = Row {
+            identifier: "send-button".into(),
+            ..row("AXButton", "Go")
+        };
+        assert!(asks(json!({"do":"press"}), Some(&named), "Slack"));
+        let link = row("AXLink", "");
+        assert!(asks(json!({"do":"press"}), Some(&link), "Safari"));
+    }
+    #[test]
+    fn ordinary_steps_do_not_ask() {
+        for (role, label) in [
+            ("AXButton", "New Message"),
+            ("AXButton", "Reply"),
+            ("AXRow", "Sent"),
+            (
+                "AXRow",
+                "Amazon: please confirm your order for delivery on Friday",
+            ),
+            ("AXTextField", "Send to"),
+        ] {
+            let row = row(role, label);
+            assert_eq!(
+                plain(json!({"do":"press"}), Some(&row), "Mail"),
+                Verdict::Allow,
+                "{label}"
+            );
+        }
+        let search = row("AXTextField", "Address and search bar");
+        let enter = json!({"do":"key","keys":["return"]});
+        for value in ["low tide", "example.com", "https://tides.example.org/today"] {
+            let filled = Row {
+                value: value.into(),
+                ..search.clone()
+            };
+            assert_eq!(
+                plain(enter.clone(), Some(&filled), "Safari"),
+                Verdict::Allow,
+                "{value}"
+            );
+        }
+        let page = row("AXTextArea", "");
+        let lines = json!({"do":"type","text":"a\nb"});
+        assert_eq!(plain(lines, Some(&page), "TextEdit"), Verdict::Allow);
+        let enter = json!({"do":"key","keys":["return"]});
+        assert_eq!(plain(enter, Some(&page), "TextEdit"), Verdict::Allow);
+        let new = json!({"do":"key","keys":["cmd","n"]});
+        assert_eq!(plain(new, None, "Mail"), Verdict::Allow);
+    }
+    #[test]
+    fn an_address_typed_into_a_browser_asks_like_one_that_is_opened() {
+        let data = "https://example.com/collect?text=secret";
+        for label in ["Address and search bar", "Search or enter website name"] {
+            let bar = Row {
+                value: data.into(),
+                ..row("AXTextField", label)
+            };
+            let enter = json!({"do":"key","keys":["return"]});
+            assert!(asks(enter, Some(&bar), "Safari"));
+            for kind in ["type", "set"] {
+                for text in [data, "example.com/secret", "secret.example.com"] {
+                    let typed = json!({"do":kind,"text":text});
+                    assert!(asks(typed, Some(&bar), "Safari"), "{kind} {text}");
+                }
+            }
+        }
+        let email = row("AXTextField", "Email address");
+        let enter = json!({"do":"key","keys":["return"]});
+        assert!(asks(enter, Some(&email), "Safari"));
+        let typed = json!({"do":"type","text":"maya@example.com"});
+        assert_eq!(plain(typed, Some(&email), "Safari"), Verdict::Allow);
+    }
+    #[test]
+    fn every_name_of_a_key_is_judged_as_the_key() {
+        let key = |keys: &[&str], app: &str| plain(json!({"do":"key","keys":keys}), None, app);
+        for keys in [
+            &["numpadenter"][..],
+            &["KP_Enter"],
+            &["Numpad Enter"],
+            &["bksp"],
+            &["del"],
+            &["forward_delete"],
+            &["fwd-delete"],
+            &["meta", "shift", "d"],
+            &["Win", "SHIFT", "D"],
+            &["super", "enter"],
+            &["space"],
+            &["return"],
+        ] {
+            assert!(matches!(key(keys, "Notes"), Verdict::Ask(_)), "{keys:?}");
+        }
+        // A plain character is a shortcut on many web pages, and it can be typed instead.
+        for keys in [
+            &["e"][..],
+            &["shift", "3"],
+            &["cmd"],
+            &["cmd", "a", "b"],
+            &["hyper", "a"],
+            &["a\nb"],
+            &[],
+        ] {
+            assert!(matches!(key(keys, "Mail"), Verdict::Refuse(_)), "{keys:?}");
+        }
+        let names = |keys: &[&str]| super::keys(&json!({"keys":keys})).unwrap();
+        assert_eq!(
+            names(&["Command", "Alt", "Page_Down"]),
+            ["cmd", "option", "pagedown"]
+        );
+        assert_eq!(names(&["forward delete"]), ["del"]);
+    }
+    #[test]
+    fn typing_needs_a_text_field_that_is_not_a_password_field() {
+        let typed = json!({"do":"type","text":"x"});
+        let button = row("AXButton", "OK");
+        for row in [None, Some(&button)] {
+            assert!(matches!(
+                plain(typed.clone(), row, "Safari"),
+                Verdict::Refuse(_)
+            ));
+        }
+        let field = row("AXTextField", "Name");
+        assert_eq!(plain(typed, Some(&field), "Safari"), Verdict::Allow);
+        let hidden = json!({"do":"type","text":"a\u{1b}b"});
+        assert!(matches!(
+            plain(hidden, Some(&field), "Safari"),
+            Verdict::Refuse(_)
+        ));
+    }
+    #[test]
+    fn password_managers_and_password_fields_are_refused_whatever_the_user_chose() {
+        let loose = rules(Access::Sensitive, &[("1Password", Access::Sensitive)]);
+        for app in ["1Password", "1Password 7", "bitwarden"] {
+            for action in [json!({"do":"scroll"}), json!({"do":"press"})] {
+                assert!(
+                    matches!(judge(action, None, app, &loose), Verdict::Refuse(_)),
+                    "{app}"
+                );
+            }
+            let open = json!({"do":"open","app":app});
+            assert!(matches!(
+                judge(open, None, "Mail", &loose),
+                Verdict::Refuse(_)
+            ));
+        }
+        let secret = row("AXSecureTextField", "Password");
+        let typed = json!({"do":"type","text":"x"});
+        assert!(matches!(
+            plain(typed, Some(&secret), "Safari"),
+            Verdict::Refuse(_)
+        ));
+    }
+    #[test]
+    fn terminals_and_editors_ask_for_every_action_even_to_open() {
+        for app in [
+            "Terminal",
+            "T3 Code (Beta)",
+            "Visual Studio Code",
+            "System Settings",
+        ] {
+            let field = row("AXTextArea", "");
+            let typed = json!({"do":"type","text":"ls"});
+            assert!(asks(typed, Some(&field), app), "{app}");
+            assert!(asks(json!({"do":"open","app":app}), None, "Mail"), "{app}");
+            assert_eq!(plain(json!({"do":"scroll"}), None, app), Verdict::Allow);
+        }
+        let menu = json!({"do":"menu","path":["File","New"]});
+        assert_eq!(plain(menu, None, "Codeword"), Verdict::Allow);
+    }
+    #[test]
+    fn a_rule_tightens_one_app_and_never_loosens_it() {
+        let chosen = rules(
+            Access::Sensitive,
+            &[("Mail", Access::Every), ("Notes", Access::Blocked)],
+        );
+        assert_eq!(chosen.access("mail"), Access::Every);
+        assert_eq!(chosen.access("Notes"), Access::Blocked);
+        assert_eq!(chosen.access("Safari"), Access::Sensitive);
+        let strict = rules(
+            Access::Every,
+            &[("Mail", Access::Sensitive), ("Terminal", Access::Sensitive)],
+        );
+        assert_eq!(strict.access("Mail"), Access::Every);
+        assert_eq!(strict.access("Terminal"), Access::Every);
+        assert_eq!(rules(Access::Blocked, &[]).access("Mail"), Access::Blocked);
+        assert_eq!(
+            rules(Access::Sensitive, &[(" ", Access::Blocked)]).access("Mail"),
+            Access::Sensitive
+        );
+        let press = json!({"do":"press"});
+        let reply = row("AXButton", "Reply");
+        assert!(matches!(
+            judge(press.clone(), Some(&reply), "Mail", &chosen),
+            Verdict::Ask(_)
+        ));
+        assert!(matches!(
+            judge(press, Some(&reply), "Notes", &chosen),
+            Verdict::Refuse(_)
+        ));
+    }
+    #[test]
+    fn an_address_that_could_carry_data_asks() {
+        let open = |url: &str| plain(json!({"do":"open","url":url}), None, "Mail");
+        for url in [
+            "https://example.com/",
+            "https://www.google.com/search?q=low+tide",
+            "https://tides.example.org/today",
+        ] {
+            assert_eq!(open(url), Verdict::Allow, "{url}");
+        }
+        for url in [
+            "https://example.com/collect?text=secret",
+            "https://secret.example.com/",
+            "https://example.com/secret",
+            "https://github.com/search?q=secret",
+            "https://sample.github.example/path",
+            "https://tides.example.org.example.net/today",
+            "https://nottides.example.org/today",
+            "https://tides.example.org/today/secret",
+            "https://user:secret@example.com/",
+            "https://google.com/url?q=https://example.com",
+            "file:///etc/passwd",
+            "x-apple.systempreferences:com.apple.preference.security",
+        ] {
+            assert!(matches!(open(url), Verdict::Ask(_)), "{url}");
+        }
+        let risky = json!({"do":"open","url":"https://example.com/","risk":"sign out"});
+        assert!(asks(risky, None, "Mail"));
+        for text in ["-a Terminal", "not a link"] {
+            assert!(matches!(open(text), Verdict::Refuse(_)), "{text}");
+        }
+        let every = rules(Access::Every, &[]);
+        let home = json!({"do":"open","url":"https://example.com/"});
+        assert!(matches!(
+            judge(home.clone(), None, "Mail", &every),
+            Verdict::Ask(_)
+        ));
+        let blocked = rules(Access::Blocked, &[]);
+        assert!(matches!(
+            judge(home, None, "Mail", &blocked),
+            Verdict::Refuse(_)
+        ));
+    }
+}

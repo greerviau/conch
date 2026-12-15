@@ -1,5 +1,6 @@
 pub mod app;
 pub mod audio;
+pub mod computer;
 pub mod core;
 pub mod delivery;
 pub mod fold;
@@ -56,6 +57,19 @@ pub fn run() {
             app::logs_reveal,
             app::logs_copy,
             app::download,
+            computer::computer_needs,
+            computer::computer_driver,
+            computer::computer_grant,
+            computer::computer_enable,
+            computer::computer_shortcut,
+            computer::computer_open,
+            computer::computer_hide,
+            computer::computer_fit,
+            computer::computer_state,
+            computer::computer_submit,
+            computer::computer_stop,
+            computer::computer_drafting,
+            computer::computer_answer,
             update::check_update,
             update::install_update
         ])

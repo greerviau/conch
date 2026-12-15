@@ -1,0 +1,859 @@
+//! The loop: show the model a window, run its actions one by one, and obey the user first.
+
+use super::{
+    brain::{Brain, Message},
+    desktop::{Desktop, View, Window},
+    safety::{self, Rules, Scene, Verdict},
+};
+use crate::lock::Locked;
+use serde::Serialize;
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const ROUNDS: usize = 30;
+/// Characters typed between two checks for a stop.
+const CHUNK: usize = 12;
+
+/// What the user wants right now. The widget changes it while the agent works.
+#[derive(Default)]
+pub struct Control {
+    /// Every stop and every new message makes a new epoch. An action of an old epoch never runs.
+    epoch: AtomicU64,
+    drafting: AtomicBool,
+    /// The epoch that the last stop made, or 0 when the request after it has begun. A stop ends
+    /// the requests before it, while a new message only redirects them.
+    ended: AtomicU64,
+    asked: Mutex<Asked>,
+}
+/// The question on the widget. It takes one answer, so a later click cannot overrule a no.
+#[derive(Default)]
+struct Asked {
+    number: u64,
+    open: bool,
+    answer: Option<bool>,
+}
+impl Control {
+    pub fn interrupt(&self) -> u64 {
+        self.epoch.fetch_add(1, SeqCst) + 1
+    }
+    /// Ends the request. The next one starts with the app in front again.
+    pub fn stop(&self) {
+        // It is set before the epoch changes, so a request that sees the change sees the stop.
+        self.ended.store(self.epoch.load(SeqCst) + 1, SeqCst);
+        self.interrupt();
+    }
+    pub fn drafting(&self, yes: bool) {
+        self.drafting.store(yes, SeqCst);
+    }
+    pub fn answer(&self, question: u64, yes: bool) {
+        let mut asked = self.asked.locked();
+        if asked.open && asked.number == question && asked.answer.is_none() {
+            asked.answer = Some(yes);
+        }
+    }
+    pub fn current(&self, epoch: u64) -> bool {
+        self.epoch.load(SeqCst) == epoch
+    }
+    fn ask(&self) -> u64 {
+        let mut asked = self.asked.locked();
+        *asked = Asked {
+            number: asked.number + 1,
+            open: true,
+            answer: None,
+        };
+        asked.number
+    }
+}
+
+/// What the agent tells the widget. None of it goes to the log, because it can hold what is on
+/// the screen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Phase(Phase),
+    /// The application the agent works in.
+    App(String),
+    Step(Step),
+    Ask(Question),
+    /// The question with this number no longer waits for an answer.
+    Asked(u64),
+    Say(String),
+    Failed(String),
+    /// A request ended. `latest` is false when a newer one replaced it.
+    Idle {
+        latest: bool,
+    },
+}
+impl Event {
+    /// Whether the user has to see this, so a hidden widget comes back.
+    pub fn needs_user(&self) -> bool {
+        matches!(self, Self::Ask(_) | Self::Idle { latest: true })
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Looking,
+    Thinking,
+    /// The user is typing in the widget.
+    Typing,
+    /// The user is dictating, which comes first.
+    Dictating,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Step {
+    pub text: String,
+    pub state: StepState,
+}
+/// An action that waits for the user's yes.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Question {
+    pub number: u64,
+    pub step: String,
+    /// Why Conch asks, as the end of "Conch asks because it would".
+    pub reason: String,
+    pub app: String,
+    pub window: String,
+    /// The filled-in fields of the window, whole.
+    pub fields: Vec<String>,
+    /// Whether Conch could read only a part of the window, so fields can be missing.
+    pub partial: bool,
+}
+
+/// What the agent needs from the rest of Conch.
+pub struct Host {
+    pub report: Box<dyn Fn(Event) + Send + Sync>,
+    /// The access rules now, so a change applies to the next action of a running task.
+    pub rules: Box<dyn Fn() -> Rules + Send + Sync>,
+    /// Whether a dictation is recording or being prepared. Both type into the same windows.
+    pub dictating: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+pub struct Agent<D: Desktop, B: Brain> {
+    pub desktop: D,
+    pub brain: B,
+    control: Arc<Control>,
+    host: Host,
+    target: Option<Window>,
+    /// The windows there were at the last look, so a new one of the same app is noticed.
+    known: Vec<i64>,
+    /// What an interrupted task had already done, for the next message.
+    undelivered: Vec<String>,
+    interrupted: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Next {
+    Continue,
+    Look {
+        image: bool,
+    },
+    Done,
+    Stopped,
+    /// The user said no, which ends the request.
+    Denied,
+}
+
+/// Marks text from outside as content: every line gets the mark that the prompt explains.
+fn quoted(text: &str) -> String {
+    let breaks = |c: char| c.is_control() && c != '\t' || matches!(c, '\u{2028}' | '\u{2029}');
+    let lines: Vec<_> = text.split(breaks).map(|line| format!("| {line}")).collect();
+    lines.join("\n")
+}
+/// What the agent has to wait for, if anything.
+fn held(control: &Control, host: &Host) -> Option<Phase> {
+    if control.drafting.load(SeqCst) {
+        Some(Phase::Typing)
+    } else {
+        (host.dictating)().then_some(Phase::Dictating)
+    }
+}
+/// Waits while the user is typing in the widget or dictating. Returns whether it had to wait, or
+/// nothing when the task no longer runs.
+fn clear(control: &Control, host: &Host, epoch: u64) -> Option<bool> {
+    let mut shown = None;
+    while control.current(epoch) {
+        let held = held(control, host);
+        let Some(phase) = held else { break };
+        if shown != held {
+            shown = held;
+            (host.report)(Event::Phase(phase));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if shown.is_some() && control.current(epoch) {
+        (host.report)(Event::Phase(Phase::Thinking));
+    }
+    control.current(epoch).then_some(shown.is_some())
+}
+/// Why an action is off after a pause: the user can have changed what it was decided for.
+const PAUSED: &str = "the user turned to something else meanwhile, so look again";
+
+/// The last check before input is sent. Every call of the desktop that acts follows one. `rules`
+/// are those the action was judged by.
+fn ready(control: &Control, host: &Host, epoch: u64, rules: &Rules) -> Result<(), String> {
+    if (host.rules)() != *rules {
+        return Err("the user changed what you may do".into());
+    }
+    let held = held(control, host).is_some();
+    // Nothing may come between this check and the input.
+    if !control.current(epoch) {
+        Err("the user stopped it".into())
+    } else if held {
+        Err(PAUSED.into())
+    } else {
+        Ok(())
+    }
+}
+
+impl<D: Desktop, B: Brain> Agent<D, B> {
+    pub fn new(desktop: D, brain: B, control: Arc<Control>, host: Host) -> Self {
+        Self {
+            desktop,
+            brain,
+            control,
+            host,
+            target: None,
+            known: vec![],
+            undelivered: vec![],
+            interrupted: false,
+        }
+    }
+    fn tell(&self, event: Event) {
+        (self.host.report)(event);
+    }
+    /// Forgets the conversation and ends the programs it used.
+    pub fn rest(&mut self) {
+        self.brain.rest();
+        self.desktop.rest();
+        self.target = None;
+        self.undelivered.clear();
+        self.interrupted = false;
+    }
+
+    pub fn run(&mut self, request: &str, epoch: u64) {
+        if !self.control.current(epoch) {
+            // A newer message came first, so the model gets these words with it. After a stop
+            // it never does.
+            if self.control.ended.load(SeqCst) <= epoch {
+                self.undelivered
+                    .push(format!("The user wrote, then interrupted: {request}"));
+                self.interrupted = true;
+            }
+            self.idle(epoch);
+            return;
+        }
+        let mut note = String::new();
+        if std::mem::take(&mut self.interrupted) {
+            note.push_str(
+                "The user interrupted the previous task or said no to it. It stopped after:\n",
+            );
+            let done = std::mem::take(&mut self.undelivered);
+            note.push_str(&if done.is_empty() {
+                "nothing".into()
+            } else {
+                done.join("\n")
+            });
+            note.push('\n');
+        } else {
+            self.target = None;
+        }
+        if self.control.ended.swap(0, SeqCst) > 0 {
+            self.target = None;
+        }
+        note.push_str(&format!("User: {request}"));
+        match self.work(note, request, epoch) {
+            Ok(Next::Stopped) => self.interrupted = true,
+            Ok(Next::Denied) => {
+                self.interrupted = true;
+                self.target = None;
+            }
+            Ok(_) => {}
+            Err(error) => self.tell(Event::Failed(error)),
+        }
+        self.idle(epoch);
+    }
+    fn idle(&self, epoch: u64) {
+        let latest = self.control.current(epoch);
+        self.tell(Event::Idle { latest });
+    }
+
+    fn work(&mut self, mut note: String, request: &str, epoch: u64) -> Result<Next, String> {
+        let mut image = false;
+        for _ in 0..ROUNDS {
+            // Nothing is read or sent while the user types or dictates.
+            if clear(&self.control, &self.host, epoch).is_none() {
+                return Ok(Next::Stopped);
+            }
+            self.tell(Event::Phase(Phase::Looking));
+            let rules = (self.host.rules)();
+            let (view, seen) = self.observe(image, &rules)?;
+            let Some(paused) = clear(&self.control, &self.host, epoch) else {
+                return Ok(Next::Stopped);
+            };
+            if paused || (self.host.rules)() != rules {
+                // What was read may be old by now, or no longer allowed. Read it again.
+                continue;
+            }
+            self.tell(Event::Phase(Phase::Thinking));
+            let message = Message {
+                text: format!("{note}\n\n{seen}"),
+                image: view.image.clone(),
+            };
+            let (mut next, mut results) = (Next::Continue, vec![]);
+            let control = self.control.clone();
+            // The brain is moved out so its callback can use the rest of the agent.
+            let outcome = {
+                let Self {
+                    brain,
+                    desktop,
+                    host,
+                    target,
+                    ..
+                } = self;
+                let mut hands = Hands {
+                    desktop,
+                    host,
+                    target,
+                    control: &control,
+                    shown: &view,
+                    view: view.clone(),
+                    // The user can have changed the window while the model was thinking.
+                    stale: true,
+                    acted: false,
+                    request,
+                    epoch,
+                };
+                brain.turn(message, &|| control.current(epoch), &mut |line| {
+                    next = hands.run(line, &mut results);
+                    next == Next::Continue
+                })
+            };
+            self.undelivered = results.clone();
+            if !self.control.current(epoch) {
+                return Ok(Next::Stopped);
+            }
+            outcome?;
+            match next {
+                Next::Done => {
+                    self.undelivered.clear();
+                    return Ok(Next::Done);
+                }
+                Next::Stopped => return Ok(Next::Stopped),
+                Next::Denied => return Ok(Next::Denied),
+                Next::Look { image: picture } => image = picture,
+                Next::Continue => image = false,
+            }
+            note = format!(
+                "Results:\n{}",
+                if results.is_empty() {
+                    "none".into()
+                } else {
+                    results.join("\n")
+                }
+            );
+        }
+        self.tell(Event::Say(
+            "I stopped because this was taking too many steps.".into(),
+        ));
+        Ok(Next::Done)
+    }
+
+    fn observe(&mut self, image: bool, rules: &Rules) -> Result<(View, String), String> {
+        let all = self.desktop.windows()?;
+        let front_blocked = all.first().is_some_and(|front| rules.blocked(&front.app));
+        let fresh = |window: &&Window| !self.known.contains(&window.id);
+        let windows: Vec<_> = all.iter().filter(|w| !rules.blocked(&w.app)).collect();
+        let target = match &self.target {
+            // A window that the app opened since the last look, then the same window, then
+            // another one of the app. Never another app: the model has to choose that.
+            Some(old) => {
+                let mut own = windows.iter().copied().filter(|w| w.pid == old.pid);
+                let front = own.clone().next().filter(fresh);
+                front
+                    .or_else(|| own.clone().find(|window| window.id == old.id))
+                    .or_else(|| own.next())
+            }
+            None if front_blocked => None,
+            None => windows.first().copied(),
+        };
+        let target = target.cloned();
+        let others = windows
+            .iter()
+            .filter(|window| Some(window.id) != target.as_ref().map(|target| target.id))
+            .take(12)
+            .map(|window| quoted(&format!("{} {} - {}", window.id, window.app, window.title)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.known = all.iter().map(|window| window.id).collect();
+        let Some(target) = target else {
+            let problem = if self.target.is_some() {
+                "The window you worked in is closed, or the user blocked its app."
+            } else if front_blocked {
+                "The user blocked the app in front."
+            } else {
+                "No window is open that you may use."
+            };
+            let seen = format!(
+                "{problem} Choose a window, open an app, or finish.\n\nOther windows:\n{others}"
+            );
+            return Ok((View::default(), seen));
+        };
+        self.target = Some(target.clone());
+        self.tell(Event::App(target.app.clone()));
+        let (view, body) = match self.desktop.view(&target, image, "conch") {
+            Ok(view) => {
+                let body = quoted(&view.tree);
+                (view, body)
+            }
+            Err(error) => {
+                let error = quoted(&error);
+                (
+                    View::default(),
+                    format!("The window could not be read:\n{error}"),
+                )
+            }
+        };
+        let name = quoted(&format!("{} - {}", target.app, target.title));
+        let seen = format!(
+            "Window {}:\n{name}\nElements:\n{body}\n\nOther windows:\n{others}",
+            target.id
+        );
+        Ok((view, seen))
+    }
+}
+
+struct Hands<'a, D: Desktop> {
+    desktop: &'a mut D,
+    host: &'a Host,
+    target: &'a mut Option<Window>,
+    control: &'a Control,
+    /// The view the model answers. Its ids mean these elements.
+    shown: &'a View,
+    /// The latest view, whose elements the actions use.
+    view: View,
+    /// Whether an action since `view` can have changed the window.
+    stale: bool,
+    /// Whether an action ran since `shown`, which can explain a difference from it.
+    acted: bool,
+    request: &'a str,
+    epoch: u64,
+}
+impl<D: Desktop> Hands<'_, D> {
+    fn tell(&self, event: Event) {
+        (self.host.report)(event);
+    }
+    fn step(&self, text: &str, state: StepState) {
+        let text = text.into();
+        self.tell(Event::Step(Step { text, state }));
+    }
+    /// Ends a step that did not work, or that the user paused.
+    fn fail(&self, text: &str) {
+        let paused = held(self.control, self.host).is_some();
+        let state = if paused {
+            StepState::Stopped
+        } else {
+            StepState::Failed
+        };
+        self.step(text, state);
+    }
+    fn alive(&self) -> bool {
+        self.control.current(self.epoch)
+    }
+    fn ready(&self, rules: &Rules) -> Result<(), String> {
+        ready(self.control, self.host, self.epoch, rules)
+    }
+    fn run(&mut self, line: &str, results: &mut Vec<String>) -> Next {
+        let Ok(action) = serde_json::from_str::<Value>(line) else {
+            results.push("FAILED: a line was not a JSON action".into());
+            return Next::Look { image: false };
+        };
+        let Some(paused) = clear(self.control, self.host, self.epoch) else {
+            return Next::Stopped;
+        };
+        let kind = action["do"].as_str().unwrap_or_default().to_string();
+        let text = |key: &str| action[key].as_str().unwrap_or_default().to_string();
+        match kind.as_str() {
+            "say" => {
+                self.tell(Event::Say(text("text")));
+                return Next::Continue;
+            }
+            "done" => {
+                self.tell(Event::Say(text("say")));
+                return Next::Done;
+            }
+            "look" => {
+                return Next::Look {
+                    image: action["image"] == true,
+                };
+            }
+            _ => {}
+        }
+        // Results name an element by its id: its label is content from the window.
+        let id = action["id"].as_u64();
+        let name = match id {
+            Some(id) => format!("{kind} [{id}]"),
+            None => kind.clone(),
+        };
+        let mut result = |outcome: &str, detail: &str| {
+            results.push(format!("{outcome} {name}:\n{}", quoted(detail)));
+        };
+        if paused {
+            result("NOT DONE", PAUSED);
+            return Next::Look { image: false };
+        }
+        let rules = (self.host.rules)();
+        let elsewhere = matches!(kind.as_str(), "open" | "window");
+        if self.stale
+            && !elsewhere
+            && let Err(error) = self.refresh(&rules)
+        {
+            result("NOT DONE", &error);
+            return Next::Look { image: false };
+        }
+        let row = match id.filter(|_| !elsewhere) {
+            None => None,
+            Some(id) => {
+                let find = |view: &View| {
+                    let row = view.rows.iter().find(|row| u64::from(row.id) == id);
+                    row.cloned()
+                };
+                let (shown, now) = (find(self.shown), find(&self.view));
+                let same =
+                    |a: &safety::Row, b: &safety::Row| a.role == b.role && a.label == b.label;
+                match shown.zip(now).filter(|(shown, now)| same(shown, now)) {
+                    // An edit replaces the whole text, so the model must have seen it.
+                    Some((shown, now))
+                        if kind == "set" && !self.acted && shown.value != now.value =>
+                    {
+                        result("NOT DONE", "its text changed after you saw it");
+                        return Next::Look { image: false };
+                    }
+                    Some((_, now)) => Some(now),
+                    None => {
+                        result(
+                            "NOT DONE",
+                            "the latest view has no such element, or another one",
+                        );
+                        return Next::Look { image: false };
+                    }
+                }
+            }
+        };
+        let step = describe(&action, row.as_ref().map(safety::Row::name));
+        let (app, title) = self
+            .target
+            .as_ref()
+            .map(|window| (window.app.clone(), window.title.clone()))
+            .unwrap_or_default();
+        let scene = Scene {
+            row: row.as_ref(),
+            app: &app,
+            title: &title,
+            request: self.request,
+        };
+        match safety::review(&action, &scene, &rules) {
+            Verdict::Allow => self.step(&step, StepState::Running),
+            Verdict::Refuse(reason) => {
+                result("REFUSED", &reason);
+                return Next::Look { image: false };
+            }
+            Verdict::Ask(reason) => match self.confirm(&step, &reason, !elsewhere) {
+                Ok(true) => {}
+                Ok(false) if !self.alive() => return Next::Stopped,
+                Ok(false) => {
+                    result("NOT DONE", "the user said no");
+                    self.tell(Event::Say(format!("Not done: {step}")));
+                    return Next::Denied;
+                }
+                Err(problem) => {
+                    self.fail(&step);
+                    result("NOT DONE", &problem);
+                    return Next::Look { image: false };
+                }
+            },
+        }
+        (self.stale, self.acted) = (true, true);
+        let outcome = self.act(&kind, &action, row.as_ref().map(|row| row.id), &rules);
+        match outcome {
+            Err(error) if !self.alive() => {
+                result("STOPPED", &error);
+                self.step(&step, StepState::Stopped);
+                Next::Stopped
+            }
+            Err(error) => {
+                result("FAILED", &error);
+                self.fail(&step);
+                Next::Look { image: false }
+            }
+            Ok(detail) => {
+                result("DONE", &detail);
+                self.step(&step, StepState::Done);
+                match kind.as_str() {
+                    "open" | "window" | "scroll" => Next::Look { image: false },
+                    _ => Next::Continue,
+                }
+            }
+        }
+    }
+
+    /// Reads the window again, so an id means what is there now.
+    fn refresh(&mut self, rules: &Rules) -> Result<(), String> {
+        let window = self.same_window(rules)?;
+        self.view = self.desktop.view(&window, false, "conch")?;
+        *self.target = Some(window);
+        self.stale = false;
+        Ok(())
+    }
+    /// The target as it is now, if it is still open and allowed.
+    fn same_window(&mut self, rules: &Rules) -> Result<Window, String> {
+        let old = self.target.clone().ok_or("no window is open")?;
+        let mut windows = self.desktop.windows()?.into_iter();
+        let window = windows.find(|window| window.id == old.id && window.pid == old.pid);
+        let window = window.ok_or("the window closed")?;
+        if rules.blocked(&window.app) {
+            return Err("the user blocked this app".into());
+        }
+        Ok(window)
+    }
+
+    /// Asks for a yes and waits for it without a time limit. An action in the target is judged
+    /// in `self.view`, so the target must look like that when the question appears and when
+    /// the yes comes.
+    fn confirm(&mut self, step: &str, reason: &str, in_target: bool) -> Result<bool, String> {
+        let judged = self.target.as_ref().filter(|_| in_target);
+        let judged = judged.map(|window| Print::of(window, &self.view));
+        if self.fingerprint(in_target)? != judged {
+            return Err("the window changed just now".into());
+        }
+        let shown = judged.clone().unwrap_or_default();
+        let number = self.control.ask();
+        self.tell(Event::Ask(Question {
+            number,
+            step: step.into(),
+            reason: reason.into(),
+            app: shown.app,
+            window: shown.title,
+            fields: shown.fields,
+            partial: shown.partial,
+        }));
+        let answer = loop {
+            if !self.alive() {
+                break None;
+            }
+            // An answer that was given counts, whatever the user did right after it.
+            if let Some(yes) = self.control.asked.locked().answer {
+                break Some(yes);
+            }
+            // Typing or dictating means that the user is busy with something newer than this.
+            if held(self.control, self.host).is_some() {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        self.control.asked.locked().open = false;
+        self.tell(Event::Asked(number));
+        if !self.alive() || answer == Some(false) {
+            return Ok(false);
+        }
+        if answer.is_none() {
+            return Err("the user turned to something else before answering".into());
+        }
+        // The comparison comes last, so nothing slow lies between it and the action.
+        self.step(step, StepState::Running);
+        if self.fingerprint(in_target)? != judged {
+            return Err(
+                "the window changed while the user was deciding, so their yes no longer counts"
+                    .into(),
+            );
+        }
+        Ok(true)
+    }
+
+    /// What the target shows now, or nothing for an action elsewhere.
+    fn fingerprint(&mut self, in_target: bool) -> Result<Option<Print>, String> {
+        if !in_target {
+            return Ok(None);
+        }
+        let window = self.same_window(&(self.host.rules)())?;
+        let view = self.desktop.view(&window, false, "conch-check")?;
+        Ok(Some(Print::of(&window, &view)))
+    }
+
+    fn act(
+        &mut self,
+        kind: &str,
+        action: &Value,
+        row: Option<u32>,
+        rules: &Rules,
+    ) -> Result<String, String> {
+        let token = row.map(|id| format!("{}:{id}", self.view.snapshot));
+        let token = token.as_deref();
+        let element = || token.ok_or("it needs the id of an element");
+        let text = action["text"].as_str().unwrap_or_default();
+        if kind == "open" {
+            return self.open(action, rules);
+        }
+        if kind == "window" {
+            let id = action["id"].as_i64().unwrap_or_default();
+            let mut windows = self.desktop.windows()?.into_iter();
+            let window = windows
+                .find(|window| window.id == id)
+                .filter(|window| !rules.blocked(&window.app))
+                .ok_or("no such window")?;
+            *self.target = Some(window);
+            return Ok("ok".into());
+        }
+        let window = self.target.clone().ok_or("no window is open")?;
+        let (control, host, epoch) = (self.control, self.host, self.epoch);
+        self.ready(rules)?;
+        match kind {
+            "press" => self.desktop.press(element()?),
+            "set" => self.desktop.set(element()?, text),
+            "key" => {
+                let again = || ready(control, host, epoch, rules).is_ok();
+                self.desktop
+                    .key(&window, token, &safety::keys(action)?, &again)
+            }
+            "menu" => self.desktop.menu(&window, &list(action, "path")),
+            "scroll" => self.desktop.scroll(
+                &window,
+                token,
+                action["direction"].as_str().unwrap_or("down"),
+            ),
+            "type" => {
+                let characters: Vec<char> = text.chars().collect();
+                let mut detail = "ok".to_string();
+                for (index, chunk) in characters.chunks(CHUNK).enumerate() {
+                    let typed = |error| {
+                        let typed: String = characters[..index * CHUNK].iter().collect();
+                        format!("{error}; only this was typed: {typed:?}")
+                    };
+                    self.ready(rules).map_err(typed)?;
+                    let chunk: String = chunk.iter().collect();
+                    let again = || ready(control, host, epoch, rules).is_ok();
+                    let sent = self.desktop.type_text(&window, element()?, &chunk, &again);
+                    detail = sent.map_err(typed)?;
+                }
+                Ok(detail)
+            }
+            _ => Err("unknown action".into()),
+        }
+    }
+
+    fn open(&mut self, action: &Value, rules: &Rules) -> Result<String, String> {
+        if let Some(url) = action["url"].as_str() {
+            let before = self.desktop.windows()?.first().cloned();
+            self.ready(rules)?;
+            self.desktop.open_url(url)?;
+            *self.target = None;
+            // The browser needs a moment to come forward.
+            let start = Instant::now();
+            while self.alive() && start.elapsed() < Duration::from_secs(4) {
+                std::thread::sleep(Duration::from_millis(150));
+                if self.desktop.windows()?.first().cloned() != before {
+                    break;
+                }
+            }
+            return Ok("opened".into());
+        }
+        let name = action["app"].as_str().ok_or("open needs an app or a url")?;
+        self.ready(rules)?;
+        let pid = self.desktop.open_app(name)?;
+        let start = Instant::now();
+        loop {
+            if !self.alive() {
+                return Err("stopped while it was opening".into());
+            }
+            if let Some(window) = self
+                .desktop
+                .windows()?
+                .into_iter()
+                .find(|window| window.pid == pid)
+            {
+                // The name in the request can differ from the one macOS shows.
+                if (self.host.rules)().blocked(&window.app) {
+                    return Err(format!("{} is blocked in Conch", window.app));
+                }
+                *self.target = Some(window);
+                return Ok("opened".into());
+            }
+            if start.elapsed() > Duration::from_secs(8) {
+                return Err(format!("{name} opened no window on this Space"));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// What a window shows, without the parts that differ between two readings of the same thing.
+#[derive(Clone, Default, PartialEq)]
+struct Print {
+    app: String,
+    title: String,
+    contents: String,
+    fields: Vec<String>,
+    partial: bool,
+}
+impl Print {
+    fn of(window: &Window, view: &View) -> Self {
+        let rows = view.rows.iter();
+        let contents = view.tree.lines();
+        Self {
+            app: window.app.clone(),
+            title: window.title.clone(),
+            contents: contents
+                .map(|line| line.split_once("] ").map_or(line, |(_, rest)| rest))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            fields: rows
+                .filter(|row| safety::text_field(&row.role) && !row.value.is_empty())
+                .map(|row| format!("{}: {}", row.name(), row.value))
+                .collect(),
+            partial: view.partial,
+        }
+    }
+}
+fn list(action: &Value, name: &str) -> Vec<String> {
+    let items = action[name].as_array().into_iter().flatten();
+    let items = items.filter_map(|item| item.as_str());
+    items.map(str::to_string).collect()
+}
+
+/// The action in words, whole: an approval must show everything it would do.
+fn describe(action: &Value, name: Option<&str>) -> String {
+    let name = name.unwrap_or_default();
+    let word = |key: &str| action[key].as_str().unwrap_or_default();
+    match action["do"].as_str().unwrap_or_default() {
+        "open" => format!("Open {}{}", word("app"), word("url")),
+        "window" => "Switch window".into(),
+        "press" => format!("Press {name}"),
+        "type" => format!("Type \"{}\" in {name}", word("text")),
+        "set" => format!("Set {name} to \"{}\"", word("text")),
+        "key" => format!(
+            "Press {}{}",
+            safety::keys(action).unwrap_or_default().join("+"),
+            if name.is_empty() {
+                String::new()
+            } else {
+                format!(" in {name}")
+            }
+        ),
+        "menu" => format!("Choose {}", list(action, "path").join(" > ")),
+        "scroll" => format!("Scroll {}", word("direction")),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+#[path = "agent_tests.rs"]
+mod tests;

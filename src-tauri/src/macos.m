@@ -3,6 +3,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 int conch_microphone_status(void) {
     return (int)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
@@ -82,6 +83,88 @@ int conch_overlay_focus_test(void) {
         [panel close];
         return passed ? 0 : 1;
     }
+}
+
+// The computer use widget. It takes the keyboard without activating Conch, so the app in
+// front stays in front.
+@interface ConchWidget : NSPanel
+@end
+@implementation ConchWidget
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+static NSView *conch_web_view(NSView *view) {
+    if ([view isKindOfClass:NSClassFromString(@"WKWebView")]) return view;
+    for (NSView *child in view.subviews) {
+        NSView *found = conch_web_view(child);
+        if (found) return found;
+    }
+    return nil;
+}
+static void conch_widget_place(NSWindow *panel, NSRect frame, NSScreen *screen) {
+    NSRect area = NSInsetRect(screen.visibleFrame, 8, 8);
+    frame.size.height = MIN(NSHeight(frame), NSHeight(area));
+    frame.origin.x = MAX(NSMinX(area), MIN(NSMinX(frame), NSMaxX(area) - NSWidth(frame)));
+    frame.origin.y = MAX(NSMinY(area), MIN(NSMinY(frame), NSMaxY(area) - NSHeight(frame)));
+    [panel setFrame:frame display:YES];
+}
+void conch_widget_setup(void *window) {
+    NSWindow *panel = (__bridge NSWindow *)window;
+    // The window library makes an NSWindow. Only a panel can be key in an inactive app.
+    object_setClass(panel, ConchWidget.class);
+    panel.styleMask |= NSWindowStyleMaskNonactivatingPanel;
+    // The style alone has no effect on a window that already exists.
+    SEL prevents = NSSelectorFromString(@"_setPreventsActivation:");
+    if ([panel respondsToSelector:prevents]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(panel, prevents, YES);
+    }
+    panel.hidesOnDeactivate = NO;
+    panel.level = NSFloatingWindowLevel;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    panel.opaque = NO;
+    panel.backgroundColor = NSColor.clearColor;
+    panel.hasShadow = YES;
+    NSView *content = panel.contentView;
+    content.wantsLayer = YES;
+    content.layer.cornerRadius = 16;
+    content.layer.masksToBounds = YES;
+}
+void conch_widget_show(void *window, bool typing) {
+    NSWindow *panel = (__bridge NSWindow *)window;
+    if (!panel.isVisible) {
+        NSScreen *screen = NSScreen.mainScreen;
+        for (NSScreen *each in NSScreen.screens) {
+            if (NSMouseInRect(NSEvent.mouseLocation, each.frame, NO)) screen = each;
+        }
+        NSRect frame = panel.frame, area = screen.visibleFrame;
+        frame.origin = NSMakePoint(NSMaxX(area) - NSWidth(frame) - 24, NSMinY(area) + 24);
+        conch_widget_place(panel, frame, screen);
+    }
+    if (!typing) {
+        [panel orderFrontRegardless];
+        return;
+    }
+    [panel makeKeyAndOrderFront:nil];
+    [panel makeFirstResponder:conch_web_view(panel.contentView)];
+}
+// Gives the keyboard back to the app in front and stays on screen.
+bool conch_widget_yield(void *window) {
+    NSWindow *panel = (__bridge NSWindow *)window;
+    if (!panel.isKeyWindow) return false;
+    [panel orderOut:nil];
+    [panel orderFrontRegardless];
+    return true;
+}
+void conch_widget_hide(void *window) {
+    [(__bridge NSWindow *)window orderOut:nil];
+}
+void conch_widget_fit(void *window, double height) {
+    NSWindow *panel = (__bridge NSWindow *)window;
+    NSRect frame = panel.frame;
+    if (NSHeight(frame) == height) return;
+    frame.size.height = height;
+    conch_widget_place(panel, frame, panel.screen ?: NSScreen.mainScreen);
+    [panel invalidateShadow];
 }
 
 int conch_screen_geometry(double *values) {

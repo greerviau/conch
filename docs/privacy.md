@@ -18,6 +18,14 @@ Conch stores no API keys and does not read the assistant's credentials.
 A local endpoint must be on this device.
 Conch never falls back from a local choice to an assistant.
 
+Computer use is off by default, and nothing reads a window until you turn it on and send a request.
+While a request runs, Conch sends Claude Code your request, the text of the window it works in, the titles of up to 12 other open windows, and, when the text is not enough, a picture of that window. Claude Code sends them to Anthropic under your account.
+Window text can contain confidential information. Block the apps that Conch must not read under Permissions on the Computer use page. Their windows and titles are left out.
+Claude Code gets no tools. It answers with actions, and Conch decides which of them need your yes.
+Text in a window can try to give the assistant instructions. Conch marks window text as content and asks before sensitive actions and before it opens an address that could carry data, but neither is a guarantee.
+Conch saves no request, window text, picture, or answer, and its log holds only how a request ended, its number of steps, and its duration.
+Cua Driver runs on this Mac. Conch starts it with its usage reports turned off and downloads it from GitHub only when you click Download.
+
 Conch asks GitHub for the newest release's manifest shortly after launch and then every 24 hours.
 The request carries no transcript, audio, setting, or identifier, and GitHub sees the device's IP address.
 General in Settings turns the automatic check off, and the manual check stays available.

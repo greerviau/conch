@@ -23,6 +23,9 @@ When a recording starts, Conch asks the app in front for its accessibility tree:
 Conch turns AXEnhancedUserInterface off again when the recording ends, unless it was already on, for example under VoiceOver.
 A browser takes about 2 s to build its tree, so a shorter dictation into a browser waits for it before the paste.
 Clipboard fallback reports the reason when permission, editability, or stable focus is missing.
+Computer use needs two more permissions, and both belong to Cua Driver, the separate app that does the clicking: Accessibility to click and type, and Screen Recording to see windows.
+Conch needs neither for it. Turn off Cua Driver's switches in System Settings to end its access.
+The widget takes typing without bringing Conch to the front.
 Windows uses UI Automation Edit controls with a writable Value pattern and excludes password fields.
 Linux uses clipboard fallback for automatic delivery.
 Global shortcuts depend on the desktop session.

@@ -1,4 +1,5 @@
 use crate::lock::Locked;
+use crate::shortcuts::Use;
 use crate::{
     assistant, audio,
     chunk::Chunker,
@@ -48,7 +49,8 @@ pub struct Inner {
     pub retry: Option<(Vec<u8>, Snapshot)>,
     pub downloading: bool,
     pub capturing_shortcut: bool,
-    pub paused_shortcut: Option<Shortcut>,
+    /// The shortcuts that wait while the user presses a new one.
+    pub paused_shortcuts: Vec<Shortcut>,
     pub audio_ready: bool,
     pub level: Arc<AtomicU32>,
     pub recording_since: Option<Instant>,
@@ -76,7 +78,7 @@ impl Inner {
             retry: None,
             downloading: false,
             capturing_shortcut: false,
-            paused_shortcut: None,
+            paused_shortcuts: vec![],
             audio_ready: false,
             level: Arc::new(AtomicU32::new(0)),
             recording_since: None,
@@ -285,7 +287,14 @@ fn store_settings(
             repository.id = uuid::Uuid::new_v4().to_string();
         }
     }
+    // Only the commands of computer use change these two.
+    settings.computer_use.enabled = inner.settings.computer_use.enabled;
+    settings
+        .computer_use
+        .shortcut
+        .clone_from(&inner.settings.computer_use.shortcut);
     storage::normalize(&mut settings);
+    crate::shortcuts::check_distinct(&settings)?;
     register(&inner.settings, &settings, &mut || {
         storage::save(&state.data, &settings)
     })?;
@@ -1385,6 +1394,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         app.state::<AppState>().inner.locked().error =
             "Global hotkey unavailable; use the recording controls".into();
     }
+    crate::computer::setup(app.handle());
     if let Err(error) = crate::tray::setup(app.handle()) {
         log::error("app", &format!("The menu bar icon is unavailable: {error}"));
         app.state::<AppState>().inner.locked().error = error;
@@ -1481,19 +1491,24 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 pub fn shortcut(
     app: &AppHandle,
-    _shortcut: &Shortcut,
+    key: &Shortcut,
     event: tauri_plugin_global_shortcut::ShortcutEvent,
 ) {
     let state = app.state::<AppState>();
+    let (settings, capturing) = {
+        let inner = state.inner.locked();
+        (inner.settings.clone(), inner.capturing_shortcut)
+    };
+    let down = event.state == ShortcutState::Pressed;
+    match crate::shortcuts::purpose(key, &settings, capturing) {
+        Use::Dictate => {}
+        Use::Widget if down => return crate::computer::toggle(app),
+        Use::Stop if down => return crate::computer::stop(app),
+        _ => return,
+    }
     let action = {
         let mut inner = state.inner.locked();
-        if inner.capturing_shortcut {
-            return;
-        }
-        let toggle = inner.settings.activation == "toggle";
-        inner
-            .session
-            .key(event.state == ShortcutState::Pressed, toggle)
+        inner.session.key(down, settings.activation == "toggle")
     };
     match action {
         Some("start") => {
@@ -1569,22 +1584,16 @@ pub fn shortcut_capture(
         if inner.capturing_shortcut {
             return Ok(());
         }
-        inner.paused_shortcut = if available {
-            crate::shortcuts::pause(
-                &mut crate::shortcuts::NativeRegistry(&app),
-                &inner.settings.hotkey,
-            )?
-        } else {
-            None
-        };
+        if available {
+            let registry = &mut crate::shortcuts::NativeRegistry(&app);
+            inner.paused_shortcuts = crate::shortcuts::pause_all(registry, &inner.settings)?;
+        }
         inner.capturing_shortcut = true;
     } else if inner.capturing_shortcut {
         inner.capturing_shortcut = false;
         inner.session.pressed = false;
-        let paused = inner.paused_shortcut.take();
-        if available {
-            crate::shortcuts::resume(&mut crate::shortcuts::NativeRegistry(&app), paused)?;
-        }
+        let paused = std::mem::take(&mut inner.paused_shortcuts);
+        crate::shortcuts::resume_all(&mut crate::shortcuts::NativeRegistry(&app), paused)?;
     }
     Ok(())
 }
@@ -1610,34 +1619,65 @@ pub fn restart_for_accessibility(app: AppHandle, state: State<'_, AppState>) -> 
 }
 
 #[tauri::command]
-pub fn set_hotkey(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    hotkey: String,
-) -> Result<String, String> {
-    let mut inner = state.inner.locked();
-    if inner.session.phase != Phase::Idle {
-        return Err("Finish or cancel your recording before changing the shortcut".into());
-    }
+pub fn set_hotkey(app: AppHandle, hotkey: String) -> Result<(), String> {
+    change_shortcut(
+        &app,
+        |settings| settings.hotkey = hotkey,
+        |settings| Some(&settings.hotkey),
+    )
+}
+/// Makes a change that moves one shortcut, registers it, and saves the settings. `key` names
+/// the shortcut, or nothing while it is off.
+pub fn change_shortcut(
+    app: &AppHandle,
+    edit: impl FnOnce(&mut Settings),
+    key: impl Fn(&Settings) -> Option<&str>,
+) -> Result<(), String> {
     if app
         .try_state::<tauri_plugin_global_shortcut::GlobalShortcut<tauri::Wry>>()
         .is_none()
     {
         return Err("Global shortcuts are unavailable on this desktop".into());
     }
+    let state = app.state::<AppState>();
+    let registry = &mut crate::shortcuts::NativeRegistry(app);
+    move_shortcut(&state, registry, edit, key)
+}
+fn move_shortcut(
+    state: &AppState,
+    registry: &mut impl crate::shortcuts::Registry,
+    edit: impl FnOnce(&mut Settings),
+    key: impl Fn(&Settings) -> Option<&str>,
+) -> Result<(), String> {
+    let mut inner = state.inner.locked();
+    if inner.session.phase != Phase::Idle {
+        return Err("Finish or cancel your recording before changing the shortcut".into());
+    }
     let mut settings = inner.settings.clone();
-    settings.hotkey = hotkey;
-    crate::shortcuts::replace(
-        &mut crate::shortcuts::NativeRegistry(&app),
-        &inner.settings.hotkey,
-        &settings.hotkey,
-        || storage::save(&state.data, &settings),
-    )?;
+    edit(&mut settings);
+    crate::shortcuts::check_distinct(&settings)?;
+    let old = key(&inner.settings).unwrap_or_default().to_string();
+    let save = || storage::save(&state.data, &settings);
+    match key(&settings) {
+        Some(new) => crate::shortcuts::replace(registry, &old, new, save)?,
+        None => {
+            let paused = crate::shortcuts::pause(registry, &old)?;
+            if let Err(error) = save() {
+                let _ = paused.map(|key| crate::shortcuts::resume(registry, key));
+                return Err(error);
+            }
+        }
+    }
     inner.settings = settings;
     inner.capturing_shortcut = false;
-    inner.paused_shortcut = None;
     inner.session.pressed = false;
-    Ok(inner.settings.hotkey.clone())
+    let old = old.parse::<Shortcut>().ok().map(|key| key.id());
+    for paused in std::mem::take(&mut inner.paused_shortcuts) {
+        if Some(paused.id()) != old {
+            crate::shortcuts::resume(registry, paused)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2205,6 +2245,90 @@ mod tests {
         // The window sends back the JSON that it received.
         let before = serde_json::from_value(serde_json::to_value(before).unwrap()).unwrap();
         store_settings(state, &before, settings, |_, _, save| save()).map(|_| ())
+    }
+    #[test]
+    fn a_save_cannot_turn_computer_use_on_or_take_its_shortcut() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = profiled(dir.path());
+        let before = state.inner.locked().settings.clone();
+        let mut wanted = before.clone();
+        wanted.computer_use.enabled = true;
+        wanted.computer_use.shortcut = "F5".into();
+        wanted.computer_use.access = crate::computer::safety::Access::Blocked;
+        save_over(&state, &before, wanted.clone()).unwrap();
+        let stored = storage::load(dir.path()).unwrap().computer_use;
+        assert_eq!(
+            stored,
+            crate::computer::ComputerUse {
+                access: crate::computer::safety::Access::Blocked,
+                ..Default::default()
+            }
+        );
+        // A save cannot give dictation the shortcut of computer use.
+        state.inner.locked().settings.computer_use.enabled = true;
+        let before = state.inner.locked().settings.clone();
+        let mut wanted = before.clone();
+        wanted.hotkey = before.computer_use.shortcut.clone();
+        assert!(save_over(&state, &before, wanted).is_err());
+    }
+    #[test]
+    fn computer_use_registers_its_shortcut_only_while_it_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = profiled(dir.path());
+        let mut registry = crate::shortcuts::tests::Fake::default();
+        let id = |value: &str| value.parse::<Shortcut>().unwrap().id();
+        let dictation = state.inner.locked().settings.hotkey.clone();
+        registry.keys.insert(id(&dictation));
+        let mut change = |edit: &dyn Fn(&mut crate::computer::ComputerUse)| {
+            let edit = |settings: &mut Settings| edit(&mut settings.computer_use);
+            let result = move_shortcut(&state, &mut registry, edit, |s| s.computer_use.key());
+            let mut keys: Vec<_> = registry.keys.iter().copied().collect();
+            keys.sort_unstable();
+            (result, keys)
+        };
+        let keys = |values: &[&str]| {
+            let mut ids: Vec<_> = values.iter().map(|value| id(value)).collect();
+            ids.sort_unstable();
+            ids
+        };
+        let off = keys(&[&dictation]);
+        assert_eq!(change(&|c| c.shortcut = "F6".into()), (Ok(()), off.clone()));
+        assert_eq!(
+            change(&|c| c.enabled = true),
+            (Ok(()), keys(&[&dictation, "F6"]))
+        );
+        assert_eq!(
+            change(&|c| c.shortcut = "F7".into()),
+            (Ok(()), keys(&[&dictation, "F7"]))
+        );
+        let (shared, registered) = change(&|c| c.shortcut = dictation.clone());
+        assert!(shared.is_err());
+        assert_eq!(registered, keys(&[&dictation, "F7"]));
+        assert_eq!(change(&|c| c.enabled = false), (Ok(()), off));
+        let stored = storage::load(dir.path()).unwrap().computer_use;
+        assert_eq!((stored.enabled, &*stored.shortcut), (false, "F7"));
+    }
+    #[test]
+    fn a_new_shortcut_resumes_the_other_one_that_waited() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = profiled(dir.path());
+        let mut registry = crate::shortcuts::tests::Fake::default();
+        let key = |value: &str| value.parse::<Shortcut>().unwrap();
+        let (old, computer) = {
+            let mut inner = state.inner.locked();
+            inner.settings.computer_use.enabled = true;
+            let old = key(&inner.settings.hotkey);
+            let computer = key(&inner.settings.computer_use.shortcut);
+            inner.capturing_shortcut = true;
+            inner.paused_shortcuts = vec![old, computer];
+            (old, computer)
+        };
+        let edit = |settings: &mut Settings| settings.hotkey = "F8".into();
+        move_shortcut(&state, &mut registry, edit, |s| Some(&s.hotkey)).unwrap();
+        assert!(registry.keys.contains(&computer.id()));
+        assert!(registry.keys.contains(&key("F8").id()));
+        assert!(!registry.keys.contains(&old.id()));
+        assert!(!state.inner.locked().capturing_shortcut);
     }
     #[test]
     fn a_save_made_from_settings_that_changed_meanwhile_is_refused() {

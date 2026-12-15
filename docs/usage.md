@@ -217,4 +217,37 @@ Review edits and accepted suggestions require explicit copying.
 Keep original rejects a proposed edit, and Undo reverses an accepted edit when its replacement remains uniquely identifiable after manual editing.
 The raw transcript remains available until another result replaces it or Conch closes.
 
+## Computer use
+
+On a Mac, Conch can also work in your apps: you type a request in a small widget, and an assistant reads the window in front, clicks, and types. It is off until you turn it on, and dictation never needs it.
+
+On Computer use in the sidebar, Setup lists what it needs:
+
+1. Claude Code, installed and signed in. The model is a choice of its own, separate from Enhanced cleanup.
+2. [Cua Driver](https://github.com/trycua/cua), a free app that reads windows and sends clicks and keys. Download gets version 0.76.3 (73 MB), checks its hash and its publisher's signature, and puts it in Applications. Conch uses a copy that is already there if its publisher signed it.
+3. Accessibility and Screen Recording for Cua Driver. Allow opens its guide to the two switches. Conch's own permissions do not change.
+
+Then click Turn on computer use.
+
+Press Command + Shift + K in any app to open the widget, or click Open widget. Press it again to hide the widget. Choose another shortcut under Controls. The app in front stays in front while you type in the widget.
+Type a request, such as "reply to Robin that 7:30 works", and press Return. The widget lists what Conch does while it does it, and then shows the answer. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
+
+Start typing in the widget to pause a task. Send the text to redirect the task, or delete it to let the task go on.
+After a pause, Conch drops the action that was about to run and looks at the window again.
+Press Esc in any app, or click Stop, to end a task. What it did before the stop stays. While a task runs, other apps do not receive Esc. A task does not start when another app has taken Esc as its shortcut.
+A task waits while you dictate.
+
+Conch asks before an action that sends, deletes, pays, or confirms, and before it presses Return outside a search field or a text editor. It also asks before it opens an address that could carry data. It finds sensitive actions by the words on the button in English and some words in German, French, Spanish, Italian, Portuguese, and Dutch, by asking the assistant to mark them, and by asking about every button it cannot read. A button whose effect its label does not tell can still be pressed without a question, so restrict the apps where that matters.
+The question shows the action, the window, and the filled-in fields. Allow once allows that one action. Do not allow ends the task. If the window changes before you answer, or you start to type or dictate, the action is not done. The question says so when Conch could read only a part of the window.
+Conch acts only on what an app lists for accessibility. It cannot click a spot that it sees only in a picture.
+A hidden widget comes back when Conch has a question or an answer.
+
+Permissions sets how much Conch may do:
+
+- Sensitive actions asks before the actions above.
+- Every action asks before each click, key, and typed text. Terminals, code editors, System Settings, and similar apps always have at least this.
+- Blocked keeps Conch from reading or using the app. Password managers are always blocked, and Conch never types in a password field.
+
+Restrict app adds a rule for one app. A rule can only make access stricter than the choice for all apps. A rule covers an app, so a website in a browser has the browser's access.
+
 See [permissions](permissions.md) for what paste needs and [privacy](privacy.md) for what leaves the device.
