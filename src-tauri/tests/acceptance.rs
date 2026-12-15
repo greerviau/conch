@@ -114,13 +114,13 @@ fn local_endpoint_receives_only_masked_transcript_and_fixed_instruction() {
     thread.join().unwrap();
 }
 #[test]
-fn disabled_remote_cleanup_makes_no_request_and_cancellation_prevents_launch() {
+fn an_endpoint_off_this_device_gets_no_request_and_cancellation_prevents_launch() {
     let data = tempfile::tempdir().unwrap();
     let mut snapshot = Snapshot {
-        enhanced: "remote".into(),
+        enhanced: "local".into(),
         ..Default::default()
     };
-    snapshot.cleanup.endpoint = "https://127.0.0.1:1".into();
+    snapshot.cleanup.endpoint = "https://example.com/v1/chat/completions".into();
     let worker = inference::new_worker();
     assert_eq!(
         inference::enhanced(inference::CleanupRequest {
@@ -132,7 +132,7 @@ fn disabled_remote_cleanup_makes_no_request_and_cancellation_prevents_launch() {
             cpu: true
         })
         .unwrap_err(),
-        "Remote cleanup is disabled"
+        "Cleanup endpoint is not allowed"
     );
     inference::stop(&worker);
 }

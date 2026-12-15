@@ -25,7 +25,7 @@ pub struct Profile {
     pub language: String,
     /// Id of the recognition model, from `inference::RECOGNIZERS`.
     pub recognizer: String,
-    /// Enhanced cleanup: `disabled`, `managed`, `anthropic`, `local`, or `remote`.
+    /// Enhanced cleanup: `disabled`, `managed`, `claude`, `codex`, or `local`.
     pub enhanced: String,
     /// Ids of the repositories whose vocabulary and mappings a recording uses.
     pub repositories: Vec<String>,
@@ -167,7 +167,7 @@ pub fn normalize(settings: &mut Settings) {
     }
 }
 /// The Enhanced cleanup choices a profile can hold.
-pub const ENHANCED: [&str; 5] = ["disabled", "managed", "anthropic", "local", "remote"];
+pub const ENHANCED: [&str; 5] = ["disabled", "managed", "claude", "codex", "local"];
 /// The `user_version` of the current schema. Version 1 keeps each index's
 /// status in columns, so reading the status does not parse the entries.
 /// Version 2 stores those columns before the entries: SQLite reads a row from

@@ -21,12 +21,11 @@ pub struct Cleanup {
     #[serde(deserialize_with = "fillers_by_language")]
     pub fillers: std::collections::BTreeMap<String, Vec<String>>,
     pub excluded: Vec<String>,
-    /// The chat-completions endpoint that local and remote Enhanced cleanup use.
+    /// The chat-completions endpoint that local Enhanced cleanup uses.
     pub endpoint: String,
     pub model: String,
-    pub remote_enabled: bool,
-    /// The Claude model that Claude cleanup uses, from `inference::ANTHROPIC_MODELS`.
-    pub anthropic_model: String,
+    /// The model that Claude Code cleanup uses, from `assistant::CLAUDE_MODELS`.
+    pub claude_model: String,
 }
 fn fillers_by_language<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -49,8 +48,7 @@ impl Default for Cleanup {
             excluded: vec![],
             endpoint: String::new(),
             model: String::new(),
-            remote_enabled: false,
-            anthropic_model: crate::inference::ANTHROPIC_MODELS[0].id.into(),
+            claude_model: crate::assistant::CLAUDE_MODELS[0].id.into(),
         }
     }
 }
@@ -152,7 +150,7 @@ pub struct Snapshot {
     pub mappings: Vec<Mapping>,
     pub vocabulary: Terms,
     pub cleanup: Cleanup,
-    /// Enhanced cleanup: `disabled`, `managed`, `anthropic`, `local`, or `remote`.
+    /// Enhanced cleanup: `disabled`, `managed`, `claude`, `codex`, or `local`.
     pub enhanced: String,
     /// Apply repository suggestions that have one candidate without review.
     pub auto_accept: bool,
@@ -853,6 +851,20 @@ pub fn validate_enhanced(before: &str, after: &str, masked: &Masked) -> Option<S
     masked.restore(after)
 }
 
+/// Whether `after` still has at least half of the distinct words of `before`. A character of a
+/// script written without spaces counts as a word.
+pub fn keeps_most_words(before: &str, after: &str) -> bool {
+    static WORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let unspaced = r"\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}";
+        regex::Regex::new(&format!(r"[{unspaced}]|[\p{{L}}\p{{N}}_'&&[^{unspaced}]]+")).unwrap()
+    });
+    let words = |text: &str| -> std::collections::HashSet<String> {
+        let text = text.to_lowercase();
+        WORD.find_iter(&text).map(|m| m.as_str().into()).collect()
+    };
+    let (before, after) = (words(before), words(after));
+    before.intersection(&after).count() * 2 >= before.len()
+}
 pub fn edit_result(result: &mut ResultText, text: String) {
     result.edits.retain_mut(|edit| {
         let positions: Vec<_> = text
@@ -1671,10 +1683,39 @@ mod tests {
         assert_eq!(r.suggestions[0].candidates[0].text, "maxGroups");
     }
     #[test]
-    fn claude_cleanup_defaults_to_the_fastest_model() {
-        assert_eq!(Cleanup::default().anthropic_model, "claude-haiku-5-5");
+    fn cleaning_keeps_most_words_and_an_answer_or_a_lost_clause_does_not() {
+        for (before, after) in [
+            (
+                "so can you uh send me the the notes",
+                "Can you send me the notes?",
+            ),
+            ("OK let's go", "Okay, let's go."),
+            (
+                "\u{6211}\u{4eec}\u{660e}\u{5929}\u{5f00}\u{4f1a}",
+                "\u{6211}\u{4eec}\u{ff0c}\u{660e}\u{5929}\u{5f00}\u{4f1a}\u{3002}",
+            ),
+            ("", ""),
+        ] {
+            assert!(keeps_most_words(before, after), "{before}");
+        }
+        for (before, after) in [
+            (
+                "translate this to spanish good morning everyone",
+                "good morning everyone",
+            ),
+            (
+                "can you write me a haiku about the login page",
+                "Login page glows soft, a password waits in silence",
+            ),
+        ] {
+            assert!(!keeps_most_words(before, after), "{before}");
+        }
+    }
+    #[test]
+    fn claude_cleanup_defaults_to_haiku() {
+        assert_eq!(Cleanup::default().claude_model, "claude-haiku-5-5");
         let saved: Cleanup = serde_json::from_str(r#"{"endpoint":""}"#).unwrap();
-        assert_eq!(saved.anthropic_model, "claude-haiku-5-5");
+        assert_eq!(saved.claude_model, "claude-haiku-5-5");
     }
 
     #[test]

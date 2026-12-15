@@ -1,5 +1,6 @@
 use crate::lock::Locked;
 use crate::{
+    assistant::Assistant,
     core::{self, Snapshot},
     languages::{CODES, CODES_99, ENGLISH},
     log,
@@ -81,86 +82,13 @@ pub const S1_SYSTEM: &str = "You are a text normalizer for speech-to-text transc
 /// The first line of every managed cleanup prompt.
 const CONTROL_LINE: &str = "[Styling: semi-formal] [Structure: prose] [Context: general]";
 pub const CLEANUP_SYSTEM: &str = "Clean this dictated transcript. Preserve all CONCHPROTECTED placeholders exactly once in their original order. Preserve identifiers, negation, numbers, constraints and instruction order. Do not answer, expand or summarize the request. Output only the cleaned transcript.";
-/// The Messages API endpoint that Claude cleanup uses. Its API key is stored under this name.
-pub const ANTHROPIC_MESSAGES: &str = "https://api.anthropic.com/v1/messages";
-const ANTHROPIC_VERSION: &str = "2026-10-21";
-/// A Claude model that Claude cleanup offers.
-#[derive(serde::Serialize)]
-pub struct ProviderModel {
-    pub id: &'static str,
-    pub label: &'static str,
-}
-/// The Claude models Claude cleanup offers, the default first. Cleanup runs on every chunk
-/// while the user speaks, so the fastest model comes first.
-pub const ANTHROPIC_MODELS: [ProviderModel; 3] = [
-    ProviderModel {
-        id: "claude-haiku-5-5",
-        label: "Claude Haiku 5.5 (fastest)",
-    },
-    ProviderModel {
-        id: "claude-sonnet-5-5",
-        label: "Claude Sonnet 5.5",
-    },
-    ProviderModel {
-        id: "claude-opus-5-5",
-        label: "Claude Opus 5.5",
-    },
-];
-const NO_ANTHROPIC_KEY: &str = "Add an Anthropic API key to use Claude cleanup; using Basic";
-/// The credential store entry for a destination: `anthropic` for Claude cleanup, or an
-/// HTTPS endpoint for a remote endpoint. Anything else has none.
-pub fn credential_account(destination: &str) -> Option<String> {
-    if destination == "anthropic" {
-        Some(ANTHROPIC_MESSAGES.into())
-    } else if endpoint_allowed(destination, true) {
-        Some(destination.into())
-    } else {
-        None
-    }
-}
-/// The API key saved for `account`, or an empty string when there is none.
-fn stored_key(account: &str) -> Result<String, String> {
-    Ok(keyring::Entry::new("app.conch.desktop", account)
-        .map_err(|_| "Credential store unavailable")?
-        .get_password()
-        .unwrap_or_default())
-}
-#[cfg(test)]
-thread_local! {
-    /// The endpoint and key that Claude cleanup uses in place of Anthropic's and the stored key.
-    static ANTHROPIC_TEST: std::cell::RefCell<Option<(String, String)>> =
-        const { std::cell::RefCell::new(None) };
-}
-/// The endpoint and API key of Claude cleanup.
-fn anthropic_destination() -> Result<(String, String), String> {
-    #[cfg(test)]
-    if let Some(destination) = ANTHROPIC_TEST.with(|t| t.borrow().clone()) {
-        return Ok(destination);
-    }
-    Ok((ANTHROPIC_MESSAGES.into(), stored_key(ANTHROPIC_MESSAGES)?))
-}
-/// The cleaned text of a Messages API response. A refusal or a response cut off at
-/// `max_tokens` is a failure, because its text is not the whole transcript.
-fn anthropic_text(value: &Value) -> Result<String, String> {
-    match value["stop_reason"].as_str() {
-        Some("end_turn" | "stop_sequence") => {}
-        Some("refusal") => return Err("Claude declined the cleanup; using Basic".into()),
-        _ => return Err("Claude cleanup did not finish; using Basic".into()),
-    }
-    let text: String = value["content"]
-        .as_array()
-        .ok_or("Invalid cleanup response")?
-        .iter()
-        .filter(|block| block["type"] == "text")
-        .filter_map(|block| block["text"].as_str())
-        .collect();
-    Ok(text)
-}
+const NOT_PRESERVED: &str = "Enhanced rewrite failed preservation checks; using Basic";
 /// Whether managed S1-mini cleanup can handle `language`.
 pub fn managed_cleanup_supported(language: &str) -> bool {
     CLEANUP.supports(language)
 }
-pub fn endpoint_allowed(endpoint: &str, remote: bool) -> bool {
+/// Whether `endpoint` is a plain URL on this device.
+pub fn endpoint_allowed(endpoint: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(endpoint) else {
         return false;
     };
@@ -175,11 +103,7 @@ pub fn endpoint_allowed(endpoint: &str, remote: bool) -> bool {
         url.host_str(),
         Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
     );
-    if remote {
-        url.scheme() == "https"
-    } else {
-        local && matches!(url.scheme(), "http" | "https")
-    }
+    local && matches!(url.scheme(), "http" | "https")
 }
 /// The last lines a worker wrote to stderr, kept for the log when it fails.
 #[derive(Default)]
@@ -786,8 +710,22 @@ pub fn enhanced(request: CleanupRequest<'_>) -> Result<String, String> {
     if basic.len() > 3000 {
         return Err("Enhanced input exceeds the conservative 3,000-byte limit; using Basic".into());
     }
+    let checked = |after: &str| {
+        core::validate_enhanced(&basic, after.trim(), &masked)
+            .ok_or_else(|| NOT_PRESERVED.to_string())
+    };
+    if let Some(assistant) = Assistant::from_choice(&snapshot.enhanced) {
+        let reply = assistant.run(&cleanup.claude_model, CLEANUP_SYSTEM, &basic, data, &|| {
+            worker.locked().cancelled
+        })?;
+        worker.locked().cleanup_model_time = reply.model_time;
+        // An assistant can answer a dictated request, or drop the clause that makes it one.
+        if !core::keeps_most_words(&basic, &reply.text) {
+            return Err(NOT_PRESERVED.into());
+        }
+        return checked(&reply.text);
+    }
     let mut lease = None;
-    let anthropic = snapshot.enhanced == "anthropic";
     let (endpoint, token, system, user) = if snapshot.enhanced == "managed" {
         let held = acquire(workers, &data.join(CLEANUP.name), Kind::Llama, worker, cpu)?;
         let (url, key) = (held.server.endpoint.clone(), held.server.token.clone());
@@ -798,26 +736,16 @@ pub fn enhanced(request: CleanupRequest<'_>) -> Result<String, String> {
             S1_SYSTEM,
             format!("{CONTROL_LINE}\n{basic}"),
         )
-    } else if anthropic {
-        let (url, key) = anthropic_destination()?;
-        if key.is_empty() {
-            return Err(NO_ANTHROPIC_KEY.into());
-        }
-        (url, key, CLEANUP_SYSTEM, basic.clone())
     } else {
-        let remote = snapshot.enhanced == "remote";
-        if remote && !cleanup.remote_enabled {
-            return Err("Remote cleanup is disabled".into());
-        }
-        if !endpoint_allowed(&cleanup.endpoint, remote) {
+        if !endpoint_allowed(&cleanup.endpoint) {
             return Err("Cleanup endpoint is not allowed".into());
         }
-        let key = if remote {
-            stored_key(&cleanup.endpoint)?
-        } else {
-            String::new()
-        };
-        (cleanup.endpoint.clone(), key, CLEANUP_SYSTEM, basic.clone())
+        (
+            cleanup.endpoint.clone(),
+            String::new(),
+            CLEANUP_SYSTEM,
+            basic.clone(),
+        )
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -826,24 +754,15 @@ pub fn enhanced(request: CleanupRequest<'_>) -> Result<String, String> {
     let value: Value = runtime.block_on(async {
         let operation = async {
             if worker.locked().cancelled {return Err("Cancelled".to_string());}
-            let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(30));
-            if !matches!(snapshot.enhanced.as_str(), "remote" | "anthropic") {builder = builder.no_proxy();}
-            let client = builder.build().map_err(|_| "Cannot initialize cleanup client")?;
+            let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(30)).no_proxy().build().map_err(|_| "Cannot initialize cleanup client")?;
             if snapshot.enhanced == "managed" {
                 let tokenizer = endpoint.trim_end_matches("/v1/chat/completions").to_owned()+"/tokenize";
                 let tokens: Value = client.post(tokenizer).bearer_auth(&token).json(&json!({"content":format!("{system}\n{user}")})).send().await.and_then(|r|r.error_for_status()).map_err(|_| "Local tokenization failed; using Basic")?.json().await.map_err(|_| "Invalid tokenizer response")?;
                 if tokens["tokens"].as_array().is_none_or(|tokens|tokens.len() > 1000) {return Err("Managed cleanup input exceeds 1,000 tokens; using Basic".into());}
             }
-            let request = if anthropic {
-                // Low effort keeps the wait short; the rewrite needs little reasoning.
-                client.post(endpoint).header("x-api-key", &token).header("anthropic-version", ANTHROPIC_VERSION).json(&json!({"model":cleanup.anthropic_model,"max_tokens":1024,"system":system,"messages":[{"role":"user","content":user}],"output_config":{"effort":"low"}}))
-            } else {
-                let request = client.post(endpoint).json(&json!({"model":cleanup.model,"messages":[{"role":"system","content":system},{"role":"user","content":user}],"temperature":0,"max_tokens":1024,"chat_template_kwargs":{"enable_thinking":false}}));
-                if token.is_empty() {request} else {request.bearer_auth(token)}
-            };
-            let response = request.send().await.map_err(|_| "Enhanced cleanup failed or timed out; using Basic")?;
-            if anthropic && response.status() == reqwest::StatusCode::UNAUTHORIZED {return Err("Anthropic rejected the API key; using Basic".into());}
-            let mut response = response.error_for_status().map_err(|_| "Enhanced cleanup failed or timed out; using Basic")?;
+            let request = client.post(endpoint).json(&json!({"model":cleanup.model,"messages":[{"role":"system","content":system},{"role":"user","content":user}],"temperature":0,"max_tokens":1024,"chat_template_kwargs":{"enable_thinking":false}}));
+            let request = if token.is_empty() {request} else {request.bearer_auth(token)};
+            let mut response = request.send().await.and_then(|r| r.error_for_status()).map_err(|_| "Enhanced cleanup failed or timed out; using Basic")?;
             let mut bytes = vec![];
             while let Some(chunk) = response.chunk().await.map_err(|_| "Invalid cleanup response")? {
                 if bytes.len()+chunk.len() > 64*1024 {return Err("Cleanup response exceeds limit".into());}
@@ -857,18 +776,11 @@ pub fn enhanced(request: CleanupRequest<'_>) -> Result<String, String> {
         tokio::select! {biased; _ = cancelled => Err("Cancelled".into()), result = operation => result}
     })?;
     worker.locked().cleanup_model_time = model_time(&value);
-    let after = if anthropic {
-        anthropic_text(&value)?
-    } else {
-        value["choices"][0]["message"]["content"]
-            .as_str()
-            .ok_or("Invalid cleanup response")?
-            .to_owned()
-    };
-    let result = core::validate_enhanced(&basic, after.trim(), &masked)
-        .ok_or("Enhanced rewrite failed preservation checks; using Basic")?;
+    let after = value["choices"][0]["message"]["content"]
+        .as_str()
+        .ok_or("Invalid cleanup response")?;
     drop(lease);
-    Ok(result)
+    checked(after)
 }
 #[derive(Clone, Copy)]
 pub struct Model {
@@ -1727,94 +1639,44 @@ Server(("127.0.0.1", port), Handler).serve_forever()
         });
         (base, thread)
     }
-    /// Runs Claude cleanup of "hello there" against `url` with `key`.
-    fn claude_request(url: &str, key: &str, model: &str) -> Result<String, String> {
+    #[cfg(unix)]
+    #[test]
+    fn an_installed_assistant_cleans_in_every_language() {
         let dir = tempfile::tempdir().unwrap();
-        let mut snapshot = Snapshot {
-            enhanced: "anthropic".into(),
-            ..Default::default()
-        };
-        snapshot.cleanup.anthropic_model = model.into();
-        ANTHROPIC_TEST.with(|t| *t.borrow_mut() = Some((url.into(), key.into())));
-        let result = enhanced_cleanup(CleanupRequest {
-            workers: dir.path(),
-            data: dir.path(),
-            snapshot: &snapshot,
-            raw: "hello there",
-            worker: &new_worker(),
-            cpu: true,
-        });
-        ANTHROPIC_TEST.with(|t| *t.borrow_mut() = None);
-        result
-    }
-    #[test]
-    fn claude_cleanup_sends_the_key_and_reads_the_text_block() {
-        let (base, server) = serve_json(
-            json!({"content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "Hello there."}], "stop_reason": "end_turn"})
-                .to_string(),
-        );
-        let result = claude_request(
-            &format!("{base}/v1/messages"),
-            "sk-test",
-            "claude-sonnet-5-5",
-        );
-        let request = server.join().unwrap();
-        assert_eq!(result.unwrap(), "Hello there.");
-        let lower = request.to_lowercase();
-        assert!(request.starts_with("POST /v1/messages "), "{request}");
-        assert!(lower.contains("x-api-key: sk-test\r\n"), "{request}");
-        assert!(
-            lower.contains("anthropic-version: 2026-10-21\r\n"),
-            "{request}"
-        );
-        assert!(!lower.contains("authorization:"), "{request}");
-        let body: Value =
-            serde_json::from_str(&request[request.find("\r\n\r\n").unwrap() + 4..]).unwrap();
-        assert_eq!(body["model"], "claude-sonnet-5-5");
-        assert_eq!(body["system"], CLEANUP_SYSTEM);
-        assert_eq!(body["messages"][0]["role"], "user");
-        assert_eq!(body["messages"][0]["content"], "hello there");
-        assert_eq!(body["output_config"]["effort"], "low");
-        assert!(body["max_tokens"].as_u64().is_some());
-        assert!(body.get("temperature").is_none());
-    }
-    #[test]
-    fn claude_cleanup_without_a_key_uses_basic_with_a_status() {
-        let error =
-            claude_request("http://127.0.0.1:9/v1/messages", "", "claude-haiku-5-5").unwrap_err();
-        assert_eq!(
-            error,
-            "Add an Anthropic API key to use Claude cleanup; using Basic"
-        );
-    }
-    #[test]
-    fn claude_cleanup_treats_a_refusal_or_truncation_as_a_failure() {
-        for stop in ["refusal", "max_tokens"] {
-            let (base, server) = serve_json(
-                json!({"content": [{"type": "text", "text": "Hello"}], "stop_reason": stop})
-                    .to_string(),
-            );
-            let result = claude_request(
-                &format!("{base}/v1/messages"),
-                "sk-test",
-                "claude-haiku-5-5",
-            );
-            server.join().unwrap();
-            assert!(result.is_err(), "{stop}");
+        use crate::assistant::tests::{CLAUDE_OK, install};
+        install(dir.path(), "claude", CLAUDE_OK);
+        install(dir.path(), "codex", "echo 'Hello there.'");
+        for choice in ["claude", "codex"] {
+            for language in ["en", "de", "auto"] {
+                let result = cleanup_request(language, choice, "", dir.path());
+                assert_eq!(result.as_deref(), Ok("Hello there."), "{choice} {language}");
+            }
         }
     }
+    #[cfg(unix)]
     #[test]
-    fn credentials_are_stored_per_destination() {
-        assert_eq!(
-            credential_account("anthropic").as_deref(),
-            Some(ANTHROPIC_MESSAGES)
-        );
-        assert_eq!(
-            credential_account("https://api.example.com/v1/chat/completions").as_deref(),
-            Some("https://api.example.com/v1/chat/completions")
-        );
-        assert_eq!(credential_account("http://example.com/v1"), None);
-        assert_eq!(credential_account("openai"), None);
+    fn an_assistant_reply_that_drops_a_negation_or_most_words_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = Snapshot {
+            enhanced: "codex".into(),
+            ..Default::default()
+        };
+        for (raw, reply) in [
+            ("do not change the file", "Change the file."),
+            ("translate this to spanish good morning", "Good morning."),
+        ] {
+            crate::assistant::tests::install(dir.path(), "codex", &format!("echo '{reply}'"));
+            let error = enhanced_cleanup(CleanupRequest {
+                workers: dir.path(),
+                data: dir.path(),
+                snapshot: &snapshot,
+                raw,
+                worker: &new_worker(),
+                cpu: true,
+            })
+            .unwrap_err();
+            assert!(error.contains("preservation checks"), "{error}");
+        }
     }
     /// Behavior table row "Managed S1-mini cleanup".
     #[test]
@@ -1844,9 +1706,7 @@ Server(("127.0.0.1", port), Handler).serve_forever()
         let error = cleanup_request("auto", "managed", "", dir.path()).unwrap_err();
         assert_eq!(error, ENGLISH_ONLY);
     }
-    /// Behavior table row "Local or remote cleanup endpoint". A local endpoint answers in
-    /// every column. A remote one needs HTTPS and the user's confirmation, which no language
-    /// changes, so the test checks that language never produces the English-only status.
+    /// Behavior table row "Local cleanup endpoint", which answers in every column.
     fn local_endpoint_answers(language: &str) {
         let dir = tempfile::tempdir().unwrap();
         let (endpoint, server) = serve_cleanup("Hello there.");
@@ -1865,15 +1725,6 @@ Server(("127.0.0.1", port), Handler).serve_forever()
     #[test]
     fn a_local_cleanup_endpoint_answers_in_auto_detect() {
         local_endpoint_answers("auto");
-    }
-    #[test]
-    fn a_remote_cleanup_endpoint_is_judged_by_its_own_rules_in_every_language() {
-        let dir = tempfile::tempdir().unwrap();
-        for language in ["en", "de", "auto"] {
-            let error = cleanup_request(language, "remote", "https://example.com/v1", dir.path())
-                .unwrap_err();
-            assert_eq!(error, "Remote cleanup is disabled", "{language}");
-        }
     }
     #[cfg(unix)]
     fn language_field(request: &str, value: &str) -> bool {
@@ -2363,14 +2214,13 @@ Server(("127.0.0.1", port), Handler).serve_forever()
         shutdown(dir.path());
     }
     #[test]
-    fn remote_requires_https_and_local_requires_loopback() {
+    fn a_cleanup_endpoint_is_on_this_device_without_credentials() {
         assert!(endpoint_allowed(
-            "http://127.0.0.1:8080/v1/chat/completions",
-            false
+            "http://127.0.0.1:8080/v1/chat/completions"
         ));
-        assert!(!endpoint_allowed("http://example.com", true));
-        assert!(!endpoint_allowed("https://example.com", false));
-        assert!(!endpoint_allowed("https://user:secret@example.com", true));
+        assert!(!endpoint_allowed("http://example.com"));
+        assert!(!endpoint_allowed("https://example.com"));
+        assert!(!endpoint_allowed("http://user:secret@127.0.0.1:8080"));
     }
     #[test]
     fn rejects_changed_constraints_and_corrupt_placeholders() {

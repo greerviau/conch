@@ -1,6 +1,6 @@
 use crate::lock::Locked;
 use crate::{
-    audio,
+    assistant, audio,
     chunk::Chunker,
     core::{self, ResultText, Snapshot},
     delivery::{self, Desktop},
@@ -105,8 +105,9 @@ pub struct View {
     history_revision: i64,
     logs_revision: u64,
     models: Vec<inference::ModelView>,
-    /// The Claude models Claude cleanup offers, the default first.
-    anthropic_models: &'static [inference::ProviderModel],
+    assistants: Vec<assistant::AssistantView>,
+    /// The models Claude Code cleanup offers, the default first.
+    claude_models: &'static [assistant::AssistantModel],
     languages: &'static [crate::languages::Language],
     accessibility: bool,
     installation_path: Option<String>,
@@ -126,6 +127,7 @@ pub fn view(app: AppHandle, state: State<'_, AppState>) -> Result<View, String> 
     let history_revision = history::revision(&state.data)?;
     let accessibility = platform::permission();
     let microphone: String = platform::microphone_status().into();
+    let assistants = assistant::view();
     let mut inner = state.inner.locked();
     let permissions = (accessibility, microphone.clone());
     if inner.permissions.as_ref() != Some(&permissions) {
@@ -146,7 +148,8 @@ pub fn view(app: AppHandle, state: State<'_, AppState>) -> Result<View, String> 
         history_revision,
         logs_revision: log::get().map_or(0, |log| log.revision()),
         models: inference::catalog(&state.data),
-        anthropic_models: &inference::ANTHROPIC_MODELS,
+        assistants,
+        claude_models: &assistant::CLAUDE_MODELS,
         languages: &crate::languages::LANGUAGES,
         accessibility,
         installation_path: platform::installation_path(),
@@ -179,27 +182,18 @@ fn chunk_cleaning(enhanced: &str, language: &str) -> bool {
     enhanced != "disabled"
         && (enhanced != "managed" || inference::managed_cleanup_supported(language))
 }
-/// Local and remote Enhanced cleanup need an allowed endpoint, and a remote
-/// destination needs the user's confirmation. Claude cleanup has a fixed destination,
-/// which choosing it names, and needs one of the offered models.
+/// Local Enhanced cleanup needs an endpoint on this device, and Claude Code cleanup needs one
+/// of the offered models.
 fn check_enhanced(enhanced: &str, cleanup: &crate::core::Cleanup) -> Result<(), String> {
-    if enhanced == "anthropic"
-        && !inference::ANTHROPIC_MODELS
+    if enhanced == "claude"
+        && !assistant::CLAUDE_MODELS
             .iter()
-            .any(|m| m.id == cleanup.anthropic_model)
+            .any(|m| m.id == cleanup.claude_model)
     {
-        return Err("Choose a Claude model for Claude cleanup".into());
+        return Err("Choose a Claude model for Claude Code cleanup".into());
     }
-    let remote = enhanced == "remote";
-    if matches!(enhanced, "local" | "remote")
-        && !inference::endpoint_allowed(&cleanup.endpoint, remote)
-    {
-        return Err(
-            "Use HTTPS for remote cleanup, or a loopback endpoint for local cleanup".into(),
-        );
-    }
-    if remote && !cleanup.remote_enabled {
-        return Err("Confirm the remote destination before enabling remote cleanup".into());
+    if enhanced == "local" && !inference::endpoint_allowed(&cleanup.endpoint) {
+        return Err("Local cleanup needs an endpoint on this device, such as http://127.0.0.1:8080/v1/chat/completions".into());
     }
     Ok(())
 }
@@ -1301,37 +1295,6 @@ pub async fn download(app: AppHandle, id: String) -> Result<(), String> {
 fn megabytes(bytes: u64) -> String {
     format!("{} MB", (bytes + 500_000) / 1_000_000)
 }
-/// Saves or, with no secret, removes the API key for `destination`: `anthropic` or a
-/// remote endpoint.
-#[tauri::command]
-pub fn credential(destination: String, secret: Option<String>) -> Result<(), String> {
-    let account =
-        inference::credential_account(&destination).ok_or("Invalid remote destination")?;
-    let entry = keyring::Entry::new("app.conch.desktop", &account)
-        .map_err(|_| "Credential store unavailable")?;
-    match secret {
-        Some(secret) if !secret.is_empty() => entry
-            .set_password(&secret)
-            .map_err(|_| "Cannot save credential".into()),
-        _ => match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err("Cannot remove credential".into()),
-        },
-    }
-}
-/// Whether an API key is saved for `destination`: `anthropic` or a remote endpoint.
-#[tauri::command]
-pub fn credential_saved(destination: String) -> Result<bool, String> {
-    let account =
-        inference::credential_account(&destination).ok_or("Invalid remote destination")?;
-    let entry = keyring::Entry::new("app.conch.desktop", &account)
-        .map_err(|_| "Credential store unavailable")?;
-    match entry.get_password() {
-        Ok(_) => Ok(true),
-        Err(keyring::Error::NoEntry) => Ok(false),
-        Err(_) => Err("Credential store unavailable".into()),
-    }
-}
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let data = app.path().app_local_data_dir()?;
     log::init(&data);
@@ -1741,7 +1704,8 @@ mod tests {
         assert!(!chunk_cleaning("managed", "fr"));
         assert!(!chunk_cleaning("managed", "auto"));
         assert!(chunk_cleaning("local", "fr"));
-        assert!(chunk_cleaning("remote", "auto"));
+        assert!(chunk_cleaning("claude", "auto"));
+        assert!(chunk_cleaning("codex", "fr"));
         assert!(!chunk_cleaning("disabled", "en"));
     }
     #[test]
@@ -1773,42 +1737,37 @@ mod tests {
     #[test]
     fn enhanced_cleanup_is_disabled_or_one_of_four_providers() {
         let mut settings = Settings::default();
-        for choice in ["disabled", "managed", "anthropic", "local", "remote"] {
+        for choice in ["disabled", "managed", "claude", "codex", "local"] {
             settings.profiles[0].enhanced = choice.into();
             assert!(choices_valid(&settings), "{choice}");
         }
-        for choice in ["", "off", "basic", "enhanced"] {
+        for choice in ["", "off", "basic", "enhanced", "anthropic", "remote"] {
             settings.profiles[0].enhanced = choice.into();
             assert!(!choices_valid(&settings), "{choice}");
         }
     }
     #[test]
-    fn only_local_and_remote_cleanup_need_a_valid_endpoint() {
+    fn only_local_cleanup_needs_an_endpoint_and_it_must_be_on_this_device() {
         let mut cleanup = crate::core::Cleanup::default();
-        assert!(check_enhanced("disabled", &cleanup).is_ok());
-        assert!(check_enhanced("managed", &cleanup).is_ok());
+        for choice in ["disabled", "managed", "claude", "codex"] {
+            assert!(check_enhanced(choice, &cleanup).is_ok(), "{choice}");
+        }
         assert!(check_enhanced("local", &cleanup).is_err());
         cleanup.endpoint = "http://127.0.0.1:8080/v1/chat/completions".into();
         assert!(check_enhanced("local", &cleanup).is_ok());
         cleanup.endpoint = "https://api.example.com/v1/chat/completions".into();
-        assert!(
-            check_enhanced("remote", &cleanup).is_err(),
-            "remote needs confirmation"
-        );
-        cleanup.remote_enabled = true;
-        assert!(check_enhanced("remote", &cleanup).is_ok());
+        assert!(check_enhanced("local", &cleanup).is_err());
     }
     #[test]
-    fn claude_cleanup_needs_no_endpoint_or_confirmation_but_an_offered_model() {
+    fn claude_cleanup_needs_an_offered_model() {
         let mut cleanup = crate::core::Cleanup::default();
-        assert!(check_enhanced("anthropic", &cleanup).is_ok());
         for model in ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"] {
-            cleanup.anthropic_model = model.into();
-            assert!(check_enhanced("anthropic", &cleanup).is_ok(), "{model}");
+            cleanup.claude_model = model.into();
+            assert!(check_enhanced("claude", &cleanup).is_ok(), "{model}");
         }
-        cleanup.anthropic_model = "gpt-5".into();
-        assert!(check_enhanced("anthropic", &cleanup).is_err());
-        assert!(chunk_cleaning("anthropic", "auto"));
+        cleanup.claude_model = "gpt-5".into();
+        assert!(check_enhanced("claude", &cleanup).is_err());
+        assert!(check_enhanced("codex", &cleanup).is_ok());
     }
     #[test]
     fn recording_needs_the_selected_recognizer_and_the_voice_detection_model() {
