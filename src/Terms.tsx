@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Back, Search } from "./icons";
-import { Banner } from "./ui";
+import { Banner, Scroll } from "./ui";
 import type { TermPage } from "./types";
 export const PAGE_SIZE = 100;
 type Kind = "all" | "files" | "symbols";
@@ -132,16 +132,18 @@ export function RepositoryTerms({
         </p>
       ) : (
         <>
-          <div className="card list">
-            {page?.items.map((term, i) => (
-              <div className="term" key={`${shown}-${i}`}>
-                <code>
-                  <Highlight text={term.text} query={query} />
-                </code>
-                <span className="path">{term.file}</span>
-              </div>
-            ))}
-          </div>
+          <Scroll key={`${shown} ${kind} ${query}`} label="Terms">
+            <div className="list">
+              {page?.items.map((term, i) => (
+                <div className="term" key={`${shown}-${i}`}>
+                  <code>
+                    <Highlight text={term.text} query={query} />
+                  </code>
+                  <span className="path">{term.file}</span>
+                </div>
+              ))}
+            </div>
+          </Scroll>
           {page && (
             <div className="pager">
               <span>{`${from}-${to} of ${total.toLocaleString()} ${filtered ? "matches" : "terms"}`}</span>

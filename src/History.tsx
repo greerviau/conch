@@ -1,19 +1,22 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Search } from "./icons";
-import { Banner } from "./ui";
+import { Banner, Row, Scroll, Toggle } from "./ui";
 import type { HistoryPage } from "./types";
 export const PAGE_SIZE = 50;
 export function History({
   enabled,
+  keep,
+  onKeep,
   revision,
-  onSettings,
 }: {
-  /** Whether Keep history is on, so new results are saved. */
+  /** Whether the saved Keep history is on, so new results are saved. */
   enabled: boolean;
+  /** Keep history in the draft, which waits for Save changes. */
+  keep: boolean;
+  onKeep: (keep: boolean) => void;
   /** Changes when a result is saved, so the list reloads. */
   revision: number;
-  onSettings: () => void;
 }) {
   const [input, setInput] = useState("");
   const [query, setQuery] = useState("");
@@ -92,19 +95,26 @@ export function History({
   const to = shown + (page?.items.length ?? 0);
   return (
     <div className="history">
-      <p className="intro">
-        Results Conch delivered, newest first. Copying an entry puts its text on
-        the clipboard and never pastes it.
-      </p>
-      {!enabled && (
-        <p className="notice" role="status">
-          History is off. New results are not saved. Turn on Keep history in
-          Settings.{" "}
-          <button className="link" onClick={onSettings}>
-            Open Settings
-          </button>
-        </p>
-      )}
+      <div className="rows">
+        <Row
+          title="Keep history"
+          note={
+            keep !== enabled
+              ? enabled
+                ? "Conch still saves each result. Save changes to turn history off."
+                : "New results are not saved yet. Save changes to turn history on."
+              : enabled
+                ? "Conch saves each delivered result and its raw transcript on this device, up to 500. The file is not encrypted."
+                : "New results are not saved. Conch keeps only the latest one, in memory."
+          }
+        >
+          <Toggle
+            label="Keep history of results"
+            checked={keep}
+            onChange={onKeep}
+          />
+        </Row>
+      </div>
       {error && (
         <Banner kind="error" onDismiss={() => setError("")}>
           {error}
@@ -117,7 +127,7 @@ export function History({
       )}
       {page && total === 0 && !filtered ? (
         <p className="empty-note">
-          {enabled ? "No results saved yet" : "Nothing saved"}
+          {enabled ? "No results saved yet" : "History is off"}
         </p>
       ) : (
         <>
@@ -152,36 +162,38 @@ export function History({
           {page && total === 0 ? (
             <p className="empty-note">No matches</p>
           ) : (
-            <div className="card list">
-              {page?.items.map((entry) => (
-                <div className="entry" key={entry.id}>
-                  <div className="entry-head">
-                    <time
-                      dateTime={new Date(entry.created * 1000).toISOString()}
-                    >
-                      {new Date(entry.created * 1000).toLocaleString()}
-                    </time>
-                    <span className="actions">
-                      <button onClick={() => void copy(entry.id, false)}>
-                        Copy
-                      </button>
-                      {entry.raw !== entry.text && (
-                        <button onClick={() => void copy(entry.id, true)}>
-                          Copy raw
-                        </button>
-                      )}
-                      <button
-                        className="ghost"
-                        onClick={() => void remove(entry.id)}
+            <Scroll key={`${shown} ${query}`}>
+              <div className="list">
+                {page?.items.map((entry) => (
+                  <div className="entry" key={entry.id}>
+                    <div className="entry-head">
+                      <time
+                        dateTime={new Date(entry.created * 1000).toISOString()}
                       >
-                        Delete
-                      </button>
-                    </span>
+                        {new Date(entry.created * 1000).toLocaleString()}
+                      </time>
+                      <span className="actions">
+                        <button onClick={() => void copy(entry.id, false)}>
+                          Copy
+                        </button>
+                        {entry.raw !== entry.text && (
+                          <button onClick={() => void copy(entry.id, true)}>
+                            Copy raw
+                          </button>
+                        )}
+                        <button
+                          className="ghost"
+                          onClick={() => void remove(entry.id)}
+                        >
+                          Delete
+                        </button>
+                      </span>
+                    </div>
+                    <p className="entry-text">{entry.text}</p>
                   </div>
-                  <p className="entry-text">{entry.text}</p>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            </Scroll>
           )}
           {page && total > 0 && (
             <div className="pager">

@@ -76,3 +76,23 @@ export const Folder = ({ size = 18 }: { size?: number }) => (
     <path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
   </Icon>
 );
+export const Waves = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 9v6" />
+  </Icon>
+);
+export const Book = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14" />
+  </Icon>
+);
+export const Clock = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l4 2" />
+  </Icon>
+);
+export const Sliders = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10M9 4v4M18 10v4M6 16v4" />
+  </Icon>
+);

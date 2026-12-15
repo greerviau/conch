@@ -467,10 +467,11 @@ pub fn installation_path() -> Option<String> {
     }
     None
 }
-pub fn repair_accessibility() -> Result<(), String> {
+pub fn repair_accessibility(identifier: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         crate::accessibility::repair_with(
+            identifier,
             |program, args| {
                 let status = std::process::Command::new(program)
                     .args(args)
@@ -486,6 +487,7 @@ pub fn repair_accessibility() -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = identifier;
         Err("Accessibility entry repair is available on macOS only".into())
     }
 }

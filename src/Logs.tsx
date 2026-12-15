@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Search } from "./icons";
-import { Banner } from "./ui";
+import { Banner, Scroll } from "./ui";
 import type { LogEntry, LogPage } from "./types";
 export const PAGE_SIZE = 50;
 const LEVELS = [
@@ -223,45 +223,52 @@ export function Logs({
           {page && total === 0 ? (
             <p className="empty-note">No matches</p>
           ) : (
-            <div className="card list">
-              {page?.items.map((entry, i) => {
-                const [tone, label] = LABELS[entry.level];
-                const heading = dayLabel(entry.time);
-                const line = (
-                  <span className="log-line">
-                    <time dateTime={new Date(entry.time).toISOString()}>
-                      {clock(entry.time)}
-                    </time>
-                    <span className={`tag ${tone}`}>{label}</span>
-                    <span className="src">{entry.source}</span>
-                    <span className="msg">{marked(entry.message, query)}</span>
-                  </span>
-                );
-                const group = heading !== day;
-                day = heading;
-                return (
-                  <Fragment key={`${shown}-${i}`}>
-                    {group && <h3 className="day">{heading}</h3>}
-                    {entry.detail ? (
-                      <details
-                        className={`log${entry.level === "error" ? " err" : ""}`}
-                      >
-                        <summary>{line}</summary>
-                        <div className="detail">
-                          <pre>{marked(entry.detail, query)}</pre>
+            <Scroll
+              key={`${shown} ${level} ${source} ${query}`}
+              label="Log entries"
+            >
+              <div className="list">
+                {page?.items.map((entry, i) => {
+                  const [tone, label] = LABELS[entry.level];
+                  const heading = dayLabel(entry.time);
+                  const line = (
+                    <span className="log-line">
+                      <time dateTime={new Date(entry.time).toISOString()}>
+                        {clock(entry.time)}
+                      </time>
+                      <span className={`tag ${tone}`}>{label}</span>
+                      <span className="src">{entry.source}</span>
+                      <span className="msg">
+                        {marked(entry.message, query)}
+                      </span>
+                    </span>
+                  );
+                  const group = heading !== day;
+                  day = heading;
+                  return (
+                    <Fragment key={`${shown}-${i}`}>
+                      {group && <h2 className="day">{heading}</h2>}
+                      {entry.detail ? (
+                        <details
+                          className={`log${entry.level === "error" ? " err" : ""}`}
+                        >
+                          <summary>{line}</summary>
+                          <div className="detail">
+                            <pre>{marked(entry.detail, query)}</pre>
+                          </div>
+                        </details>
+                      ) : (
+                        <div
+                          className={`log${entry.level === "error" ? " err" : ""}`}
+                        >
+                          {line}
                         </div>
-                      </details>
-                    ) : (
-                      <div
-                        className={`log${entry.level === "error" ? " err" : ""}`}
-                      >
-                        {line}
-                      </div>
-                    )}
-                  </Fragment>
-                );
-              })}
-            </div>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </div>
+            </Scroll>
           )}
           {page && total > 0 && (
             <div className="pager">

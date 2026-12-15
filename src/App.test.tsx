@@ -16,14 +16,13 @@ const ipc = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc }));
 const events = vi.hoisted(() => ({
   progress: null as null | ((event: { payload: [number, number] }) => void),
+  openTab: null as null | ((event: { payload: string }) => void),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(
-    async (
-      name: string,
-      callback: (event: { payload: [number, number] }) => void,
-    ) => {
+    async (name: string, callback: (event: { payload: unknown }) => void) => {
       if (name === "model-progress") events.progress = callback;
+      if (name === "open-tab") events.openTab = callback;
       return () => {};
     },
   ),
@@ -108,6 +107,7 @@ beforeEach(() => {
       }
       if (name === "logs_page")
         return { items: [], total: 0, all: 0, sources: [], bytes: 0 };
+      if (name === "history_page") return { items: [], total: 0 };
       if (name === "microphones")
         return ["Built-in Microphone", "USB Microphone"];
       if (name === "save_settings") {
@@ -210,9 +210,9 @@ it("saves a recognition model picked on the setup card at once, without the Sett
   ).toBeTruthy();
   expect(screen.queryByText("Unsaved changes")).toBeNull();
 });
-it("keeps unsaved Settings edits when the setup card saves a recognition model", async () => {
+it("keeps unsaved edits when the setup card saves a recognition model", async () => {
   render(<App />);
-  await openSettings();
+  await openWords();
   fireEvent.change(await screen.findByLabelText("Hesitation tokens"), {
     target: { value: "um, uh, er" },
   });
@@ -229,7 +229,7 @@ it("keeps unsaved Settings edits when the setup card saves a recognition model",
       }),
     }),
   );
-  await openSettings();
+  await openWords();
   expect(
     ((await screen.findByLabelText("Hesitation tokens")) as HTMLInputElement)
       .value,
@@ -283,10 +283,17 @@ it("offers no download for a recognition model that is already installed", async
   );
   expect(screen.queryByRole("button", { name: /^Download Base/ })).toBeNull();
 });
-const openSettings = async () =>
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
-const openProfiles = async () =>
-  fireEvent.click(await screen.findByRole("button", { name: "Profiles" }));
+/** Clicks the buttons with these names in turn. */
+const go = async (...names: string[]) => {
+  for (const name of names)
+    fireEvent.click(await screen.findByRole("button", { name }));
+};
+const openSettings = () => go("Settings", "Recording");
+const openGeneral = () => go("Settings", "General");
+const openMappings = () => go("Vocabulary", "Mappings");
+const openRepositories = () => go("Vocabulary", "Repositories");
+const openWords = () => go("Vocabulary", "Cleanup words");
+const openProfiles = () => go("Dictation", "Edit profiles");
 /** Saved settings whose only profile matches `patch`. */
 const profileWith = (patch: Record<string, unknown>) =>
   expect.objectContaining({ profiles: [expect.objectContaining(patch)] });
@@ -300,7 +307,7 @@ const savedSettings = async () => {
 };
 it("has no cleanup mode: Basic cleanup always runs and blank hesitation tokens remove nothing", async () => {
   render(<App />);
-  await openSettings();
+  await openWords();
   expect(screen.queryByRole("combobox", { name: "Mode" })).toBeNull();
   expect(screen.getByLabelText("Hesitation tokens")).toBeTruthy();
   expect(screen.getByText(/leave blank to remove nothing/i)).toBeTruthy();
@@ -538,7 +545,7 @@ it("activates a single key as the shortcut", async () => {
 });
 it("saves the choice to stop checking for updates automatically", async () => {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await openGeneral();
   fireEvent.click(
     await screen.findByRole("checkbox", {
       name: "Check for updates automatically",
@@ -566,9 +573,9 @@ it("saves the Auto-accept choice", async () => {
     }),
   );
 });
-it("saves the Keep history choice", async () => {
+it("saves the Keep history choice from the History page", async () => {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await go("History");
   const toggle = await screen.findByRole("checkbox", {
     name: "Keep history of results",
   });
@@ -581,24 +588,26 @@ it("saves the Keep history choice", async () => {
     }),
   );
 });
-it("opens the History page, which links to Settings while history is off", async () => {
+it("says History is off on the History page and keeps the switch off the Settings page", async () => {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "History" }));
-  expect(await screen.findByText(/History is off/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
+  await go("History");
+  expect(await screen.findByText("History is off")).toBeTruthy();
+  await openSettings();
   expect(
-    await screen.findByRole("checkbox", { name: "Keep history of results" }),
-  ).toBeTruthy();
+    screen.queryByRole("checkbox", { name: "Keep history of results" }),
+  ).toBeNull();
 });
-it("opens the Logs page from the top bar", async () => {
+it("opens the logs inside Settings", async () => {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Logs" }));
+  await go("Settings");
+  const tabs = screen.getByRole("navigation", { name: "Settings pages" });
+  fireEvent.click(within(tabs).getByRole("button", { name: "Logs" }));
   expect(
     await screen.findByText(/never contain audio, transcripts, result text/),
   ).toBeTruthy();
   expect(ipc).toHaveBeenCalledWith("logs_page", expect.anything());
 });
-it("keeps timing off the Dictation page and links its status line to the Logs page", async () => {
+it("keeps timing off the Dictation page and links its status line to the logs", async () => {
   view.result = {
     ...suggestionResult(false),
     suggestions: [],
@@ -614,7 +623,7 @@ it("keeps timing off the Dictation page and links its status line to the Logs pa
     await screen.findByText(/never contain audio, transcripts, result text/),
   ).toBeTruthy();
 });
-it("links an error the app reported to the Logs page", async () => {
+it("links an error the app reported to the logs", async () => {
   view.error = "Global hotkey unavailable; use the recording controls";
   render(<App />);
   const alert = await screen.findByRole("alert");
@@ -650,9 +659,9 @@ it("dismisses an error the app reported until another one arrives", async () => 
 it("dismisses the Settings saved notice", async () => {
   install("tiny.en", "silero-vad");
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await openSettings();
   fireEvent.click(
-    await screen.findByRole("checkbox", { name: "Keep history of results" }),
+    await screen.findByRole("checkbox", { name: "Floating indicator" }),
   );
   fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
   const notice = await screen.findByText("Settings saved");
@@ -663,7 +672,7 @@ it("dismisses the Settings saved notice", async () => {
   );
   expect(screen.queryByText("Settings saved")).toBeNull();
 });
-it("logs a failed command and links its error banner to the Logs page", async () => {
+it("logs a failed command and links its error banner to the logs", async () => {
   view.microphone = "granted";
   install("tiny.en", "silero-vad");
   const base = ipc.getMockImplementation()!;
@@ -714,7 +723,7 @@ it("logs a failed refresh once while it keeps failing, and again after it recove
 });
 it("shows the installed version and checks for updates on request", async () => {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await openGeneral();
   expect(await screen.findByText("Conch 0.2.2")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
   await waitFor(() =>
@@ -724,7 +733,7 @@ it("shows the installed version and checks for updates on request", async () => 
 it("offers an available update and installs it when idle", async () => {
   view.update = { state: "available", detail: "0.3.0" };
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await openGeneral();
   expect(await screen.findByText("Version 0.3.0 is available.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Install 0.3.0" }));
   await waitFor(() =>
@@ -735,14 +744,14 @@ it("keeps the install button disabled while a recording is in progress", async (
   view.update = { state: "available", detail: "0.3.0" };
   view.phase = "recording";
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await openGeneral();
   const install = await screen.findByRole("button", { name: "Install 0.3.0" });
   expect((install as HTMLButtonElement).disabled).toBe(true);
 });
 it("reports a failed update check", async () => {
   view.update = { state: "failed", detail: "Cannot reach the update server" };
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await openGeneral();
   expect(
     await screen.findByText("Cannot reach the update server"),
   ).toBeTruthy();
@@ -812,23 +821,252 @@ it("shows the message of a delivery notice", () => {
   expect(screen.getByText("Copied to clipboard")).toBeTruthy();
   expect(screen.getByRole("status").querySelector(".audio-bars")).toBeNull();
 });
-it("navigates between pages from the top bar and keeps one save bar", async () => {
+it("offers Dictation, Vocabulary, History, and Settings in the sidebar and marks the open page", async () => {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Mappings" }));
+  const pages = await screen.findByRole("navigation", { name: "Pages" });
+  const names = () =>
+    within(pages)
+      .getAllByRole("button")
+      .map((button) => button.textContent);
+  expect(names()).toEqual(["Dictation", "Vocabulary", "History", "Settings"]);
+  const current = () =>
+    within(pages)
+      .getAllByRole("button")
+      .filter((button) => button.getAttribute("aria-current") === "page")
+      .map((button) => button.textContent);
+  expect(current()).toEqual(["Dictation"]);
+  for (const name of ["Vocabulary", "History", "Settings"]) {
+    await go(name);
+    expect(screen.getByRole("heading", { level: 1, name })).toBeTruthy();
+    expect(current()).toEqual([name]);
+  }
+  await openProfiles();
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Profiles" }),
+  ).toBeTruthy();
+  expect(current()).toEqual(["Dictation"]);
+});
+it("keeps one save bar across the Vocabulary tabs", async () => {
+  render(<App />);
+  await openMappings();
   expect(screen.getByText("No mappings yet")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Save mappings" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Add mapping" }));
+  await go("Add mapping");
+  fireEvent.change(screen.getByLabelText("Spoken phrase"), {
+    target: { value: "git hub" },
+  });
   expect(screen.getByText("Unsaved changes")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
-  expect(screen.queryByText("Unsaved changes")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Repositories" }));
+  await go("Repositories");
+  expect(screen.getByText("Unsaved changes")).toBeTruthy();
   expect(screen.getByText("No repositories yet")).toBeTruthy();
+  await go("Mappings");
+  expect(
+    (screen.getByLabelText("Spoken phrase") as HTMLInputElement).value,
+  ).toBe("git hub");
+  await go("Discard changes");
+  expect(screen.queryByText("Unsaved changes")).toBeNull();
 });
-it("reads Ready when you are on the idle dictation page", async () => {
+it("puts the cursor in a mapping it adds, so a long list scrolls to it", async () => {
+  view.settings.mappings = [
+    {
+      phrase: "git hub",
+      replacement: "GitHub",
+      repository: null,
+      enabled: true,
+    },
+  ] as never;
+  render(<App />);
+  await openMappings();
+  await go("Add mapping");
+  const phrases = screen.getAllByLabelText("Spoken phrase");
+  expect(phrases).toHaveLength(2);
+  expect(document.activeElement).toBe(phrases[1]);
+});
+it("keeps the page controls out of the list that scrolls", async () => {
+  view.settings.mappings = [
+    {
+      phrase: "git hub",
+      replacement: "GitHub",
+      repository: null,
+      enabled: true,
+    },
+  ] as never;
+  render(<App />);
+  await openMappings();
+  const list = screen.getByLabelText("Spoken phrase").closest(".scroll")!;
+  expect(list).toBeTruthy();
+  for (const name of ["Mappings", "Repositories", "Add mapping"])
+    expect(list.contains(screen.getByRole("button", { name }))).toBe(false);
+  await openSettings();
+  const settings = (
+    await screen.findByRole("combobox", { name: "Microphone" })
+  ).closest(".scroll")!;
+  expect(settings).toBeTruthy();
+  expect(settings.contains(screen.getByRole("button", { name: "Logs" }))).toBe(
+    false,
+  );
+});
+it("keeps the recording and result controls out of the part of Dictation that scrolls", async () => {
+  install("tiny.en", "silero-vad");
+  view.accessibility = true;
+  view.microphone = "granted";
+  view.result = suggestionResult(false);
+  render(<App />);
+  const result = await screen.findByLabelText("Editable result");
+  const scroll = result.closest(".scroll")!;
+  expect(scroll).toBeTruthy();
+  for (const name of ["Copy result", "Start recording"])
+    expect(scroll.contains(screen.getByRole("button", { name }))).toBe(false);
+});
+it("keeps the recording controls above the setup steps that scroll", async () => {
+  render(<App />);
+  const start = await screen.findByRole("button", { name: "Start recording" });
+  expect(start.closest(".scroll")).toBeNull();
+  expect(
+    screen
+      .getByRole("button", { name: "Enable microphone" })
+      .closest(".scroll"),
+  ).toBeTruthy();
+});
+it("keeps the profile actions out of the editor that scrolls", async () => {
+  view.settings.profiles.push({
+    ...view.settings.profiles[0],
+    id: "b",
+    name: "Second",
+  });
+  render(<App />);
+  await openProfiles();
+  fireEvent.click(screen.getByRole("button", { name: /^Second/ }));
+  const editor = screen.getByLabelText("Profile name").closest(".scroll")!;
+  expect(editor).toBeTruthy();
+  for (const name of ["Make active", "Duplicate", "Delete profile"])
+    expect(editor.contains(screen.getByRole("button", { name }))).toBe(false);
+});
+it("starts the editor at the name of a profile it adds", async () => {
+  render(<App />);
+  await openProfiles();
+  for (const [button, name] of [
+    ["Duplicate", "Default copy"],
+    ["Add profile", "New profile"],
+  ]) {
+    screen.getByLabelText("Profile name").closest(".scroll")!.scrollTop = 400;
+    await go(button);
+    const field = screen.getByLabelText("Profile name") as HTMLInputElement;
+    expect(field.value).toBe(name);
+    expect(document.activeElement).toBe(field);
+    expect(field.closest(".scroll")!.scrollTop).toBe(0);
+  }
+});
+it("summarizes each profile where you pick the one to edit", async () => {
+  view.settings.profiles.push({
+    ...view.settings.profiles[0],
+    id: "b",
+    name: "Second",
+    enhanced: "claude",
+    repositories: ["r"],
+  });
+  render(<App />);
+  await openProfiles();
+  const list = within(screen.getByRole("group", { name: "Profiles" }));
+  expect(
+    list.getByText("Tiny (English), Basic only, No repositories"),
+  ).toBeTruthy();
+  expect(
+    list.getByText("Tiny (English), Claude Code, 1 repository"),
+  ).toBeTruthy();
+});
+it("moves focus to the way back when Profiles opens and to the link that opened it when it closes", async () => {
+  render(<App />);
+  await openProfiles();
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Back to Dictation" }),
+  );
+  await go("Back to Dictation");
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Edit profiles" }),
+  );
+  await go("Vocabulary", "Dictation");
+  expect(document.activeElement).not.toBe(
+    screen.getByRole("button", { name: "Edit profiles" }),
+  );
+});
+it("starts each page at its top", async () => {
+  render(<App />);
+  const main = (
+    await screen.findByRole("heading", { level: 1, name: "Dictation" })
+  ).closest("main")!;
+  for (const path of [
+    ["Vocabulary"],
+    ["Repositories"],
+    ["Settings"],
+    ["Logs"],
+  ]) {
+    main.scrollTop = 300;
+    await go(...path);
+    expect(main.scrollTop).toBe(0);
+  }
+});
+it("says where the transcript goes only when the assistant is installed", async () => {
+  view.settings.profiles[0].enhanced = "codex";
+  const first = render(<App />);
+  expect(
+    await screen.findByText(
+      "Codex is not installed, so Basic cleanup runs. Speech and cleanup stay on this device.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(/goes to OpenAI/)).toBeNull();
+  first.unmount();
+  view.assistants[1].installed = true;
+  render(<App />);
+  expect(
+    await screen.findByText(
+      "Speech stays on this device. The transcript goes to OpenAI.",
+    ),
+  ).toBeTruthy();
+});
+it("opens the Profiles page from the menu bar icon and goes back to Dictation", async () => {
+  render(<App />);
+  await screen.findByRole("heading", { level: 1, name: "Dictation" });
+  act(() => events.openTab?.({ payload: "Profiles" }));
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Profiles" }),
+  ).toBeTruthy();
+  await go("Back to Dictation");
+  expect(
+    screen.getByRole("heading", { level: 1, name: "Dictation" }),
+  ).toBeTruthy();
+});
+it("opens the recording settings from the Dictation page after the logs were open", async () => {
+  render(<App />);
+  await go("Settings", "Logs", "Dictation", "Recording settings");
+  expect(
+    await screen.findByRole("combobox", { name: "Microphone" }),
+  ).toBeTruthy();
+});
+it("says where the active profile sends the transcript", async () => {
+  ready();
+  render(<App />);
+  expect(
+    await screen.findByText("Speech and cleanup stay on this device."),
+  ).toBeTruthy();
+  view.settings.profiles[0].enhanced = "claude";
+  expect(
+    await screen.findByText(
+      "Speech stays on this device. The transcript goes to Anthropic.",
+      {},
+      { timeout: 2000 },
+    ),
+  ).toBeTruthy();
+});
+it("shows the shortcut and an enabled Start recording button when idle", async () => {
   view.microphone = "granted";
   install("tiny.en", "silero-vad");
   render(<App />);
-  expect(await screen.findByText("Ready when you are")).toBeTruthy();
+  const hint = await screen.findByRole("heading", {
+    level: 2,
+    name: /in any app/,
+  });
+  expect(hint.textContent).toMatch(/^Hold .+ in any app$/);
   expect(
     (
       screen.getByRole("button", {
@@ -895,7 +1133,7 @@ it("lists a mapping saved by Accept and always replace without leaving a change 
       candidate: 0,
     }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Mappings" }));
+  await openMappings();
   const phrase = await screen.findByLabelText("Spoken phrase");
   expect((phrase as HTMLInputElement).value).toBe("max group");
   expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
@@ -917,7 +1155,7 @@ it("has no separate list of local models; every download sits beside its menu", 
   await screen.findByRole("combobox", { name: "Recognition model" });
   expect(models()).toBeNull();
   expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
-  await openSettings();
+  await openGeneral();
   expect(screen.getByText("Licenses and acknowledgments")).toBeTruthy();
   expect(screen.getByText(/core dictation works offline/i)).toBeTruthy();
 });
@@ -1082,34 +1320,36 @@ it("shows only the models offered for the chosen language and switches an unsupp
 });
 const tokens = () =>
   screen.getByLabelText("Hesitation tokens") as HTMLInputElement;
+const wordLanguage = () =>
+  screen.getByRole("combobox", { name: "Language" }) as HTMLSelectElement;
 const chooseLanguage = async (code: string) =>
   fireEvent.change(await screen.findByRole("combobox", { name: "Language" }), {
     target: { value: code },
   });
-it("edits the hesitation tokens of the selected language and keeps the other lists", async () => {
+it("edits the hesitation tokens of one language and keeps the other lists", async () => {
   render(<App />);
-  await openSettings();
-  await screen.findByLabelText("Hesitation tokens");
+  await openWords();
+  expect(wordLanguage().value).toBe("en");
   expect(tokens().value).toBe("um,uh");
-  expect(tokens().disabled).toBe(false);
-  const language = async (code: string) => {
-    await openProfiles();
-    await chooseLanguage(code);
-    await openSettings();
-    await screen.findByLabelText("Hesitation tokens");
-  };
-  await language("fr");
+  fireEvent.change(wordLanguage(), { target: { value: "fr" } });
   expect(tokens().value).toBe("");
   fireEvent.change(tokens(), { target: { value: "euh,ben" } });
-  await language("en");
+  fireEvent.change(wordLanguage(), { target: { value: "en" } });
   expect(tokens().value).toBe("um,uh");
-  await language("fr");
+  fireEvent.change(wordLanguage(), { target: { value: "fr" } });
   expect(tokens().value).toBe("euh,ben");
   const saved = await savedSettings();
   expect(saved.cleanup.fillers).toEqual({
     en: ["um", "uh"],
     fr: ["euh", "ben"],
   });
+});
+it("opens the hesitation tokens at the active profile's language", async () => {
+  view.settings.profiles[0].language = "fr";
+  view.settings.profiles[0].recognizer = "small";
+  render(<App />);
+  await openWords();
+  expect(wordLanguage().value).toBe("fr");
 });
 it("shows Auto-detect in the Language menu when that is the saved language", async () => {
   view.settings.profiles[0].language = "auto";
@@ -1149,14 +1389,17 @@ it("warns that Auto-detect is less reliable for short recordings and says the st
   await chooseLanguage("fr");
   expect(screen.queryByText(/auto-detect is less reliable/i)).toBeNull();
 });
-it("disables the Hesitation tokens row for Auto-detect and says why", async () => {
+it("says that Auto-detect removes no hesitation tokens and still edits each language's list", async () => {
   view.settings.profiles[0].language = "auto";
   view.settings.profiles[0].recognizer = "small";
   render(<App />);
-  await openSettings();
-  await screen.findByLabelText("Hesitation tokens");
-  expect(tokens().disabled).toBe(true);
-  expect(tokens().value).toBe("");
+  await openWords();
+  expect(wordLanguage().value).toBe("en");
+  expect(
+    Array.from(wordLanguage().options).map((option) => option.value),
+  ).not.toContain("auto");
+  expect(tokens().disabled).toBe(false);
+  expect(tokens().value).toBe("um,uh");
   expect(screen.getByText(/auto-detect removes none/i)).toBeTruthy();
 });
 it("says that managed S1-mini cleanup and spelled-letter matching are English only", async () => {
@@ -1428,16 +1671,20 @@ it("shows the repository chips without a profile switcher while there is one pro
   render(<App />);
   expect(await screen.findByLabelText("Repository context")).toBeTruthy();
   expect(screen.getByRole("checkbox", { name: "conch" })).toBeTruthy();
-  expect(screen.queryByRole("radiogroup", { name: "Profile" })).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Active profile" })).toBeNull();
 });
 it("switches the profile from the Dictation page at once and shows its repositories", async () => {
   ready();
   twoProfiles();
   render(<App />);
-  const group = await screen.findByRole("radiogroup", { name: "Profile" });
-  const options = within(group).getAllByRole("radio");
-  expect(options.map((o) => o.textContent)).toEqual(["Default", "conch"]);
-  expect(options[1].getAttribute("aria-checked")).toBe("true");
+  const menu = (await screen.findByRole("combobox", {
+    name: "Active profile",
+  })) as HTMLSelectElement;
+  expect(Array.from(menu.options).map((o) => o.textContent)).toEqual([
+    "Default",
+    "conch",
+  ]);
+  expect(menu.value).toBe("code");
   expect(
     screen.getByText(/Tiny \(English\), Basic only, 1 repository/),
   ).toBeTruthy();
@@ -1445,7 +1692,7 @@ it("switches the profile from the Dictation page at once and shows its repositor
     name: "conch",
   }) as HTMLInputElement;
   expect(conch.checked).toBe(true);
-  fireEvent.click(options[0]);
+  fireEvent.change(menu, { target: { value: "default" } });
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("choose_profile", { id: "default" }),
   );
@@ -1466,7 +1713,7 @@ it("adds, renames, activates, and deletes profiles on the Profiles page", async 
   render(<App />);
   await openProfiles();
   expect(screen.queryByRole("button", { name: "Delete profile" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "+ New profile" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add profile" }));
   fireEvent.change(screen.getByLabelText("Profile name"), {
     target: { value: "Writing" },
   });
@@ -1474,14 +1721,18 @@ it("adds, renames, activates, and deletes profiles on the Profiles page", async 
     target: { value: "managed" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Make active" }));
-  const list = screen.getByRole("list", { name: "Profiles" });
-  expect(
+  const list = screen.getByRole("group", { name: "Profiles" });
+  const shown = () =>
     within(list)
-      .getAllByRole("listitem")
-      .map((i) => i.textContent),
-  ).toEqual([
-    "DefaultTiny (English), Basic only, No repositories",
-    "WritingTiny (English), Managed S1-mini, No repositoriesActive",
+      .getAllByRole("button")
+      .map((b) => [
+        b.querySelector("b")!.textContent,
+        within(b).queryByText("Active") !== null,
+        b.getAttribute("aria-pressed"),
+      ]);
+  expect(shown()).toEqual([
+    ["Default", false, "false"],
+    ["Writing", true, "true"],
   ]);
   const saved = await savedSettings();
   expect(saved.profiles.map((p) => [p.name, p.enhanced])).toEqual([
@@ -1490,12 +1741,12 @@ it("adds, renames, activates, and deletes profiles on the Profiles page", async 
   ]);
   expect(saved.active_profile).toBe(saved.profiles[1].id);
   fireEvent.click(screen.getByRole("button", { name: "Delete profile" }));
-  expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+  expect(shown()).toEqual([["Default", true, "true"]]);
 });
 it("keeps recognition, Enhanced cleanup, and Auto-accept off the Settings page", async () => {
   render(<App />);
   await openSettings();
-  await screen.findByLabelText("Hesitation tokens");
+  await screen.findByRole("combobox", { name: "Microphone" });
   expect(
     screen.queryByRole("combobox", { name: "Recognition model" }),
   ).toBeNull();
@@ -1512,7 +1763,7 @@ it("keeps recognition, Enhanced cleanup, and Auto-accept off the Settings page",
 it("gives a new repository to the active profile only", async () => {
   twoProfiles();
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Repositories" }));
+  await openRepositories();
   fireEvent.click(screen.getByRole("button", { name: "Enter a path instead" }));
   fireEvent.change(screen.getByLabelText("Repository path"), {
     target: { value: "/work/skills" },
@@ -1545,7 +1796,7 @@ it("follows a profile switched from the menu bar, so a new repository joins that
   twoProfiles();
   view.settings.active_profile = "default";
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Repositories" }));
+  await openRepositories();
   view.settings.active_profile = "code";
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 800));
@@ -1566,8 +1817,8 @@ it("saves a setup card choice to the saved active profile while the draft makes 
   render(<App />);
   await openProfiles();
   fireEvent.click(
-    within(await screen.findByRole("list", { name: "Profiles" })).getAllByRole(
-      "listitem",
+    within(await screen.findByRole("group", { name: "Profiles" })).getAllByRole(
+      "button",
     )[1],
   );
   fireEvent.click(screen.getByRole("button", { name: "Make active" }));
@@ -1606,8 +1857,10 @@ it("keeps the profile switcher on the Dictation page while the active profile's 
   view.settings.profiles[1].recognizer = "base.en";
   install("tiny.en", "silero-vad");
   render(<App />);
-  const group = await screen.findByRole("radiogroup", { name: "Profile" });
-  expect(within(group).getAllByRole("radio")).toHaveLength(2);
+  const menu = (await screen.findByRole("combobox", {
+    name: "Active profile",
+  })) as HTMLSelectElement;
+  expect(menu.options).toHaveLength(2);
 });
 const viewCalls = () =>
   ipc.mock.calls.filter(([name]) => name === "view").length;
