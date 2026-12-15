@@ -745,7 +745,7 @@ export default function App() {
             <div className="card rows">
               <Row
                 title="Shortcut"
-                note="Works in any app. Click Change shortcut, then press your key combination."
+                note="Works in any app. Click Change shortcut, then press a key or a key combination."
               >
                 <ShortcutRecorder
                   value={draft.hotkey}

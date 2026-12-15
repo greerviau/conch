@@ -342,6 +342,87 @@ describe("shortcut capture", () => {
       expect(change).toHaveBeenCalledWith("Control+Shift+KeyK"),
     );
   });
+  it.each([
+    ["F5", {}, "F5"],
+    ["F5", { shiftKey: true }, "Shift+F5"],
+    ["Home", {}, "Home"],
+    ["Numpad0", {}, "Numpad0"],
+    ["KeyK", { altKey: true }, "Alt+KeyK"],
+    ["KeyK", { metaKey: true }, "Super+KeyK"],
+  ])("captures %s with %o held as %s", async (code, held, expected) => {
+    const change = vi.fn();
+    render(<ShortcutRecorder value="Control+Space" onChange={change} />);
+    fireEvent.click(screen.getByRole("button", { name: /change shortcut/i }));
+    const capture = await screen.findByRole("button", {
+      name: /press.*shortcut/i,
+    });
+    fireEvent.keyDown(capture, { code, ...held });
+    expect(change).not.toHaveBeenCalled();
+    fireEvent.keyUp(capture, { code });
+    await waitFor(() => expect(change).toHaveBeenCalledWith(expected));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+  it.each([
+    ["KeyK", {}],
+    ["KeyK", { shiftKey: true }],
+    ["Digit1", {}],
+    ["Space", {}],
+    ["Enter", {}],
+    ["Tab", {}],
+    ["Backspace", {}],
+    ["Slash", {}],
+    ["CapsLock", {}],
+    ["NumLock", {}],
+    ["NumpadEnter", {}],
+    ["NumpadEqual", {}],
+  ])("refuses %s with %o held and keeps capturing", async (code, held) => {
+    const change = vi.fn();
+    render(<ShortcutRecorder value="Control+Space" onChange={change} />);
+    fireEvent.click(screen.getByRole("button", { name: /change shortcut/i }));
+    const capture = await screen.findByRole("button", {
+      name: /press.*shortcut/i,
+    });
+    fireEvent.keyDown(capture, { code, ...held });
+    fireEvent.keyUp(capture, { code });
+    expect(screen.getByRole("alert").textContent).toMatch(
+      /command, control, or alt/i,
+    );
+    expect(change).not.toHaveBeenCalled();
+    fireEvent.keyDown(capture, { code: "F6" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.keyUp(capture, { code: "F6" });
+    await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith("F6"));
+  });
+  it("waits for the release of the single key it shows", async () => {
+    const change = vi.fn();
+    render(<ShortcutRecorder value="Control+Space" onChange={change} />);
+    fireEvent.click(screen.getByRole("button", { name: /change shortcut/i }));
+    const capture = await screen.findByRole("button", {
+      name: /press.*shortcut/i,
+    });
+    fireEvent.keyDown(capture, { code: "F5" });
+    fireEvent.keyDown(capture, { code: "F6" });
+    fireEvent.keyUp(capture, { code: "F5" });
+    expect(capture.textContent).toBe("Release F6 to use it");
+    fireEvent.keyUp(capture, { code: "F6" });
+    await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith("F6"));
+  });
+  it("drops a held key when a refused key joins it", async () => {
+    const change = vi.fn();
+    render(<ShortcutRecorder value="Control+Space" onChange={change} />);
+    fireEvent.click(screen.getByRole("button", { name: /change shortcut/i }));
+    const capture = await screen.findByRole("button", {
+      name: /press.*shortcut/i,
+    });
+    fireEvent.keyDown(capture, { code: "F5" });
+    expect(capture.textContent).toBe("Release F5 to use it");
+    fireEvent.keyDown(capture, { code: "KeyK" });
+    expect(capture.textContent).toBe("Press your shortcut - Esc to cancel");
+    fireEvent.keyUp(capture, { code: "KeyK" });
+    fireEvent.keyUp(capture, { code: "F5" });
+    expect(change).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
   it("Escape cancels capture and modifier-only presses do not save", async () => {
     const change = vi.fn();
     render(<ShortcutRecorder value="Control+Space" onChange={change} />);
