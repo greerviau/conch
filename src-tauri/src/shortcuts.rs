@@ -66,7 +66,7 @@ impl Registry for NativeRegistry<'_> {
     fn register(&mut self, key: Shortcut) -> Result<(), String> {
         use tauri_plugin_global_shortcut::GlobalShortcutExt;
         self.0.global_shortcut().register(key).map_err(|_| {
-            "Shortcut is in use or cannot be registered. Choose another combination".into()
+            "Shortcut is in use or cannot be registered. Choose another shortcut".into()
         })
     }
     fn unregister(&mut self, key: Shortcut) -> Result<(), String> {

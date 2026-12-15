@@ -586,6 +586,19 @@ it("activates a captured shortcut immediately without saving unrelated settings"
   );
   expect(ipc.mock.calls.some(([name]) => name === "save_settings")).toBe(false);
 });
+it("activates a single key as the shortcut", async () => {
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  fireEvent.click(screen.getByRole("button", { name: "Change shortcut" }));
+  const capture = await screen.findByRole("button", {
+    name: "Press your shortcut",
+  });
+  fireEvent.keyDown(capture, { key: "F5", code: "F5" });
+  fireEvent.keyUp(capture, { key: "F5", code: "F5" });
+  await waitFor(() =>
+    expect(ipc).toHaveBeenCalledWith("set_hotkey", { hotkey: "F5" }),
+  );
+});
 it("saves the choice to stop checking for updates automatically", async () => {
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "Settings" }));

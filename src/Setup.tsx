@@ -247,6 +247,13 @@ function Step({ done, number }: { done: boolean; number: number }) {
     </span>
   );
 }
+/**
+ * Keys that need Command, Control, or Alt. A registered shortcut takes its key from every
+ * app, so one of these alone would stop the user typing. Caps Lock toggles instead of
+ * reporting a press and a release.
+ */
+const NEEDS_MODIFIER =
+  /^(Key[A-Z]|Digit\d|Space|Enter|Tab|Backspace|CapsLock|Minus|Equal|Bracket(Left|Right)|(Intl)?Backslash|Semicolon|Quote|Backquote|Comma|Period|Slash|Intl(Ro|Yen))$/;
 export function ShortcutRecorder({
   value,
   onChange,
@@ -332,10 +339,18 @@ export function ShortcutRecorder({
             return;
           }
           if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
-          if (!(e.ctrlKey || e.metaKey || e.altKey)) {
-            setError("Include Command, Control, or Alt with a key.");
+          if (
+            NEEDS_MODIFIER.test(e.code) &&
+            !(e.ctrlKey || e.metaKey || e.altKey)
+          ) {
+            chord.current = undefined;
+            setPreview("");
+            setError(
+              "That key needs Command, Control, or Alt. A function key such as F5 works alone.",
+            );
             return;
           }
+          setError("");
           const modifiers = [
             e.metaKey ? "Super" : "",
             e.ctrlKey ? "Control" : "",
