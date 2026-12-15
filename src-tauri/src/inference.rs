@@ -312,7 +312,7 @@ fn acquire(
         );
     }
     if !model.is_file() || (kind == Kind::Whisper && !vad_path(model).is_file()) {
-        return Err("Download the required model in Settings first".into());
+        return Err("Download the required model on the Profiles page first".into());
     }
     if worker.locked().cancelled {
         return Err("Cancelled".into());
@@ -2277,6 +2277,17 @@ Server(("127.0.0.1", port), Handler).serve_forever()
         assert_eq!(first, second);
         assert_eq!(fake::starts(dir.path()), 1);
         shutdown(dir.path());
+    }
+    #[test]
+    fn a_missing_model_names_the_page_that_downloads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let worker = format!("whisper-server{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(dir.path().join(worker), b"").unwrap();
+        let model = dir.path().join("ggml-tiny.en.bin");
+        assert_eq!(
+            preload(dir.path(), &model, Kind::Whisper, &new_worker(), true).unwrap_err(),
+            "Download the required model on the Profiles page first"
+        );
     }
     #[cfg(unix)]
     #[test]

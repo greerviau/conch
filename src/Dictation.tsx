@@ -52,8 +52,8 @@ export function Dictation({
   /** Runs a backend command and reports whether it succeeded. */
   command: (name: string, args?: Record<string, unknown>) => Promise<boolean>;
   onProfile: (id: string) => void;
-  /** Saves the repositories of the active profile. */
-  onContext: (repositories: string[]) => void;
+  /** Adds a repository to the context of the active profile, or removes it, and saves that. */
+  onContext: (repository: string, on: boolean) => void;
   onEditProfiles: () => void;
   /** Whether the page opened from Back to Dictation, so Edit profiles takes focus. */
   returned: boolean;
@@ -65,6 +65,7 @@ export function Dictation({
   const recording = view.phase === "recording";
   const processing = view.phase === "processing";
   const idle = view.phase === "idle";
+  const locked = dirty || !idle;
   const toggle = view.settings.activation === "toggle";
   const repositoryName = (id: string) => {
     const found = repositories.find((r) => r.id === id);
@@ -183,13 +184,7 @@ export function Dictation({
                     type="checkbox"
                     checked={on}
                     disabled={!idle}
-                    onChange={(e) =>
-                      onContext(
-                        e.target.checked
-                          ? [...profile.repositories, r.id]
-                          : profile.repositories.filter((id) => id !== r.id),
-                      )
-                    }
+                    onChange={(e) => onContext(r.id, e.target.checked)}
                   />
                   <span>{folderName(r.root)}</span>
                 </label>
@@ -251,8 +246,8 @@ export function Dictation({
                   <code>{e.original}</code> to <code>{e.replacement}</code>
                 </span>
                 <button
-                  disabled={dirty || view.phase !== "idle"}
-                  onClick={() => void command("undo", { index: i })}
+                  disabled={locked}
+                  onClick={() => void command("undo", { edit: e })}
                 >
                   Undo
                 </button>
@@ -278,19 +273,19 @@ export function Dictation({
                       </small>
                     </div>
                     <button
-                      disabled={dirty || view.phase !== "idle"}
+                      disabled={locked}
                       onClick={() =>
-                        void command("accept", { index: i, candidate: j })
+                        void command("accept", { suggestion: s, candidate: j })
                       }
                     >
                       Accept
                     </button>
                     {!s.conflict && (
                       <button
-                        disabled={dirty || view.phase !== "idle"}
+                        disabled={locked}
                         onClick={() =>
                           void command("accept_always", {
-                            index: i,
+                            suggestion: s,
                             candidate: j,
                           })
                         }
@@ -302,8 +297,8 @@ export function Dictation({
                 ))}
                 <button
                   className="ghost"
-                  disabled={dirty || view.phase !== "idle"}
-                  onClick={() => void command("reject", { index: i })}
+                  disabled={locked}
+                  onClick={() => void command("reject", { suggestion: s })}
                 >
                   Keep original
                 </button>

@@ -15,14 +15,11 @@ import { Setup } from "./Setup";
 import { Vocabulary, type VocabularyTab } from "./Vocabulary";
 import { Back, Book, Clock, Sliders, Waves } from "./icons";
 import { Banner, PageHead } from "./ui";
-import {
-  activeProfile,
-  withActive,
-  withProfile,
-  withRepositories,
-} from "./types";
+import { activeProfile, withProfile, withRepositories } from "./types";
+import { unchanged } from "./draft";
+import { useSettings } from "./useSettings";
 import { modelForLanguage, voiceDetection } from "./models";
-import type { Mapping, Settings, View } from "./types";
+import type { Profile, Settings } from "./types";
 
 type Page = "Dictation" | "Profiles" | "Vocabulary" | "History" | "Settings";
 /** The pages in the sidebar. Profiles opens from Dictation. */
@@ -32,11 +29,6 @@ const PAGES = [
   ["History", Clock],
 ] as const;
 
-/** How often the window asks the backend for the view, in milliseconds. */
-const POLL = 700;
-/** How often it asks while it is hidden. */
-const HIDDEN_POLL = 5000;
-
 /** Records a failed command in the log, so the error banner's link to Logs has an entry to show. */
 function noted(error: unknown) {
   const message = String(error);
@@ -44,15 +36,22 @@ function noted(error: unknown) {
   return message;
 }
 export default function App() {
-  const [view, setView] = useState<View>();
-  const [draft, setDraft] = useState<Settings>();
   const [page, setPage] = useState<Page>("Dictation");
   // Whether Back to Dictation opened the page, so focus returns to the link that left it.
   const [returned, setReturned] = useState(false);
   const [vocabularyTab, setVocabularyTab] = useState<VocabularyTab>("Mappings");
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("Recording");
   const [error, setError] = useState("");
+  // A refresh that keeps failing is logged once.
+  const settings = useSettings((error, repeated) =>
+    setError(repeated ? String(error) : noted(error)),
+  );
+  const { view, draft, setDraft, saving, reload } = settings;
   const [notice, setNotice] = useState("");
+  const fail = (error: unknown) => {
+    setNotice("");
+    setError(noted(error));
+  };
   const [text, setText] = useState("");
   const [dirty, setDirty] = useState(false);
   const [percent, setPercent] = useState<number | null>(null);
@@ -71,60 +70,6 @@ export default function App() {
       throw error;
     }
   }, []);
-  // Whether the last refresh failed, so a failure that repeats on every poll is logged once.
-  const refreshFailed = useRef(false);
-  // The saved active profile at the last refresh, so a switch from the menu bar or the
-  // recording indicator reaches the draft without discarding its other edits.
-  const savedActive = useRef<string | null>(null);
-  // The view on screen as JSON, so a poll that returns the same view renders nothing.
-  const shownView = useRef("");
-  const showView = useCallback((v: View) => {
-    const serialized = JSON.stringify(v);
-    if (serialized === shownView.current) return;
-    shownView.current = serialized;
-    setView(v);
-  }, []);
-  const reload = useCallback(async () => {
-    try {
-      const v = await invoke<View>("view");
-      refreshFailed.current = false;
-      showView(v);
-      const first = savedActive.current === null;
-      const switched =
-        !first && savedActive.current !== v.settings.active_profile;
-      savedActive.current = v.settings.active_profile;
-      if (first || switched)
-        setDraft((d) =>
-          d && switched
-            ? { ...d, active_profile: v.settings.active_profile }
-            : (d ?? v.settings),
-        );
-    } catch (e) {
-      setError(refreshFailed.current ? String(e) : noted(e));
-      refreshFailed.current = true;
-    }
-  }, [showView]);
-  useEffect(() => {
-    void reload();
-    // A hidden window shows nothing, so it asks rarely. The backend still reads the
-    // permissions on each request and logs a change within HIDDEN_POLL.
-    let last = Date.now();
-    const timer = window.setInterval(() => {
-      if (document.hidden && Date.now() - last < HIDDEN_POLL) return;
-      last = Date.now();
-      void reload();
-    }, POLL);
-    const shown = () => {
-      if (document.hidden) return;
-      last = Date.now();
-      void reload();
-    };
-    document.addEventListener("visibilitychange", shown);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", shown);
-    };
-  }, [reload]);
   useEffect(() => {
     if (!dirty) setText(view?.result?.text ?? "");
   }, [view?.result?.text, dirty]);
@@ -141,58 +86,36 @@ export default function App() {
       void opened.then((f) => f());
     };
   }, []);
-  /** Adds mappings the backend saved on its own, so the draft neither hides them nor deletes them on the next save. */
-  async function adoptSavedMappings() {
-    const saved = (await invoke<View>("view")).settings.mappings;
-    const same = (a: Mapping, b: Mapping) =>
-      a.phrase === b.phrase &&
-      a.replacement === b.replacement &&
-      a.repository === b.repository;
-    setDraft(
-      (d) =>
-        d && {
-          ...d,
-          mappings: [
-            ...d.mappings,
-            ...saved.filter((m) => !d.mappings.some((x) => same(x, m))),
-          ],
-        },
-    );
-  }
   async function command(name: string, args?: Record<string, unknown>) {
     setError("");
     setNotice("");
     try {
       await invoke(name, args);
       await reload();
-      if (name === "accept_always") await adoptSavedMappings();
       if (name === "repair_accessibility")
         setNotice(
           "Conch's old Accessibility entry was removed. Enable the installed copy in System Settings, then return here.",
         );
       return true;
     } catch (e) {
-      setError(noted(e));
+      fail(e);
       return false;
     }
   }
-  async function save(next = draft, contextOnly = false) {
-    if (!next) return;
-    if (await command("save_settings", { settings: next })) {
-      const v = await invoke<View>("view");
-      setDraft((current) =>
-        contextOnly && current
-          ? withActive(
-              { ...current, active_profile: v.settings.active_profile },
-              {
-                repositories: activeProfile(v.settings).repositories,
-              },
-            )
-          : v.settings,
-      );
-      showView(v);
-      setNotice("Settings saved");
+  /** Waits for a change of the saved settings and reports whether it succeeded. */
+  async function saved(change: Promise<unknown>) {
+    setError("");
+    setNotice("");
+    try {
+      await change;
+      return true;
+    } catch (e) {
+      fail(e);
+      return false;
     }
+  }
+  async function save() {
+    if (await saved(settings.save())) setNotice("Settings saved");
   }
   async function downloadModel(id: string) {
     setDownloadingId(id);
@@ -204,61 +127,52 @@ export default function App() {
       setPercent(null);
     }
   }
-  /**
-   * Saves `patch` to the saved active profile alone, so unsaved edits elsewhere stay in
-   * the draft. The draft changes the same profile, even when it makes another one active.
-   */
-  async function saveActive(patch: Parameters<typeof withActive>[1]) {
-    if (!view) return;
-    const id = activeProfile(view.settings).id;
-    if (
-      await command("save_settings", {
-        settings: withProfile(view.settings, id, patch),
-      })
-    )
-      setDraft((current) => {
-        const draftProfile = current?.profiles.find((p) => p.id === id);
-        if (!current || !draftProfile) return current;
-        // The draft can hold an unsaved language that the saved model lacks.
-        const language = patch.language ?? draftProfile.language;
-        return withProfile(current, id, {
-          ...patch,
-          recognizer: modelForLanguage(
-            view.models,
-            language,
-            patch.recognizer ?? draftProfile.recognizer,
-          ),
-        });
-      });
+  /** Saves one change of the saved active profile. */
+  function changeActive(
+    patch: (profile: Profile, settings: Settings) => Partial<Profile>,
+  ) {
+    const { id } = activeProfile(view!.settings);
+    return saved(
+      settings.change((s) => {
+        const profile = s.profiles.find((p) => p.id === id);
+        if (!profile) throw "That profile no longer exists";
+        return withProfile(s, id, patch(profile, s));
+      }),
+    );
   }
-  const chooseRecognizer = (id: string) => saveActive({ recognizer: id });
+  // The draft can hold an unsaved language that the saved model lacks, so each keeps a model
+  // offered for its own language.
+  const chooseRecognizer = (recognizer: string) =>
+    changeActive((profile) => ({
+      recognizer: modelForLanguage(view!.models, profile.language, recognizer),
+    }));
   /** Saves the language and the model offered for it. */
-  const chooseLanguage = (code: string) =>
-    view &&
-    saveActive({
-      language: code,
-      recognizer: modelForLanguage(
-        view.models,
-        code,
-        activeProfile(view.settings).recognizer,
-      ),
+  const chooseLanguage = (language: string) =>
+    changeActive((profile) => ({
+      language,
+      recognizer: modelForLanguage(view!.models, language, profile.recognizer),
+    }));
+  /** Adds a repository to the context of the saved active profile, or removes it. */
+  const chooseContext = async (repository: string, on: boolean) => {
+    const others = (ids: string[]) => ids.filter((id) => id !== repository);
+    const done = await changeActive(({ repositories }, current) => {
+      if (!current.repositories.some(({ id }) => id === repository))
+        throw "That repository no longer exists";
+      return {
+        repositories: [...others(repositories), ...(on ? [repository] : [])],
+      };
     });
-  /** Makes a profile active at once. A recording in progress switches to it. */
-  async function chooseProfile(id: string) {
-    if (await command("choose_profile", { id }))
-      setDraft((current) => current && { ...current, active_profile: id });
-  }
+    if (done) setNotice("Settings saved");
+  };
   async function chooseRepository() {
     try {
       const path = await invoke<string | null>("choose_repository");
       if (path)
         setDraft((current) =>
-          current
-            ? withRepositories(current, [
-                ...current.repositories,
-                { id: crypto.randomUUID(), root: path, exclusions: [] },
-              ])
-            : current,
+          withRepositories(current, [
+            ...current.repositories,
+            { id: crypto.randomUUID(), root: path, exclusions: [] },
+          ]),
         );
     } catch (e) {
       setError(noted(e));
@@ -299,7 +213,7 @@ export default function App() {
       ((view.settings.auto_paste && !view.accessibility) ||
         view.microphone !== "granted"));
   const canRecord = modelInstalled && microphoneReady;
-  const hasChanges = JSON.stringify(draft) !== JSON.stringify(view.settings);
+  const hasChanges = !unchanged(draft, view.settings);
   const recording = view.phase === "recording";
   const processing = view.phase === "processing";
   const statusLabel = recording
@@ -354,6 +268,8 @@ export default function App() {
           <Banner
             kind="error"
             onDismiss={() => {
+              // A notice that the error covered is old news by now.
+              setNotice("");
               if (error) setError("");
               else
                 invoke("dismiss_error", { message: view.error })
@@ -367,7 +283,7 @@ export default function App() {
             </button>
           </Banner>
         )}
-        {notice && (
+        {notice && !error && (
           <Banner kind="notice" onDismiss={() => setNotice("")}>
             {notice}
           </Banner>
@@ -419,10 +335,8 @@ export default function App() {
             }}
             saveEdit={saveEdit}
             command={command}
-            onProfile={(id) => void chooseProfile(id)}
-            onContext={(repositories) =>
-              void save(withActive(view.settings, { repositories }), true)
-            }
+            onProfile={(id) => void command("choose_profile", { id })}
+            onContext={(id, on) => void chooseContext(id, on)}
             onEditProfiles={() => setPage("Profiles")}
             returned={returned}
             onSettings={openRecording}
@@ -493,7 +407,7 @@ export default function App() {
             onTab={setSettingsTab}
             view={view}
             draft={draft}
-            onChange={(patch) => setDraft((d) => d && { ...d, ...patch })}
+            onChange={(patch) => setDraft((d) => ({ ...d, ...patch }))}
             command={command}
             onCapture={captureShortcut}
           />
@@ -503,13 +417,14 @@ export default function App() {
             <span>Unsaved changes</span>
             <button
               className="ghost"
+              disabled={saving}
               onClick={() => setDraft(structuredClone(view.settings))}
             >
               Discard changes
             </button>
             <button
               className="primary"
-              disabled={view.phase !== "idle"}
+              disabled={saving || view.phase !== "idle"}
               onClick={() => void save()}
             >
               Save changes

@@ -109,6 +109,7 @@ Vocabulary holds Mappings, Repositories, and Cleanup words. Settings holds Recor
 Only the list or the settings on a page scroll; the heading, tabs, and buttons around them stay in view. In a window too short for both, the page scrolls too.
 On Repositories, click Add repository to choose a folder, or Enter a path instead to type one.
 Changes to repositories, mappings, and settings stay in a draft until you click Save changes in the bar that appears at the bottom.
+A choice that applies at once, such as a repository under Context or Accept and always replace, leaves your unsaved changes in the draft, even when both change the same setting. An edit you make while a save runs stays unsaved.
 Conch indexes a saved repository within a few seconds and indexes it again when its files change. Changes inside hidden folders such as `.git` and inside `node_modules`, `target`, `dist`, `build`, `vendor`, and `__pycache__` do not start a new index. Click Refresh indexes to index every repository now from every file; on macOS and Linux the automatic index reads only the files that changed.
 Each repository shows Ready, Partial index, or Folder not found, its term count, when it was last indexed, and how many symbol extractions were skipped.
 Click Terms to browse what Conch indexed for a repository: file paths, file names, and function, class, and type names.
@@ -117,6 +118,7 @@ Click Exclusions to add ignore patterns, one per line.
 The active profile's repositories supply context. Change them under Context on the Dictation page or on the Profiles page.
 Define global or repository mappings for recurring transcription errors on Mappings. Add mapping puts the cursor in the new row.
 Each mapping has an enable switch, the spoken phrase, the replacement text, and a scope.
+After you remove a repository, its mappings stay and show Removed repository as their scope. They apply nowhere until you choose another scope.
 Conch also sends the recognizer a short list of identifiers from the active profile's repositories and your mappings, so it spells them correctly.
 Spelled-letter matching, which turns "pod gee see" into `podGC`, uses English letter names and works for English only. In other languages and in Auto-detect, a recognizer that writes the capitals ("pod GC") still matches, and mapping and identifier matching ignore case for every script by Unicode simple case folding, the same rule the mapping patterns use. Sound-alike matching also reads the German sharp s (U+00DF) as `ss` and treats the Greek capital sigma (U+03A3), small sigma (U+03C3), and final sigma (U+03C2) as one letter. A combining mark stays with its letter. Conch does not normalize text, so a precomposed letter and a letter followed by a separate combining mark count as different spellings.
 If a repository suggestion appears for a phrase you say often, choose Accept and always replace. Conch saves a mapping for that phrase and applies it from the next recording.

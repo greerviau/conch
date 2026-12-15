@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Arrow, Close, Plus } from "./icons";
 import { Scroll, Toggle } from "./ui";
-import { folderName } from "./types";
+import { folderName, orphaned } from "./types";
 import type { Mapping, Repository } from "./types";
 export function Mappings({
   mappings,
@@ -96,6 +96,11 @@ export function Mappings({
                     }
                   >
                     <option value="">Global</option>
+                    {orphaned(m, repositories) && (
+                      <option value={m.repository ?? ""}>
+                        Removed repository
+                      </option>
+                    )}
                     {repositories.map((r, n) => (
                       <option key={r.id} value={r.id}>
                         {label(r, n)}

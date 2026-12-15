@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub struct Mapping {
     pub phrase: String,
     pub replacement: String,
@@ -13,7 +13,7 @@ pub struct Vocabulary {
     pub repository: String,
     pub file: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Cleanup {
     /// Hesitation tokens by recognition language code. A saved plain list loads as
@@ -172,7 +172,7 @@ impl Default for Snapshot {
         }
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Suggestion {
     pub start: usize,
     pub end: usize,
@@ -180,7 +180,7 @@ pub struct Suggestion {
     pub candidates: Vec<Vocabulary>,
     pub conflict: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppliedEdit {
     pub start: usize,
     pub end: usize,
@@ -939,6 +939,14 @@ fn replace_known(result: &mut ResultText, start: usize, end: usize, replacement:
         true
     });
 }
+/// The place of an item that the window names whole, because its list can be older than the
+/// result.
+pub fn place<T: PartialEq>(items: &[T], item: &T) -> Result<usize, String> {
+    items
+        .iter()
+        .position(|other| other == item)
+        .ok_or_else(|| "The result changed. Choose again.".into())
+}
 pub fn accept_suggestion(
     result: &mut ResultText,
     index: usize,
@@ -977,7 +985,7 @@ pub fn mapping_for(result: &ResultText, index: usize, candidate: usize) -> Resul
         .get(index)
         .ok_or("Suggestion is unavailable")?;
     if suggestion.conflict {
-        return Err("Resolve a mapping conflict in Settings".into());
+        return Err("Resolve the mapping conflict on Mappings in Vocabulary".into());
     }
     let candidate = suggestion
         .candidates
@@ -1023,6 +1031,30 @@ mod tests {
     }
     fn parts(texts: &[&str]) -> Vec<String> {
         texts.iter().map(|text| (*text).into()).collect()
+    }
+    #[test]
+    fn an_item_is_found_whole_after_the_list_changed() {
+        let suggestion = |start: usize, text: &str, conflict| Suggestion {
+            start,
+            end: start + 9,
+            original: "max group".into(),
+            candidates: vec![Vocabulary {
+                text: text.into(),
+                ..Default::default()
+            }],
+            conflict,
+        };
+        // A mapping conflict and a repository suggestion can cover the same words.
+        let conflict = suggestion(6, "maxGroup", true);
+        let repository = suggestion(6, "maxGroups", false);
+        let later = suggestion(20, "maxGroups", false);
+        let mut items = vec![repository.clone(), conflict.clone(), later.clone()];
+        assert_eq!(place(&items, &conflict), Ok(1));
+        items.remove(0);
+        assert_eq!(place(&items, &later), Ok(1));
+        let gone = Err("The result changed. Choose again.".to_string());
+        assert_eq!(place(&items, &repository), gone);
+        assert_eq!(place(&items, &suggestion(20, "MaxGroups", false)), gone);
     }
     #[test]
     fn parts_that_contain_every_protected_span_mask_like_the_whole_text() {
@@ -1686,7 +1718,10 @@ mod tests {
             ..Default::default()
         };
         let result = prepare("foo", &s);
-        assert!(mapping_for(&result, 0, 0).is_err());
+        assert_eq!(
+            mapping_for(&result, 0, 0).unwrap_err(),
+            "Resolve the mapping conflict on Mappings in Vocabulary"
+        );
         s = indexed(&["maxGroups"]);
         let result = prepare("max group", &s);
         assert!(mapping_for(&result, 1, 0).is_err());
