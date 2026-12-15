@@ -29,6 +29,72 @@ export function Banner({
   );
 }
 
+/** The title of a page, with an optional action at its end. */
+export function PageHead({
+  title,
+  children,
+}: {
+  title: string;
+  children?: ReactNode;
+}) {
+  return (
+    <header className="page-head">
+      <h1>{title}</h1>
+      {children}
+    </header>
+  );
+}
+
+/**
+ * The part of a page that scrolls, while the heading, tabs, and controls around it stay put.
+ * Give a `label` when it holds only text, so the keyboard can reach it to scroll.
+ */
+export function Scroll({
+  label,
+  children,
+}: {
+  label?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className="scroll"
+      role={label && "region"}
+      aria-label={label}
+      tabIndex={label ? 0 : undefined}
+    >
+      <div>{children}</div>
+    </div>
+  );
+}
+
+/** The links between the parts of one page. */
+export function SubPages<T extends string>({
+  label,
+  names,
+  value,
+  onChange,
+}: {
+  label: string;
+  names: readonly T[];
+  value: T;
+  onChange: (name: T) => void;
+}) {
+  return (
+    <nav className="subpages" aria-label={label}>
+      {names.map((name) => (
+        <button
+          key={name}
+          aria-current={name === value ? "page" : undefined}
+          onClick={() => onChange(name)}
+        >
+          {name}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
 export function Row({
   title,
   note,

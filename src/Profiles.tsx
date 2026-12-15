@@ -14,7 +14,8 @@ import {
   supports,
   voiceDetection,
 } from "./models";
-import { Row, Toggle } from "./ui";
+import { Plus } from "./icons";
+import { Row, Scroll, Toggle } from "./ui";
 import {
   activeProfile,
   folderName,
@@ -129,306 +130,295 @@ export function Profiles({
         profile.language);
   return (
     <>
-      <h1>Profiles</h1>
       <p className="intro">
         A profile sets the recognition model, cleanup, and repository context of
         a recording. Switch profiles on the Dictation page, from the menu bar
         icon, or on the recording indicator.
       </p>
-      <div className="split">
-        <div className="card plist" role="list" aria-label="Profiles">
+      <div className="profile-list">
+        <div role="group" aria-label="Profiles">
           {settings.profiles.map((p) => (
             <button
               key={p.id}
-              role="listitem"
-              className={p.id === profile.id ? "active" : ""}
-              aria-current={p.id === profile.id ? "true" : undefined}
+              aria-pressed={p.id === profile.id}
               onClick={() => setEditingId(p.id)}
             >
-              <span>
-                <span className="pname">{p.name || "Unnamed profile"}</span>
-                <span className="pmeta">{profileSummary(p, models)}</span>
-              </span>
+              {p.name || "Unnamed profile"}
               {p.id === active && <span className="badge">Active</span>}
             </button>
           ))}
-          <button
-            className="add"
-            onClick={() =>
-              add(
-                {
-                  ...profile,
-                  enhanced: "disabled",
-                  repositories: [],
-                  auto_accept: false,
-                },
-                "New profile",
-              )
-            }
-          >
-            + New profile
-          </button>
         </div>
-        <div>
-          <h3 className="group">General</h3>
-          <div className="card rows">
-            <Row title="Name">
-              <input
-                aria-label="Profile name"
-                value={profile.name}
-                onChange={(e) => update({ name: e.target.value })}
-              />
-            </Row>
-          </div>
-          {!profile.name.trim() && (
-            <p className="error">Give the profile a name before saving.</p>
-          )}
-          <h3 className="group">Recognition</h3>
-          <div className="card rows">
-            <Row
-              title="Language"
-              note={`The language you speak. Models that cannot recognize it are hidden.${
-                profile.language === "auto"
-                  ? " Auto-detect is less reliable for recordings under a few seconds. A recording keeps the language Conch hears first."
-                  : ""
-              }${
-                profile.language === "en"
-                  ? ""
-                  : ' Spelled-letter matching of acronyms, such as "pod gee see", works for English only.'
-              }`}
+        <button
+          className="link"
+          onClick={() =>
+            add(
+              {
+                ...profile,
+                enhanced: "disabled",
+                repositories: [],
+                auto_accept: false,
+              },
+              "New profile",
+            )
+          }
+        >
+          <Plus />
+          Add profile
+        </button>
+      </div>
+      <Scroll>
+        <div className="rows">
+          <Row title="Name">
+            <input
+              aria-label="Profile name"
+              value={profile.name}
+              onChange={(e) => update({ name: e.target.value })}
+            />
+          </Row>
+        </div>
+        {!profile.name.trim() && (
+          <p className="error">Give the profile a name before saving.</p>
+        )}
+        <h2>Recognition</h2>
+        <div className="rows">
+          <Row
+            title="Language"
+            note={`The language you speak. Models that cannot recognize it are hidden.${
+              profile.language === "auto"
+                ? " Auto-detect is less reliable for recordings under a few seconds. A recording keeps the language Conch hears first."
+                : ""
+            }${
+              profile.language === "en"
+                ? ""
+                : ' Spelled-letter matching of acronyms, such as "pod gee see", works for English only.'
+            }`}
+          >
+            <LanguageMenu
+              languages={languages}
+              models={models}
+              value={profile.language}
+              disabled={downloadBusy}
+              onChange={(code) =>
+                update({
+                  language: code,
+                  recognizer: modelForLanguage(
+                    models,
+                    code,
+                    profile.recognizer,
+                  ),
+                })
+              }
+            />
+          </Row>
+          <Row title="Recognition model" note={RECOGNIZER_TRADEOFF}>
+            <RecognizerMenu
+              models={models}
+              language={profile.language}
+              value={profile.recognizer}
+              onChange={(id) => update({ recognizer: id })}
+              ready={ready}
+              disabled={downloadBusy}
+            />
+          </Row>
+          <ModelStatus
+            ready={ready(profile.recognizer)}
+            downloading={downloadingId === profile.recognizer}
+            percent={percent}
+            blocked={downloadBusy}
+            label={recognizer.label}
+            readyText={`${recognizer.label} is installed. Speech stays on this device.`}
+            needText={
+              voiceDetectionOnly
+                ? "This model needs the voice detection model before you can record with it."
+                : "This model needs a one-time download before you can record with it."
+            }
+            button={
+              voiceDetectionOnly
+                ? `Download ${vad.label}, ${size(vad)}`
+                : `Download ${recognizer.label}, ${size(recognizer)}`
+            }
+            note={voiceDetectionOnly ? undefined : voiceDetectionNote(models)}
+            onDownload={() => onDownload(profile.recognizer)}
+          />
+        </div>
+        <h2>Transcript cleanup</h2>
+        <div className="rows">
+          <Row
+            title="Enhanced cleanup"
+            note={`Basic cleanup always runs. Enhanced cleanup rewrites the transcript with a language model after it.${
+              managedUnsupported
+                ? ` Managed S1-mini supports English only; Conch uses Basic cleanup for ${languageName}. Every other choice works in any language.`
+                : ""
+            }`}
+          >
+            <select
+              aria-label="Enhanced cleanup"
+              value={profile.enhanced}
+              onChange={(e) => update({ enhanced: e.target.value })}
             >
-              <LanguageMenu
-                languages={languages}
-                models={models}
-                value={profile.language}
-                disabled={downloadBusy}
-                onChange={(code) =>
-                  update({
-                    language: code,
-                    recognizer: modelForLanguage(
-                      models,
-                      code,
-                      profile.recognizer,
-                    ),
-                  })
-                }
-              />
-            </Row>
-            <Row title="Recognition model" note={RECOGNIZER_TRADEOFF}>
-              <RecognizerMenu
-                models={models}
-                language={profile.language}
-                value={profile.recognizer}
-                onChange={(id) => update({ recognizer: id })}
-                ready={ready}
-                disabled={downloadBusy}
-              />
-            </Row>
+              <option value="disabled">Disabled</option>
+              <option value="managed">Managed S1-mini</option>
+              <option value="claude">Claude Code</option>
+              <option value="codex">Codex</option>
+              <option value="local">Local endpoint</option>
+            </select>
+          </Row>
+          {profile.enhanced === "managed" && (
             <ModelStatus
-              ready={ready(profile.recognizer)}
-              downloading={downloadingId === profile.recognizer}
+              ready={ready(mini.id)}
+              downloading={downloadingId === mini.id}
               percent={percent}
               blocked={downloadBusy}
-              label={recognizer.label}
-              readyText={`${recognizer.label} is installed. Speech stays on this device.`}
-              needText={
-                voiceDetectionOnly
-                  ? "This model needs the voice detection model before you can record with it."
-                  : "This model needs a one-time download before you can record with it."
-              }
-              button={
-                voiceDetectionOnly
-                  ? `Download ${vad.label}, ${size(vad)}`
-                  : `Download ${recognizer.label}, ${size(recognizer)}`
-              }
-              note={voiceDetectionOnly ? undefined : voiceDetectionNote(models)}
-              onDownload={() => onDownload(profile.recognizer)}
+              label={mini.label}
+              readyText={`${mini.label} is installed.`}
+              needText="Managed cleanup needs the optional S1-mini model. Until it is installed, Conch uses Basic cleanup."
+              button={`Download ${mini.label}, ${size(mini)}`}
+              onDownload={() => onDownload(mini.id)}
             />
-          </div>
-          <h3 className="group">Transcript cleanup</h3>
-          <div className="card rows">
+          )}
+          {profile.enhanced === "claude" && (
             <Row
-              title="Enhanced cleanup"
-              note={`Basic cleanup always runs. Enhanced cleanup rewrites the transcript with a language model after it.${
-                managedUnsupported
-                  ? ` Managed S1-mini supports English only; Conch uses Basic cleanup for ${languageName}. Every other choice works in any language.`
-                  : ""
-              }`}
+              title="Claude model"
+              note="Haiku uses the least of your plan. Every profile that uses Claude Code shares this model."
             >
               <select
-                aria-label="Enhanced cleanup"
-                value={profile.enhanced}
-                onChange={(e) => update({ enhanced: e.target.value })}
-              >
-                <option value="disabled">Disabled</option>
-                <option value="managed">Managed S1-mini</option>
-                <option value="claude">Claude Code</option>
-                <option value="codex">Codex</option>
-                <option value="local">Local endpoint</option>
-              </select>
-            </Row>
-            {profile.enhanced === "managed" && (
-              <ModelStatus
-                ready={ready(mini.id)}
-                downloading={downloadingId === mini.id}
-                percent={percent}
-                blocked={downloadBusy}
-                label={mini.label}
-                readyText={`${mini.label} is installed.`}
-                needText="Managed cleanup needs the optional S1-mini model. Until it is installed, Conch uses Basic cleanup."
-                button={`Download ${mini.label}, ${size(mini)}`}
-                onDownload={() => onDownload(mini.id)}
-              />
-            )}
-            {profile.enhanced === "claude" && (
-              <Row
-                title="Claude model"
-                note="Haiku uses the least of your plan. Every profile that uses Claude Code shares this model."
-              >
-                <select
-                  aria-label="Claude model"
-                  value={cleanup.claude_model}
-                  onChange={(e) =>
-                    updateCleanup({ claude_model: e.target.value })
-                  }
-                >
-                  {claudeModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </Row>
-            )}
-            {assistant && (
-              <div className="callout">
-                <p>
-                  {assistant.installed
-                    ? `${assistant.name} is installed.`
-                    : `${assistant.name} is not installed. Install it and sign in; until then, Conch uses Basic cleanup.`}
-                </p>
-                <p>
-                  Dictated text leaves this device. {assistant.name} sends it to{" "}
-                  {assistant.id === "claude" ? "Anthropic" : "OpenAI"} with your
-                  own sign-in, and it counts toward that account's usage.
-                  Protected spans use placeholders, but the transcript can still
-                  contain confidential text. Conch sends no audio, source files,
-                  vocabulary indexes, or clipboard content.
-                </p>
-                {assistant.id === "codex" && (
-                  <p>
-                    Codex is the slowest choice: expect about 5 to 12 seconds.
-                  </p>
-                )}
-              </div>
-            )}
-            {profile.enhanced === "local" && (
-              <>
-                <Row
-                  title="Endpoint"
-                  note="An OpenAI-compatible chat-completions endpoint on this device. Every profile that uses it shares it."
-                >
-                  <input
-                    aria-label="Endpoint"
-                    value={cleanup.endpoint}
-                    onChange={(e) =>
-                      updateCleanup({ endpoint: e.target.value })
-                    }
-                    placeholder="http://127.0.0.1:8080/v1/chat/completions"
-                  />
-                </Row>
-                <Row title="Model">
-                  <input
-                    aria-label="Model"
-                    value={cleanup.model}
-                    onChange={(e) => updateCleanup({ model: e.target.value })}
-                  />
-                </Row>
-              </>
-            )}
-            {profile.enhanced !== "disabled" && (
-              <p className="note">
-                Enhanced failures use Basic. Preservation checks do not prove
-                semantic equivalence. Enhanced input is limited to 3,000 bytes.
-              </p>
-            )}
-          </div>
-          <h3 className="group">Repository context</h3>
-          <div className="card">
-            {settings.repositories.length === 0 ? (
-              <p className="note" style={{ marginTop: 0 }}>
-                Add repositories on the Repositories page to use their
-                identifiers here.
-              </p>
-            ) : (
-              <div className="repolist">
-                {settings.repositories.map((r) => {
-                  const terms = indexes.find((x) => x[0] === r.id)?.[1].entries;
-                  return (
-                    <label key={r.id}>
-                      <input
-                        type="checkbox"
-                        checked={profile.repositories.includes(r.id)}
-                        onChange={(e) =>
-                          update({
-                            repositories: e.target.checked
-                              ? [...profile.repositories, r.id]
-                              : profile.repositories.filter(
-                                  (id) => id !== r.id,
-                                ),
-                          })
-                        }
-                      />
-                      <span>{folderName(r.root)}</span>
-                      {terms !== undefined && (
-                        <span className="rmeta">
-                          {terms.toLocaleString("en-US")} terms
-                        </span>
-                      )}
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-          <div className="card rows">
-            <Row
-              title="Auto-accept"
-              note={
-                profile.auto_accept
-                  ? "Conch replaces a heard phrase with the identifier it sounds like when no other suggestion competes for those words. Each replacement is listed under Accepted edits."
-                  : "Repository suggestions wait for you to accept them. Turn this on to apply an unambiguous match without review."
-              }
-            >
-              <Toggle
-                label="Auto-accept repository suggestions"
-                checked={profile.auto_accept}
-                onChange={(auto_accept) => update({ auto_accept })}
-              />
-            </Row>
-          </div>
-          <div className="actions profile-actions">
-            {profile.id !== active && (
-              <button
-                onClick={() =>
-                  onChange({ ...settings, active_profile: profile.id })
+                aria-label="Claude model"
+                value={cleanup.claude_model}
+                onChange={(e) =>
+                  updateCleanup({ claude_model: e.target.value })
                 }
               >
-                Make active
-              </button>
-            )}
-            <button onClick={() => add(profile, `${profile.name} copy`)}>
-              Duplicate
-            </button>
-            <span className="spacer" />
-            {settings.profiles.length > 1 && (
-              <button className="ghost danger-text" onClick={remove}>
-                Delete profile
-              </button>
-            )}
-          </div>
+                {claudeModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </Row>
+          )}
+          {assistant && (
+            <div className="callout">
+              <p>
+                {assistant.installed
+                  ? `${assistant.name} is installed.`
+                  : `${assistant.name} is not installed. Install it and sign in; until then, Conch uses Basic cleanup.`}
+              </p>
+              <p>
+                Dictated text leaves this device. {assistant.name} sends it to{" "}
+                {assistant.id === "claude" ? "Anthropic" : "OpenAI"} with your
+                own sign-in, and it counts toward that account's usage.
+                Protected spans use placeholders, but the transcript can still
+                contain confidential text. Conch sends no audio, source files,
+                vocabulary indexes, or clipboard content.
+              </p>
+              {assistant.id === "codex" && (
+                <p>
+                  Codex is the slowest choice: expect about 5 to 12 seconds.
+                </p>
+              )}
+            </div>
+          )}
+          {profile.enhanced === "local" && (
+            <>
+              <Row
+                title="Endpoint"
+                note="An OpenAI-compatible chat-completions endpoint on this device. Every profile that uses it shares it."
+              >
+                <input
+                  aria-label="Endpoint"
+                  value={cleanup.endpoint}
+                  onChange={(e) => updateCleanup({ endpoint: e.target.value })}
+                  placeholder="http://127.0.0.1:8080/v1/chat/completions"
+                />
+              </Row>
+              <Row title="Model">
+                <input
+                  aria-label="Model"
+                  value={cleanup.model}
+                  onChange={(e) => updateCleanup({ model: e.target.value })}
+                />
+              </Row>
+            </>
+          )}
+          {profile.enhanced !== "disabled" && (
+            <p className="note">
+              Enhanced failures use Basic. Preservation checks do not prove
+              semantic equivalence. Enhanced input is limited to 3,000 bytes.
+            </p>
+          )}
         </div>
-      </div>
+        <h2>Repository context</h2>
+        <div>
+          {settings.repositories.length === 0 ? (
+            <p className="note">
+              Add repositories under Vocabulary to use their identifiers here.
+            </p>
+          ) : (
+            <div className="repolist">
+              {settings.repositories.map((r) => {
+                const terms = indexes.find((x) => x[0] === r.id)?.[1].entries;
+                return (
+                  <label key={r.id}>
+                    <input
+                      type="checkbox"
+                      checked={profile.repositories.includes(r.id)}
+                      onChange={(e) =>
+                        update({
+                          repositories: e.target.checked
+                            ? [...profile.repositories, r.id]
+                            : profile.repositories.filter((id) => id !== r.id),
+                        })
+                      }
+                    />
+                    <span>{folderName(r.root)}</span>
+                    {terms !== undefined && (
+                      <span className="rmeta">
+                        {terms.toLocaleString("en-US")} terms
+                      </span>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        <div className="rows">
+          <Row
+            title="Auto-accept"
+            note={
+              profile.auto_accept
+                ? "Conch replaces a heard phrase with the identifier it sounds like when no other suggestion competes for those words. Each replacement is listed under Accepted edits."
+                : "Repository suggestions wait for you to accept them. Turn this on to apply an unambiguous match without review."
+            }
+          >
+            <Toggle
+              label="Auto-accept repository suggestions"
+              checked={profile.auto_accept}
+              onChange={(auto_accept) => update({ auto_accept })}
+            />
+          </Row>
+        </div>
+        <div className="actions profile-actions">
+          {profile.id !== active && (
+            <button
+              onClick={() =>
+                onChange({ ...settings, active_profile: profile.id })
+              }
+            >
+              Make active
+            </button>
+          )}
+          <button onClick={() => add(profile, `${profile.name} copy`)}>
+            Duplicate
+          </button>
+          <span className="spacer" />
+          {settings.profiles.length > 1 && (
+            <button className="ghost danger-text" onClick={remove}>
+              Delete profile
+            </button>
+          )}
+        </div>
+      </Scroll>
     </>
   );
 }

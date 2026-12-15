@@ -6,7 +6,7 @@ The Dictation page shows the setup checklist. Its first step has a Language menu
 English and Small (Whisper small.en, 487.6 MB) are the defaults for a new install. Picking another language or model there saves it to the active profile at once.
 Once a model is installed the step names it and offers Change model.
 Enable microphone access and automatic paste from the same checklist.
-The paste step disappears while Automatic paste is off in Settings.
+The paste step disappears while Automatic paste is off under Recording in Settings.
 Conch reports permission status when you return from System Settings.
 The optional S1-mini by Superwhisper download enables managed Enhanced cleanup.
 Conch verifies model size and SHA-256 before installation.
@@ -15,17 +15,19 @@ Model files remain in Conch's local application data directory.
 ## Profiles
 
 A profile holds the choices a recording uses: the recognition language and model, Enhanced cleanup, the repositories that supply context, and Auto-accept.
-A new install has one profile, Default, and with one profile Conch shows no profile anywhere except the Profiles page.
+A new install has one profile, Default, and with one profile Conch shows its name only on the Profiles page.
+Open the Profiles page with Edit profiles on the Dictation page; Back to Dictation returns.
 Settings saved before profiles existed load as the Default profile with the language, model, Enhanced cleanup, selected repositories, and Auto-accept they held.
-On the Profiles page, click + New profile, then set its name, language, model, cleanup, repositories, and Auto-accept, and click Save changes. Duplicate copies a profile, Make active makes it the one recordings use, and Delete profile removes it. The last profile cannot be deleted.
-The shortcut, activation mode, microphone, Automatic paste, hesitation tokens, and excluded terms stay in Settings and apply to every profile. The local cleanup endpoint is on the Profiles page and also applies to every profile.
+On the Profiles page, click Add profile, then set its name, language, model, cleanup, repositories, and Auto-accept, and click Save changes. Duplicate copies a profile, Make active makes it the one recordings use, and Delete profile removes it. The last profile cannot be deleted.
+The shortcut, activation mode, microphone, and Automatic paste in Settings, and the hesitation tokens and excluded terms in Vocabulary, apply to every profile. The local cleanup endpoint is on the Profiles page and also applies to every profile.
 With more than one profile, switch the active profile from any of these:
-- The Profile card on the Dictation page, which also shows the active profile's model, cleanup, and repositories. Clicking a Context chip there changes that profile's repositories.
+- The Active profile menu on the Dictation page.
 - Profile in the menu bar icon's menu. Its submenu lists the profiles with a check on the active one and ends with Edit Profiles..., which opens the Profiles page.
 - The recording indicator while you record. Click the profile name after the time to list the profiles, then click one.
 A switch during a recording applies to that recording: Conch recognizes what you already said again with the new profile while you keep speaking, so the result is the same as if you had started with it. Switching late in a long recording can add a few seconds after you stop.
 A profile whose model is not downloaded cannot be chosen during a recording. Choose it between recordings and the Dictation page asks for the download.
 Once you stop, the profile cannot change until the result is ready.
+The Dictation page also shows the active profile's model, cleanup, and number of repositories, and whether the transcript leaves this device. Ticking a repository under Context there changes that profile's repositories.
 A repository you add supplies context to the active profile only. Tick it in other profiles on the Profiles page.
 
 ## Choosing a recognition language
@@ -65,10 +67,10 @@ Copies that installed Tiny before this model existed keep Tiny and show Download
 
 ## Cleanup
 
-Basic cleanup always runs. It removes the hesitation tokens in Settings and repairs the spacing and punctuation around them.
-Each recognition language has its own list. English starts with `um` and `uh`, and every other language starts empty, because a shared list would delete real words: `um` is a Portuguese article and a German preposition. Settings edits the list for the active profile's language.
+Basic cleanup always runs. It removes the hesitation tokens and repairs the spacing and punctuation around them.
+Each recognition language has its own list. English starts with `um` and `uh`, and every other language starts empty, because a shared list would delete real words: `um` is a Portuguese article and a German preposition. Cleanup words in Vocabulary edits them: pick a language, then type its tokens. It starts at the active profile's language.
 A hesitation list saved before languages existed loads as the English list.
-Auto-detect removes no hesitation tokens, and Settings disables the row and says why.
+Auto-detect removes no hesitation tokens.
 Leave Hesitation tokens blank and Basic cleanup leaves the transcript exactly as recognized.
 Excluded literal terms stay as dictated.
 Enhanced cleanup is Disabled until you choose Managed S1-mini, Claude Code, Codex, or Local endpoint in a profile.
@@ -92,7 +94,7 @@ If cleaning any part fails, the whole result gets Basic cleanup and the status l
 
 Microphone in Settings starts at System default, which follows the input your system uses, including when you switch it.
 Choose a device to always record from it. If it is unplugged, Settings says so and Conch records from the system input.
-Settings lists the devices when you open it, so reopen Settings after plugging one in.
+Recording in Settings lists the devices when you open it, so open it again after plugging one in.
 On macOS, Conch keeps the microphone open and paused between recordings, so a recording starts as you press the shortcut.
 A Bluetooth headset is the exception: measured on Sony WH-1000XM4 headphones, its microphone sent only silence for 0.6 to 1.2 seconds after each recording started, so speech in that time is lost. The recording indicator shows when audio arrives. A wired or USB microphone started in about 0.1 seconds.
 The system shows the microphone as in use only while you record, and for a moment when Conch opens it at launch, after you grant access, or after you change the Microphone setting.
@@ -102,7 +104,9 @@ With Automatic paste off, Conch does not ask for the Accessibility permission.
 
 ## Repositories, mappings, and the shortcut
 
-The top bar switches between Dictation, Profiles, Mappings, Repositories, Settings, History, and Logs.
+The sidebar switches between Dictation, Vocabulary, History, and Settings, and shows whether Conch is ready. In a narrow window it moves to the top.
+Vocabulary holds Mappings, Repositories, and Cleanup words. Settings holds Recording, General, and Logs.
+Only the list or the settings on a page scroll; the heading, tabs, and buttons around them stay in view. In a small window the whole page scrolls.
 On Repositories, click Add repository to choose a folder, or Enter a path instead to type one.
 Changes to repositories, mappings, and settings stay in a draft until you click Save changes in the bar that appears at the bottom.
 Conch indexes a saved repository within a few seconds and indexes it again when its files change. Changes inside hidden folders such as `.git` and inside `node_modules`, `target`, `dist`, `build`, `vendor`, and `__pycache__` do not start a new index. Click Refresh indexes to index every repository now from every file; on macOS and Linux the automatic index reads only the files that changed.
@@ -110,15 +114,15 @@ Each repository shows Ready, Partial index, or Folder not found, its term count,
 Click Terms to browse what Conch indexed for a repository: file paths, file names, and function, class, and type names.
 Search the terms, filter them to Files or Symbols, and move through them 100 at a time with Previous and Next.
 Click Exclusions to add ignore patterns, one per line.
-The active profile's repositories supply context. Change them with the Context chips on the Dictation page or on the Profiles page.
-Define global or repository mappings for recurring transcription errors on Mappings.
+The active profile's repositories supply context. Change them under Context on the Dictation page or on the Profiles page.
+Define global or repository mappings for recurring transcription errors on Mappings. Add mapping puts the cursor in the new row.
 Each mapping has an enable switch, the spoken phrase, the replacement text, and a scope.
 Conch also sends the recognizer a short list of identifiers from the active profile's repositories and your mappings, so it spells them correctly.
 Spelled-letter matching, which turns "pod gee see" into `podGC`, uses English letter names and works for English only. In other languages and in Auto-detect, a recognizer that writes the capitals ("pod GC") still matches, and mapping and identifier matching ignore case for every script by Unicode simple case folding, the same rule the mapping patterns use. Sound-alike matching also reads the German sharp s (U+00DF) as `ss` and treats the Greek capital sigma (U+03A3), small sigma (U+03C3), and final sigma (U+03C2) as one letter. A combining mark stays with its letter. Conch does not normalize text, so a precomposed letter and a letter followed by a separate combining mark count as different spellings.
 If a repository suggestion appears for a phrase you say often, choose Accept and always replace. Conch saves a mapping for that phrase and applies it from the next recording.
 To skip the review step, turn on Auto-accept in a profile. Conch then replaces a heard phrase with the identifier it sounds like whenever the words match one indexed spelling, so the pasted text contains the symbol name. A phrase that matches several different spellings, overlaps another suggestion, or conflicts with mappings still waits for review. Each replacement is listed under Accepted edits with an Undo button; Undo changes the result in Conch only, so copy it again to replace text that was already pasted. Auto-accept is off by default, and a wrong match is possible because the matching is by sound.
 The default shortcut is Command-or-Control + Shift + Space in push-to-talk mode.
-In Settings, click Change shortcut and press a key, such as F5, or a key combination.
+Under Recording in Settings, click Change shortcut and press a key, such as F5, or a key combination.
 Keys that type or edit text (letters, digits, punctuation, Space, Enter, Tab, and Backspace) need Command, Control, or Alt, because Conch takes the shortcut's key from every other app. So do Caps Lock, Num Lock, and the number pad's Enter and = keys. The other number pad keys work alone.
 A modifier key alone, such as Right Option or Fn, cannot be the shortcut.
 On a Mac keyboard, hold Fn with F1 to F12 unless "Use F1, F2, etc. keys as standard function keys" is on in System Settings.
@@ -134,7 +138,7 @@ Conch starts the recognizer when recording starts and recognizes each finished c
 A chunk ends at the first pause of one second after 8 seconds of audio, or at the quietest point once 25 seconds are pending.
 Only the audio after the last chunk remains to be recognized when you stop.
 If a chunk fails, Conch recognizes the whole recording once.
-The Logs page records the time from the stop to the text and how long each stage took: capture, recognition, preparation, cleanup, and delivery. Cleanup is the wait for the tail's cleaning when chunks were cleaned during the recording; it appears only with Enhanced cleanup. With Managed S1-mini it also shows the time the model reported for its latest request, for example `cleanup 542 ms (model 290 ms)`, so a slow model shows apart from slow work around it. When recording starts, Conch sends the model one token so it is loaded before the first cleanup.
+Logs in Settings records the time from the stop to the text and how long each stage took: capture, recognition, preparation, cleanup, and delivery. Cleanup is the wait for the tail's cleaning when chunks were cleaned during the recording; it appears only with Enhanced cleanup. With Managed S1-mini it also shows the time the model reported for its latest request, for example `cleanup 542 ms (model 290 ms)`, so a slow model shows apart from slow work around it. When recording starts, Conch sends the model one token so it is loaded before the first cleanup.
 Workers stay running between recordings and stop after 10 minutes (recognizer) or 5 minutes (managed cleanup) without use.
 Conch stops workers left by a crashed earlier run when it starts.
 
@@ -151,7 +155,7 @@ With more than one profile, a person icon and the active profile's name follow t
 With one profile, and while Conch prepares the result, the indicator ignores pointer input. It is built not to activate Conch when clicked, so the app you dictate into keeps its focused field; this is untested on an installed build.
 It uses the monitor work area to stay above the Dock or taskbar, with 24 logical pixels of bottom clearance when space permits.
 It refreshes its bounds while visible to follow work-area changes.
-Settings can disable the indicator.
+Recording in Settings can turn the indicator off.
 Minimize Conch to leave it available while dictating in other apps.
 
 ## Background operation
@@ -167,16 +171,16 @@ Quit Conch cancels active work and stops the inference workers.
 ## Updates
 
 Conch checks GitHub for a newer release shortly after launch and then every 24 hours.
-When one exists, the menu bar item reads Update to X.Y.Z and Settings offers an Install button.
+When one exists, the menu bar item reads Update to X.Y.Z and General in Settings offers an Install button.
 Installing downloads the release, waits for any recording to finish, stops the workers, installs, and restarts Conch.
-Settings has a switch for the automatic check, and Check for updates in Settings or the menu bar item looks on demand.
+General in Settings has a switch for the automatic check, and Check for updates there or in the menu bar item looks on demand.
 macOS keys the Accessibility grant to the signing identity, so an update keeps it only when the release is signed with the same identity as the installed copy.
 A copy you built yourself switches to the official build on its first update.
 Only an AppImage updates itself on Linux.
 
 ## History
 
-Conch keeps only the latest result unless you turn on Keep history under History in Settings and click Save changes. It is off by default.
+Conch keeps only the latest result unless you turn on Keep history on the History page and click Save changes. It is off by default.
 With it on, Conch saves each delivered result with its raw transcript and the time, up to 500 entries; the oldest goes first.
 Edits and accepted suggestions on the Dictation page update the saved text.
 The History page lists entries newest first, 50 at a time. Search matches the result or the raw transcript.
@@ -187,7 +191,7 @@ Entries are stored unencrypted in Conch's local database; see [privacy](privacy.
 
 ## Logs
 
-The Logs page shows what Conch did and why, newest first, 50 entries at a time.
+Logs in Settings shows what Conch did and why, newest first, 50 entries at a time.
 Each entry has a time, a level (Info, Warning, or Error), a source, and a message, and some have details behind a Details link.
 The sources are `app`, `audio`, `cleanup`, `delivery`, `dictation`, `download`, `index`, `permissions`, `recognizer`, `ui`, and `update`.
 Conch logs how long each recording waited for the microphone to start and for its first audio, a warning when a recording got only silence or Conch opened the microphone again because it sent none, an error when a newly opened microphone sent no audio, each dictation's stop-to-text time with its stages, how each result was delivered and why a clipboard fallback happened, cleanup and recognition failures, inference worker starts, stops with the reason, and failures with the recognizer's last diagnostic lines, errors that the Dictation page showed for a failed command (source `ui`, cut at 500 characters, with a repeat within a minute and more than 20 a minute dropped), model downloads, update checks, permission changes, and repository indexing.
@@ -197,7 +201,7 @@ Show log file opens the file manager at `conch.log` in Conch's data directory.
 Clear logs asks for confirmation and deletes every entry.
 Conch writes the log whether or not Keep history is on, keeps about 4 MB (`conch.log` and the previous `conch.log.1`), and deletes the oldest entries first.
 Logs never contain audio, transcripts, result text, or source text. They show your home directory as `~` and any other absolute path as `.../file name`; see [privacy](privacy.md).
-The Dictation page links its status line and its error banner to this page.
+The Dictation page links its status line and its error banner to the logs.
 Each error banner and confirmation above a page has a Dismiss button. Dismissing a dictation error clears it until the next one.
 
 ## Delivery

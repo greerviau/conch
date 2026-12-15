@@ -45,7 +45,13 @@ beforeEach(() => {
 afterEach(cleanup);
 const open = (props: Partial<Parameters<typeof History>[0]> = {}) =>
   render(
-    <History enabled={true} revision={2} onSettings={vi.fn()} {...props} />,
+    <History
+      enabled={true}
+      keep={true}
+      onKeep={vi.fn()}
+      revision={2}
+      {...props}
+    />,
   );
 it("lists the saved results newest first with the time they were delivered", async () => {
   open();
@@ -63,16 +69,18 @@ it("lists the saved results newest first with the time they were delivered", asy
     text.indexOf("fetchUserProfile"),
   );
 });
-it("says history is off and points to Settings when nothing was saved", async () => {
+it("says history is off when nothing was saved and offers the Keep history switch", async () => {
   items = [];
-  const onSettings = vi.fn();
-  open({ enabled: false, revision: 0, onSettings });
-  expect(await screen.findByText(/History is off/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
-  expect(onSettings).toHaveBeenCalled();
+  const onKeep = vi.fn();
+  open({ enabled: false, keep: false, revision: 0, onKeep });
+  expect(await screen.findByText("History is off")).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "Keep history of results" }),
+  );
+  expect(onKeep).toHaveBeenCalledWith(true);
 });
 it("keeps showing older entries while history is off and says new results are not saved", async () => {
-  open({ enabled: false });
+  open({ enabled: false, keep: false });
   expect(await screen.findByText("open main.rs")).toBeTruthy();
   expect(screen.getByText(/New results are not saved/)).toBeTruthy();
 });
@@ -169,7 +177,9 @@ it("reloads when a new result is saved", async () => {
   const view = open();
   await screen.findByText("open main.rs");
   items = [entry(3, "brand new result"), ...items];
-  view.rerender(<History enabled={true} revision={3} onSettings={vi.fn()} />);
+  view.rerender(
+    <History enabled={true} keep={true} onKeep={vi.fn()} revision={3} />,
+  );
   expect(await screen.findByText("brand new result")).toBeTruthy();
 });
 it("shows a failed load", async () => {

@@ -75,7 +75,7 @@ export function PasteAccess({
           After enabling the current copy, return to Conch. If it still reports
           missing access, restart Conch.
         </p>
-        <p className="muted">
+        <p className="note">
           Restart clears the in-app result and any recording kept for Retry.
           Copied text remains on the clipboard.
         </p>

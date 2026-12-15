@@ -278,7 +278,7 @@ pub fn save_settings(
     }
     Ok(())
 }
-/// One page of a repository's indexed terms for the Repositories page.
+/// One page of a repository's indexed terms for the repository list.
 #[tauri::command]
 pub async fn index_terms(
     app: AppHandle,
@@ -1136,7 +1136,7 @@ pub async fn history_page(
 fn log_store() -> Result<&'static log::Log, String> {
     log::get().ok_or_else(|| "The log is unavailable".to_string())
 }
-/// One page of the log, newest first, for the Logs page.
+/// One page of the log, newest first, for the logs in Settings.
 #[tauri::command]
 pub async fn logs_page(
     level: String,
@@ -1163,7 +1163,7 @@ fn clear_shown_error(error: &mut String, shown: &str) {
         error.clear();
     }
 }
-/// Logs an error the interface showed for a failed command, so the Logs page
+/// Logs an error the interface showed for a failed command, so the logs in Settings
 /// holds what the error banner reported.
 #[tauri::command]
 pub fn logs_note(message: String) {
@@ -1225,7 +1225,7 @@ pub fn logs_clear() -> Result<(), String> {
 pub fn logs_reveal() -> Result<(), String> {
     log::reveal(log_store()?)
 }
-/// Copies log text the Logs page composed to the clipboard.
+/// Copies log text the logs in Settings composed to the clipboard.
 #[tauri::command]
 pub fn logs_copy(text: String) -> Result<(), String> {
     platform::NativeDesktop::default().copy(&text)

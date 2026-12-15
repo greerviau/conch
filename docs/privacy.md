@@ -20,7 +20,7 @@ Conch never falls back from a local choice to an assistant.
 
 Conch asks GitHub for the newest release's manifest shortly after launch and then every 24 hours.
 The request carries no transcript, audio, setting, or identifier, and GitHub sees the device's IP address.
-Settings turns the automatic check off, and the manual check stays available.
+General in Settings turns the automatic check off, and the manual check stays available.
 Conch installs an update only when you choose to, and only after verifying its signature against the public key built into the app.
 
 Settings and vocabulary indexes use a local SQLite database.
@@ -29,7 +29,7 @@ Conch keeps audio and the latest result in memory.
 Conch discards audio after success or cancellation.
 Failed recognition retains bounded audio in memory for Retry until another recording, cancellation, or exit.
 Conch writes no audio files.
-Conch writes no transcript history unless you turn on Keep history in Settings, which is off by default.
+Conch writes no transcript history unless you turn on Keep history on the History page, which is off by default.
 With it on, Conch saves each delivered result and its raw transcript, with the delivery time, in the same local database, and keeps the newest 500.
 The History page copies, searches, and deletes entries, and Clear history deletes all of them.
 Turning Keep history off stops saving but leaves existing entries until you delete them.
@@ -37,6 +37,6 @@ Transcripts can contain confidential information, and the database file is not e
 Conch keeps a diagnostic log, `conch.log`, in the same directory, whether or not Keep history is on. It holds about 4 MB of timestamped entries: stage times, delivery outcomes, failures, worker starts and exits, downloads, update checks, permission changes, and repository index sizes.
 Entries never contain audio, transcripts, result text, or source text. They show your home directory as `~` and any other absolute path as `.../file name`; an unquoted path that contains a space may leave a directory name behind.
 When the recognizer fails to start or exits unexpectedly, Conch saves its last 20 lines that begin with a library prefix (`ggml_`, `whisper_init`, `whisper_model_load`, `error:`, and a few others) and drops the rest, because a worker can print the text it processes. Conch never saves the cleanup worker's output.
-The Logs page copies, searches, and deletes entries, and Clear logs deletes all of them. The file is not encrypted.
+Logs in Settings copies, searches, and deletes entries, and Clear logs deletes all of them. The file is not encrypted.
 Inference workers use authenticated loopback HTTP.
 They stay running between recordings, stop after an idle period or on exit, and cancellation stops the ones the cancelled recording used.

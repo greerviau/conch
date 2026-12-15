@@ -105,6 +105,18 @@ it("lists the entries newest first under the day they happened with their time, 
   expect(within(row as HTMLElement).getByText("cleanup")).toBeTruthy();
   expect(within(row as HTMLElement).getByText(time(TODAY + 2000))).toBeTruthy();
 });
+it("scrolls the entries from the keyboard and starts each page at the top", async () => {
+  entries = Array.from({ length: 60 }, (_, i) =>
+    entry(60 - i, "info", "app", `entry ${i}`),
+  );
+  open();
+  const list = await screen.findByRole("region", { name: "Log entries" });
+  expect(list.tabIndex).toBe(0);
+  list.scrollTop = 400;
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  await screen.findByText(/^51-60 of 60/);
+  expect(screen.getByRole("region", { name: "Log entries" }).scrollTop).toBe(0);
+});
 it("shows an entry's detail only when it has one, behind a Details toggle", async () => {
   open();
   const row = (await screen.findByText("Stop to text 412 ms")).closest(".log")!;
