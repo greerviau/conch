@@ -201,10 +201,67 @@ fn check_enhanced(enhanced: &str, cleanup: &crate::core::Cleanup) -> Result<(), 
 pub fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
-    mut settings: Settings,
+    before: Settings,
+    settings: Settings,
 ) -> Result<(), String> {
+    let shortcuts = app
+        .try_state::<tauri_plugin_global_shortcut::GlobalShortcut<tauri::Wry>>()
+        .is_some();
+    let old = store_settings(&state, &before, settings, |old, new, save| {
+        if shortcuts {
+            let registry = &mut crate::shortcuts::NativeRegistry(&app);
+            return crate::shortcuts::replace(registry, &old.hotkey, &new.hotkey, save);
+        }
+        if new.hotkey != old.hotkey {
+            return Err(
+                "Global shortcuts are unavailable on this desktop; use the recording controls"
+                    .into(),
+            );
+        }
+        save()
+    })?;
+    let settings = state.inner.locked().settings.clone();
+    if settings.microphone != old.microphone {
+        prepare_microphone(&app, settings.microphone.clone());
+    }
+    let models = |settings: &Settings| {
+        let mut ids: Vec<_> = settings
+            .profiles
+            .iter()
+            .map(|p| p.recognizer.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    if models(&old) != models(&settings) {
+        // The old recognizer would idle for ten minutes holding its model in memory.
+        inference::reap_idle_within(&state.workers, Duration::ZERO, inference::LLAMA_IDLE);
+    }
+    Ok(())
+}
+/// Checks and stores settings that the window made from `before`, and returns the ones they
+/// replace. `register` gets the old and the new settings, moves the shortcut between them, and
+/// calls its last argument to write the file.
+///
+/// It refuses settings made from ones that are no longer stored, because they would undo a
+/// change made meanwhile, such as a profile switch in the menu bar. `useSettings.ts` knows that
+/// message and starts again from the stored settings.
+fn store_settings(
+    state: &AppState,
+    before: &Settings,
+    mut settings: Settings,
+    register: impl FnOnce(
+        &Settings,
+        &Settings,
+        &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<(), String>,
+) -> Result<Settings, String> {
     let _writing = INDEX_WRITES.locked();
     let mut inner = state.inner.locked();
+    if *before != inner.settings {
+        return Err("The settings changed during the save. Save again.".into());
+    }
     if inner.session.phase != Phase::Idle {
         return Err("Finish or cancel before saving settings".into());
     }
@@ -228,55 +285,15 @@ pub fn save_settings(
             repository.id = uuid::Uuid::new_v4().to_string();
         }
     }
-    settings.mappings.retain(|m| {
-        m.repository
-            .as_ref()
-            .is_none_or(|id| settings.repositories.iter().any(|r| &r.id == id))
-    });
     storage::normalize(&mut settings);
-    let shortcuts = app
-        .try_state::<tauri_plugin_global_shortcut::GlobalShortcut<tauri::Wry>>()
-        .is_some();
-    if !shortcuts && settings.hotkey != inner.settings.hotkey {
-        return Err(
-            "Global shortcuts are unavailable on this desktop; use the recording controls".into(),
-        );
-    }
-    if shortcuts {
-        crate::shortcuts::replace(
-            &mut crate::shortcuts::NativeRegistry(&app),
-            &inner.settings.hotkey,
-            &settings.hotkey,
-            || storage::save(&state.data, &settings),
-        )?;
-    } else {
-        storage::save(&state.data, &settings)?;
-    }
-    let models = |settings: &Settings| {
-        let mut ids: Vec<_> = settings
-            .profiles
-            .iter()
-            .map(|p| p.recognizer.clone())
-            .collect();
-        ids.sort();
-        ids.dedup();
-        ids
-    };
-    let changed = models(&inner.settings) != models(&settings);
-    if settings.microphone != inner.settings.microphone {
-        prepare_microphone(&app, settings.microphone.clone());
-    }
+    register(&inner.settings, &settings, &mut || {
+        storage::save(&state.data, &settings)
+    })?;
     state
         .indexes
         .locked()
         .retain(|id, _| settings.repositories.iter().any(|r| &r.id == id));
-    inner.settings = settings;
-    drop(inner);
-    if changed {
-        // The old recognizer would idle for ten minutes holding its model in memory.
-        inference::reap_idle_within(&state.workers, Duration::ZERO, inference::LLAMA_IDLE);
-    }
-    Ok(())
+    Ok(std::mem::replace(&mut inner.settings, settings))
 }
 /// One page of a repository's indexed terms for the repository list.
 #[tauri::command]
@@ -687,8 +704,8 @@ fn warm_cleanup(state: &AppState, snapshot: &Snapshot, worker: &Worker) {
 /// Path of the selected recognizer once it and the voice detection model are
 /// on disk.
 fn recognition_model(data: &std::path::Path, recognizer: &str) -> Result<PathBuf, String> {
-    let model =
-        inference::recognizer(recognizer).ok_or("Choose a recognition model in Settings")?;
+    let model = inference::recognizer(recognizer)
+        .ok_or("Choose a recognition model on the Profiles page")?;
     if !inference::missing(data, model.id)?.is_empty() {
         return Err("Download the recognition model before recording".into());
     }
@@ -1064,9 +1081,14 @@ fn sync_history(data: &std::path::Path, inner: &Inner) -> Result<(), String> {
     }
 }
 #[tauri::command]
-pub fn accept(state: State<'_, AppState>, index: usize, candidate: usize) -> Result<(), String> {
+pub fn accept(
+    state: State<'_, AppState>,
+    suggestion: core::Suggestion,
+    candidate: usize,
+) -> Result<(), String> {
     let mut inner = state.inner.locked();
     let result = inner.result.as_mut().ok_or("No result")?;
+    let index = core::place(&result.suggestions, &suggestion)?;
     core::accept_suggestion(result, index, candidate)?;
     sync_history(&state.data, &inner)
 }
@@ -1075,12 +1097,13 @@ pub fn accept(state: State<'_, AppState>, index: usize, candidate: usize) -> Res
 #[tauri::command]
 pub fn accept_always(
     state: State<'_, AppState>,
-    index: usize,
+    suggestion: core::Suggestion,
     candidate: usize,
 ) -> Result<(), String> {
     let mut guard = state.inner.locked();
     let inner = &mut *guard;
     let result = inner.result.as_mut().ok_or("No result")?;
+    let index = core::place(&result.suggestions, &suggestion)?;
     let learned = core::mapping_for(result, index, candidate)?;
     core::accept_suggestion(result, index, candidate)?;
     let known = inner.settings.mappings.iter().any(|m| {
@@ -1097,18 +1120,18 @@ pub fn accept_always(
     sync_history(&state.data, inner)
 }
 #[tauri::command]
-pub fn undo(state: State<'_, AppState>, index: usize) -> Result<(), String> {
+pub fn undo(state: State<'_, AppState>, edit: core::AppliedEdit) -> Result<(), String> {
     let mut inner = state.inner.locked();
-    core::undo_edit(inner.result.as_mut().ok_or("No result")?, index)?;
+    let result = inner.result.as_mut().ok_or("No result")?;
+    let index = core::place(&result.edits, &edit)?;
+    core::undo_edit(result, index)?;
     sync_history(&state.data, &inner)
 }
 #[tauri::command]
-pub fn reject(state: State<'_, AppState>, index: usize) -> Result<(), String> {
+pub fn reject(state: State<'_, AppState>, suggestion: core::Suggestion) -> Result<(), String> {
     let mut inner = state.inner.locked();
     let result = inner.result.as_mut().ok_or("No result")?;
-    if index >= result.suggestions.len() {
-        return Err("Suggestion is unavailable".into());
-    }
+    let index = core::place(&result.suggestions, &suggestion)?;
     result.suggestions.remove(index);
     Ok(())
 }
@@ -1784,6 +1807,10 @@ mod tests {
         );
         recognizer = "small.en";
         assert!(recognition_model(dir.path(), recognizer).is_err());
+        assert_eq!(
+            recognition_model(dir.path(), "unknown").unwrap_err(),
+            "Choose a recognition model on the Profiles page"
+        );
     }
     #[test]
     fn microphone_access_granted_while_conch_runs_prepares_the_microphone() {
@@ -2172,6 +2199,57 @@ mod tests {
         assert_eq!(state.inner.locked().settings.active_profile, "quick");
         assert_eq!(storage::load(dir.path()).unwrap().active_profile, "quick");
         assert!(switch_profile(&state, "missing").is_err());
+    }
+    /// Saves `settings` made from `before`, as the window does.
+    fn save_over(state: &AppState, before: &Settings, settings: Settings) -> Result<(), String> {
+        // The window sends back the JSON that it received.
+        let before = serde_json::from_value(serde_json::to_value(before).unwrap()).unwrap();
+        store_settings(state, &before, settings, |_, _, save| save()).map(|_| ())
+    }
+    #[test]
+    fn a_save_made_from_settings_that_changed_meanwhile_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = profiled(dir.path());
+        let before = state.inner.locked().settings.clone();
+        let wanted = Settings {
+            auto_paste: false,
+            ..before.clone()
+        };
+        switch_profile(&state, "quick").unwrap();
+        assert_eq!(
+            save_over(&state, &before, wanted.clone()).unwrap_err(),
+            "The settings changed during the save. Save again."
+        );
+        let stored = storage::load(dir.path()).unwrap();
+        assert_eq!(
+            (&*stored.active_profile, stored.auto_paste),
+            ("quick", true)
+        );
+        let switched = state.inner.locked().settings.clone();
+        save_over(&state, &switched, wanted).unwrap();
+        assert!(!storage::load(dir.path()).unwrap().auto_paste);
+    }
+    #[test]
+    fn removing_a_repository_keeps_its_mappings() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = profiled(dir.path());
+        let mut before = state.inner.locked().settings.clone();
+        before.repositories = vec![storage::Repository {
+            id: "conch".into(),
+            root: dir.path().into(),
+            exclusions: vec![],
+        }];
+        before.mappings = vec![core::Mapping {
+            phrase: "use effect".into(),
+            replacement: "useEffect".into(),
+            repository: Some("conch".into()),
+            enabled: true,
+        }];
+        state.inner.locked().settings = before.clone();
+        let mut removed = before.clone();
+        removed.repositories.clear();
+        save_over(&state, &before, removed).unwrap();
+        assert_eq!(storage::load(dir.path()).unwrap().mappings, before.mappings);
     }
     #[test]
     fn a_profile_cannot_change_while_the_result_is_prepared() {

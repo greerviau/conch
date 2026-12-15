@@ -66,9 +66,6 @@ export const withProfile = (
     p.id === id ? { ...p, ...patch } : p,
   ),
 });
-/** `settings` with the active profile changed by `patch`. */
-export const withActive = (settings: Settings, patch: Partial<Profile>) =>
-  withProfile(settings, activeProfile(settings).id, patch);
 /**
  * `settings` with `repositories` as the repository list. A repository that is
  * new supplies context to the active profile, and a removed one leaves every profile.
@@ -94,6 +91,10 @@ export const withRepositories = (
     })),
   };
 };
+/** Whether a mapping belongs to a repository that was removed. It applies nowhere. */
+export const orphaned = (mapping: Mapping, repositories: Repository[]) =>
+  mapping.repository !== null &&
+  !repositories.some((r) => r.id === mapping.repository);
 export type Candidate = { text: string; repository: string; file: string };
 export type ResultText = {
   raw: string;

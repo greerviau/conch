@@ -117,12 +117,10 @@ function Recording({
           note="Works in any app. Click Change shortcut, then press a key or a key combination."
         >
           <ShortcutRecorder
-            value={draft.hotkey}
+            value={view.settings.hotkey}
             mac={view.platform === "macos"}
             onCapture={onCapture}
-            onChange={async (hotkey) => {
-              if (await command("set_hotkey", { hotkey })) onChange({ hotkey });
-            }}
+            onChange={(hotkey) => void command("set_hotkey", { hotkey })}
           />
         </Row>
         {!view.shortcuts_available && (

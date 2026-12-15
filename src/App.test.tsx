@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { Profiler } from "react";
 import App from "./App";
+import { same } from "./draft";
 import { IndicatorView } from "./RecordingIndicator";
 import { LANGUAGES, catalog } from "./testModels";
 const ipc = vi.hoisted(() => vi.fn());
@@ -110,7 +111,14 @@ beforeEach(() => {
       if (name === "history_page") return { items: [], total: 0 };
       if (name === "microphones")
         return ["Built-in Microphone", "USB Microphone"];
+      if (name === "set_hotkey")
+        view.settings = {
+          ...view.settings,
+          hotkey: args?.hotkey as string,
+        };
       if (name === "save_settings") {
+        if (!same(args?.before, view.settings))
+          throw "The settings changed during the save. Save again.";
         view.settings = args?.settings as typeof view.settings;
       }
       return;
@@ -200,6 +208,7 @@ it("saves a recognition model picked on the setup card at once, without the Sett
   );
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("save_settings", {
+      before: expect.anything(),
       settings: profileWith({ recognizer: "small.en" }),
     }),
   );
@@ -223,6 +232,7 @@ it("keeps unsaved edits when the setup card saves a recognition model", async ()
   );
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("save_settings", {
+      before: expect.anything(),
       settings: expect.objectContaining({
         profiles: [expect.objectContaining({ recognizer: "base.en" })],
         cleanup: expect.objectContaining({ fillers: { en: ["um", "uh"] } }),
@@ -269,6 +279,7 @@ it("lets the user choose a larger recognition model, download it, and save the c
   fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("save_settings", {
+      before: expect.anything(),
       settings: profileWith({ recognizer: "small.en" }),
     }),
   );
@@ -465,12 +476,9 @@ it("pauses the registered shortcut during capture and saves a detected chord", a
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("shortcut_capture", { active: false }),
   );
-  fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
-  await waitFor(() =>
-    expect(ipc).toHaveBeenCalledWith("save_settings", {
-      settings: expect.objectContaining({ hotkey: "Control+Alt+KeyK" }),
-    }),
-  );
+  await waitFor(() => expect(view.settings.hotkey).toBe("Control+Alt+KeyK"));
+  await settled();
+  expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
 });
 it("shows recording progress without interactive controls in the overlay", () => {
   render(
@@ -528,7 +536,12 @@ it("activates a captured shortcut immediately without saving unrelated settings"
       hotkey: "Control+Shift+KeyJ",
     }),
   );
+  expect(await screen.findByText("Ctrl + Shift + J")).toBeTruthy();
   expect(ipc.mock.calls.some(([name]) => name === "save_settings")).toBe(false);
+  expect((screen.getByLabelText("Activation") as HTMLSelectElement).value).toBe(
+    "toggle",
+  );
+  expect(saveButton().disabled).toBe(false);
 });
 it("activates a single key as the shortcut", async () => {
   render(<App />);
@@ -554,6 +567,7 @@ it("saves the choice to stop checking for updates automatically", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("save_settings", {
+      before: expect.anything(),
       settings: expect.objectContaining({ check_updates: false }),
     }),
   );
@@ -569,6 +583,7 @@ it("saves the Auto-accept choice", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("save_settings", {
+      before: expect.anything(),
       settings: profileWith({ auto_accept: true }),
     }),
   );
@@ -584,6 +599,7 @@ it("saves the Keep history choice from the History page", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("save_settings", {
+      before: expect.anything(),
       settings: expect.objectContaining({ keep_history: true }),
     }),
   );
@@ -1105,7 +1121,7 @@ it("offers to remember an accepted repository suggestion as a mapping", async ()
   );
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("accept_always", {
-      index: 0,
+      suggestion: view.result!.suggestions[0],
       candidate: 0,
     }),
   );
@@ -1129,7 +1145,7 @@ it("lists a mapping saved by Accept and always replace without leaving a change 
   );
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("accept_always", {
-      index: 0,
+      suggestion: view.result!.suggestions[0],
       candidate: 0,
     }),
   );
@@ -1271,6 +1287,7 @@ it("chooses Auto-detect on the setup card and saves it with a multilingual model
   });
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("save_settings", {
+      before: expect.anything(),
       settings: profileWith({ language: "auto", recognizer: "small" }),
     }),
   );
@@ -1297,6 +1314,7 @@ it("chooses English on the setup card and saves the English-only variant of the 
   });
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("save_settings", {
+      before: expect.anything(),
       settings: profileWith({ language: "en", recognizer: "tiny.en" }),
     }),
   );
@@ -1463,6 +1481,7 @@ it("keeps a valid language and model pair when the setup card saves a model whil
   );
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("save_settings", {
+      before: expect.anything(),
       settings: profileWith({ language: "en", recognizer: "base.en" }),
     }),
   );
@@ -1529,6 +1548,7 @@ it("chooses the language on the setup card and saves it with its model at once",
   });
   await waitFor(() =>
     expect(ipc).toHaveBeenCalledWith("save_settings", {
+      before: expect.anything(),
       settings: profileWith({ language: "fr", recognizer: "small" }),
     }),
   );
@@ -1902,4 +1922,723 @@ it("does not render again when a poll returns the view already on screen", async
   // A changed view still reaches the screen.
   view.error = "Index refresh failed";
   expect(await screen.findByText(/Index refresh failed/)).toBeTruthy();
+});
+const savesOf = () =>
+  ipc.mock.calls
+    .filter(([name]) => name === "save_settings")
+    .map(([, args]) => args.settings as typeof view.settings);
+const addPath = (root: string) => {
+  fireEvent.click(screen.getByRole("button", { name: "Enter a path instead" }));
+  fireEvent.change(screen.getByLabelText("Repository path"), {
+    target: { value: root },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Add path" }));
+};
+const goTo = (page: string) =>
+  fireEvent.click(
+    within(screen.getByRole("navigation", { name: "Pages" })).getByRole(
+      "button",
+      { name: page },
+    ),
+  );
+it("keeps an unsaved Make active when a repository chip is saved", async () => {
+  ready();
+  twoProfiles();
+  view.settings.active_profile = "default";
+  render(<App />);
+  await openProfiles();
+  fireEvent.click(
+    within(await screen.findByRole("group", { name: "Profiles" })).getAllByRole(
+      "button",
+    )[1],
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Make active" }));
+  goTo("Dictation");
+  fireEvent.click(await screen.findByRole("checkbox", { name: "homelab" }));
+  await waitFor(() => expect(savesOf()).toHaveLength(1));
+  expect(savesOf()[0].active_profile).toBe("default");
+  fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(savesOf()).toHaveLength(2));
+  expect(savesOf()[1].active_profile).toBe("code");
+  expect(savesOf()[1].profiles.map((p) => p.repositories)).toEqual([
+    ["r2"],
+    ["r1"],
+  ]);
+});
+it("keeps an unsaved repository in the active profile when a repository chip is saved", async () => {
+  ready();
+  twoProfiles();
+  render(<App />);
+  await openRepositories();
+  addPath("/work/skills");
+  goTo("Dictation");
+  fireEvent.click(await screen.findByRole("checkbox", { name: "homelab" }));
+  await waitFor(() => expect(savesOf()).toHaveLength(1));
+  fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(savesOf()).toHaveLength(2));
+  const added = savesOf()[1].repositories.find(
+    (r) => r.root === "/work/skills",
+  )!.id;
+  expect([...savesOf()[1].profiles[1].repositories].sort()).toEqual(
+    ["r1", "r2", added].sort(),
+  );
+});
+it("keeps edits made while a save is running, even when a poll answers first", async () => {
+  let finish = () => {};
+  const reply = ipc.getMockImplementation()!;
+  ipc.mockImplementation(
+    async (name: string, args?: Record<string, unknown>) => {
+      const value = await reply(name, args);
+      // The backend has stored the settings but has not answered yet.
+      if (name === "save_settings")
+        await new Promise<void>((resolve) => (finish = resolve));
+      return value;
+    },
+  );
+  (view.settings.mappings as unknown[]).push({
+    phrase: "git hub",
+    replacement: "GitHub",
+    repository: null,
+    enabled: true,
+  });
+  render(<App />);
+  await openMappings();
+  const replacement = () =>
+    screen.getByLabelText("Replacement") as HTMLInputElement;
+  fireEvent.change(replacement(), { target: { value: "GitHub.com" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(savesOf()).toHaveLength(1));
+  fireEvent.change(replacement(), { target: { value: "GitHub Inc" } });
+  const polls = viewCalls();
+  act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  await waitFor(() => expect(viewCalls()).toBeGreaterThan(polls));
+  await act(async () => finish());
+  await screen.findByText("Settings saved");
+  expect(replacement().value).toBe("GitHub Inc");
+  expect(saveButton().disabled).toBe(false);
+});
+it("ignores a view asked for before a save when it answers after it", async () => {
+  render(<App />);
+  await openSettings();
+  const reply = ipc.getMockImplementation()!;
+  let answer = () => {};
+  let hold = true;
+  ipc.mockImplementation(
+    async (name: string, args?: Record<string, unknown>) => {
+      const value = await reply(name, args);
+      if (name === "view" && hold) {
+        hold = false;
+        await new Promise<void>((resolve) => (answer = resolve));
+      }
+      return value;
+    },
+  );
+  act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  await waitFor(() => expect(hold).toBe(false));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Automatic paste" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
+  await screen.findByText("Settings saved");
+  const paste = () =>
+    (
+      screen.getByRole("checkbox", {
+        name: "Automatic paste",
+      }) as HTMLInputElement
+    ).checked;
+  expect(paste()).toBe(false);
+  await act(async () => answer());
+  expect(paste()).toBe(false);
+  expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+});
+it("does not bring back a mapping deleted in the draft when Accept and always replace saves another", async () => {
+  view.result = suggestionResult(false);
+  (view.settings.mappings as unknown[]).push({
+    phrase: "git hub",
+    replacement: "GitHub",
+    repository: null,
+    enabled: true,
+  });
+  const reply = ipc.getMockImplementation()!;
+  ipc.mockImplementation(
+    async (name: string, args?: Record<string, unknown>) => {
+      if (name === "accept_always")
+        (view.settings.mappings as unknown[]).push({
+          phrase: "max group",
+          replacement: "maxGroups",
+          repository: null,
+          enabled: true,
+        });
+      return reply(name, args);
+    },
+  );
+  render(<App />);
+  await openMappings();
+  fireEvent.click(screen.getByRole("button", { name: "Remove mapping" }));
+  goTo("Dictation");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Accept and always replace" }),
+  );
+  await waitFor(() =>
+    expect(ipc).toHaveBeenCalledWith("accept_always", expect.anything()),
+  );
+  await openMappings();
+  await waitFor(() =>
+    expect(
+      screen
+        .getAllByLabelText("Spoken phrase")
+        .map((input) => (input as HTMLInputElement).value),
+    ).toEqual(["max group"]),
+  );
+});
+/** Holds the next answer to `name` after the fake backend has carried it out. */
+const hold = (name: string) => {
+  const reply = ipc.getMockImplementation()!;
+  let open = () => {};
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  let reached = false;
+  ipc.mockImplementation(
+    async (called: string, args?: Record<string, unknown>) => {
+      const value = await reply(called, args);
+      if (called === name && !reached) {
+        reached = true;
+        await gate;
+      }
+      return value;
+    },
+  );
+  return {
+    reached: () => waitFor(() => expect(reached).toBe(true)),
+    answer: () => act(async () => open()),
+  };
+};
+const settled = () =>
+  act(() => new Promise((resolve) => setTimeout(resolve, 30)));
+const stored = () => view.settings;
+const toggleOf = (name: string) =>
+  screen.getByRole("checkbox", { name }) as HTMLInputElement;
+const turnOffPaste = async () => {
+  await openSettings();
+  fireEvent.click(
+    await screen.findByRole("checkbox", { name: "Automatic paste" }),
+  );
+};
+const saveButton = () =>
+  screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement;
+const save = () => fireEvent.click(saveButton());
+it("applies a chip to the profile it was shown for when a save makes another one active", async () => {
+  ready();
+  twoProfiles();
+  view.settings.active_profile = "default";
+  render(<App />);
+  await openProfiles();
+  fireEvent.click(
+    within(await screen.findByRole("group", { name: "Profiles" })).getAllByRole(
+      "button",
+    )[1],
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Make active" }));
+  goTo("Dictation");
+  const first = hold("save_settings");
+  save();
+  await first.reached();
+  fireEvent.click(toggleOf("homelab"));
+  await first.answer();
+  await settled();
+  expect(stored().active_profile).toBe("code");
+  expect(stored().profiles.map((p) => p.repositories)).toEqual([
+    ["r2"],
+    ["r1"],
+  ]);
+});
+it("offers no Discard changes while those changes are being saved", async () => {
+  render(<App />);
+  await turnOffPaste();
+  const first = hold("save_settings");
+  save();
+  await first.reached();
+  for (const name of ["Discard changes", "Save changes"])
+    expect(
+      (screen.getByRole("button", { name }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  await first.answer();
+  await settled();
+  expect(stored().auto_paste).toBe(false);
+  expect(toggleOf("Automatic paste").checked).toBe(false);
+  fireEvent.click(toggleOf("Automatic paste"));
+  fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+  expect(toggleOf("Automatic paste").checked).toBe(false);
+});
+it("keeps a saved chip when the refresh after it fails", async () => {
+  ready();
+  twoProfiles();
+  render(<App />);
+  await turnOffPaste();
+  goTo("Dictation");
+  await screen.findByRole("checkbox", { name: "homelab" });
+  const reply = ipc.getMockImplementation()!;
+  let fail = false;
+  ipc.mockImplementation(
+    async (name: string, args?: Record<string, unknown>) => {
+      if (name === "view" && fail) {
+        fail = false;
+        throw "The database is busy";
+      }
+      if (name === "save_settings") fail = savesOf().length === 1;
+      return reply(name, args);
+    },
+  );
+  fireEvent.click(toggleOf("homelab"));
+  await screen.findByText(/The database is busy/);
+  act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  await waitFor(() => expect(toggleOf("homelab").checked).toBe(true));
+  save();
+  await waitFor(() => expect(savesOf()).toHaveLength(2));
+  await settled();
+  expect(stored().auto_paste).toBe(false);
+  expect(stored().profiles[1].repositories).toEqual(["r1", "r2"]);
+});
+it("has nothing to save when a profile holds the saved repositories in another order", async () => {
+  ready();
+  twoProfiles();
+  view.settings.profiles[1].repositories = ["r1", "r2"];
+  render(<App />);
+  await openProfiles();
+  fireEvent.click(
+    within(await screen.findByRole("group", { name: "Profiles" })).getAllByRole(
+      "button",
+    )[1],
+  );
+  fireEvent.click(await screen.findByRole("checkbox", { name: "conch" }));
+  expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("checkbox", { name: "conch" }));
+  expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+});
+it("saves both of two chips clicked before the first is saved", async () => {
+  ready();
+  twoProfiles();
+  view.settings.profiles[1].repositories = [];
+  render(<App />);
+  const first = hold("save_settings");
+  fireEvent.click(await screen.findByRole("checkbox", { name: "homelab" }));
+  fireEvent.click(toggleOf("conch"));
+  await first.reached();
+  await first.answer();
+  await settled();
+  expect([...stored().profiles[1].repositories].sort()).toEqual(["r1", "r2"]);
+});
+it("keeps a model chosen on Profiles while one chosen on the setup card is being saved", async () => {
+  render(<App />);
+  const first = hold("save_settings");
+  fireEvent.change(
+    await screen.findByRole("combobox", { name: "Recognition model" }),
+    { target: { value: "base.en" } },
+  );
+  await first.reached();
+  await openProfiles();
+  const model = () =>
+    screen.getByRole("combobox", {
+      name: "Recognition model",
+    }) as HTMLSelectElement;
+  fireEvent.change(model(), { target: { value: "small.en" } });
+  await first.answer();
+  await settled();
+  expect(stored().profiles[0].recognizer).toBe("base.en");
+  expect(model().value).toBe("small.en");
+  expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
+});
+it("takes back a chip that could not be saved and says why", async () => {
+  ready();
+  twoProfiles();
+  render(<App />);
+  const chip = await screen.findByRole("checkbox", { name: "homelab" });
+  const reply = ipc.getMockImplementation()!;
+  ipc.mockImplementation(
+    async (name: string, args?: Record<string, unknown>) => {
+      if (name === "save_settings") throw "Cannot save settings";
+      return reply(name, args);
+    },
+  );
+  fireEvent.click(chip);
+  expect(await screen.findByText(/Cannot save settings/)).toBeTruthy();
+  await waitFor(() => expect(toggleOf("homelab").checked).toBe(false));
+  expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+});
+it("keeps a draft that could not be saved, so it can be saved again", async () => {
+  render(<App />);
+  await turnOffPaste();
+  const reply = ipc.getMockImplementation()!;
+  let refuse = true;
+  ipc.mockImplementation(
+    async (name: string, args?: Record<string, unknown>) => {
+      if (name === "save_settings" && refuse) throw "Cannot save settings";
+      return reply(name, args);
+    },
+  );
+  save();
+  expect(await screen.findByText(/Cannot save settings/)).toBeTruthy();
+  expect(toggleOf("Automatic paste").checked).toBe(false);
+  refuse = false;
+  await settled();
+  save();
+  await waitFor(() => expect(stored().auto_paste).toBe(false));
+});
+
+/** Makes `name` fail until the returned function is called. */
+const refuse = (name: string) => {
+  const reply = ipc.getMockImplementation()!;
+  let on = true;
+  ipc.mockImplementation(
+    async (called: string, args?: Record<string, unknown>) => {
+      if (called === name && on) throw "Cannot save settings";
+      return reply(called, args);
+    },
+  );
+  return () => (on = false);
+};
+const modelChoice = () =>
+  screen.getByRole("combobox", {
+    name: "Recognition model",
+  }) as HTMLSelectElement;
+const pick = (value: string) =>
+  fireEvent.change(modelChoice(), { target: { value } });
+it("keeps a profile switched from the menu bar during a save", async () => {
+  ready();
+  twoProfiles();
+  render(<App />);
+  await turnOffPaste();
+  // The menu bar switches the profile after the window last read the settings.
+  view.settings = { ...view.settings, active_profile: "default" };
+  save();
+  await settled();
+  await screen.findByText("Settings saved");
+  expect(stored().auto_paste).toBe(false);
+  expect(stored().active_profile).toBe("default");
+});
+
+it("saves the draft as it was at the click while a chip is being saved", async () => {
+  ready();
+  twoProfiles();
+  render(<App />);
+  await turnOffPaste();
+  goTo("Dictation");
+  const chip = hold("save_settings");
+  fireEvent.click(await screen.findByRole("checkbox", { name: "homelab" }));
+  await chip.reached();
+  save();
+  await openSettings();
+  fireEvent.click(toggleOf("Floating indicator"));
+  await chip.answer();
+  await settled();
+  expect(stored().auto_paste).toBe(false);
+  expect(stored().profiles[1].repositories).toEqual(["r1", "r2"]);
+  expect(stored().show_overlay).toBe(true);
+  expect(toggleOf("Floating indicator").checked).toBe(false);
+  save();
+  await settled();
+  expect(stored().show_overlay).toBe(false);
+});
+it("keeps an unsaved model whether or not the setup card saves another one", async () => {
+  render(<App />);
+  await openProfiles();
+  pick("small.en");
+  for (const fails of [true, false]) {
+    goTo("Dictation");
+    const allow = refuse("save_settings");
+    if (!fails) allow();
+    pick("base.en");
+    await settled();
+    allow();
+    expect(modelChoice().value).toBe(fails ? "tiny.en" : "base.en");
+    await openProfiles();
+    expect(modelChoice().value).toBe("small.en");
+  }
+  save();
+  await settled();
+  expect(stored().profiles[0].recognizer).toBe("small.en");
+});
+it("keeps a menu bar switch made after a switch in the window, while a chip is being saved", async () => {
+  ready();
+  twoProfiles();
+  const reply = ipc.getMockImplementation()!;
+  const choose = (id: string) =>
+    (view.settings = { ...view.settings, active_profile: id });
+  ipc.mockImplementation(
+    async (name: string, args?: Record<string, unknown>) => {
+      if (name === "choose_profile") choose(args?.id as string);
+      return reply(name, args);
+    },
+  );
+  render(<App />);
+  // The write waits before it takes effect.
+  let write = () => {};
+  const before = ipc.getMockImplementation()!;
+  ipc.mockImplementation(
+    async (name: string, args?: Record<string, unknown>) => {
+      if (name === "save_settings" && savesOf().length === 1)
+        await new Promise<void>((resolve) => (write = resolve));
+      return before(name, args);
+    },
+  );
+  fireEvent.click(await screen.findByRole("checkbox", { name: "homelab" }));
+  await waitFor(() => expect(savesOf()).toHaveLength(1));
+  fireEvent.change(screen.getByRole("combobox", { name: "Active profile" }), {
+    target: { value: "default" },
+  });
+  expect(stored().active_profile).toBe("default");
+  choose("code");
+  choose("default");
+  await act(async () => write());
+  await settled();
+  expect(stored().active_profile).toBe("default");
+  expect(stored().profiles[1].repositories).toEqual(["r1", "r2"]);
+});
+it("tries a save again only a few times while the settings keep changing", async () => {
+  render(<App />);
+  await turnOffPaste();
+  const reply = ipc.getMockImplementation()!;
+  ipc.mockImplementation(
+    async (name: string, args?: Record<string, unknown>) => {
+      if (name === "save_settings")
+        throw "The settings changed during the save. Save again.";
+      return reply(name, args);
+    },
+  );
+  save();
+  expect(await screen.findByText(/The settings changed during/)).toBeTruthy();
+  await settled();
+  expect(savesOf()).toHaveLength(4);
+  expect(toggleOf("Automatic paste").checked).toBe(false);
+  expect(saveButton().disabled).toBe(false);
+});
+it("shows a recording that the shortcut started while a chip is being saved", async () => {
+  ready();
+  twoProfiles();
+  render(<App />);
+  const chip = hold("save_settings");
+  fireEvent.click(await screen.findByRole("checkbox", { name: "homelab" }));
+  await chip.reached();
+  view.phase = "recording";
+  act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  expect(
+    await screen.findByRole("button", { name: "Finish recording" }),
+  ).toBeTruthy();
+  await chip.answer();
+});
+it("shows no Settings saved beside the error of another chip", async () => {
+  ready();
+  twoProfiles();
+  render(<App />);
+  await screen.findByRole("checkbox", { name: "homelab" });
+  const allow = refuse("save_settings");
+  fireEvent.click(toggleOf("homelab"));
+  await screen.findByText(/Cannot save settings/);
+  const second = hold("save_settings");
+  allow();
+  fireEvent.click(toggleOf("homelab"));
+  await second.reached();
+  refuse("save_settings");
+  fireEvent.click(toggleOf("conch"));
+  await second.answer();
+  expect(await screen.findByText(/Cannot save settings/)).toBeTruthy();
+  expect(screen.queryByText("Settings saved")).toBeNull();
+  expect(stored().profiles[1].repositories).toEqual(["r1", "r2"]);
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByText(/Cannot save settings/)).toBeNull();
+  expect(screen.queryByText("Settings saved")).toBeNull();
+});
+it("ignores the failure of a view asked for before a later one that answered", async () => {
+  render(<App />);
+  await turnOffPaste();
+  const reply = ipc.getMockImplementation()!;
+  let fail = () => {};
+  let first = true;
+  ipc.mockImplementation(
+    async (name: string, args?: Record<string, unknown>) => {
+      if (name === "view" && first) {
+        first = false;
+        await new Promise<void>((_, reject) => {
+          fail = () => reject("The database is busy");
+        });
+      }
+      return reply(name, args);
+    },
+  );
+  act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  save();
+  await screen.findByText("Settings saved");
+  await settled();
+  await act(async () => fail());
+  expect(screen.queryByText(/The database is busy/)).toBeNull();
+});
+it("sends the whole suggestion, because the list can be older than the result", async () => {
+  ready();
+  const result = suggestionResult(false);
+  view.result = {
+    ...result,
+    suggestions: [
+      ...result.suggestions,
+      { ...result.suggestions[0], start: 20, original: "min group" },
+    ],
+  };
+  render(<App />);
+  const second = async (name: string) =>
+    fireEvent.click((await screen.findAllByRole("button", { name }))[1]);
+  await second("Accept");
+  await second("Accept and always replace");
+  await second("Keep original");
+  const suggestion = view.result.suggestions[1];
+  const chosen = { suggestion, candidate: 0 };
+  expect(ipc).toHaveBeenCalledWith("accept", chosen);
+  expect(ipc).toHaveBeenCalledWith("accept_always", chosen);
+  expect(ipc).toHaveBeenCalledWith("reject", { suggestion });
+});
+it("keeps the mappings of a removed repository and lets them move to another scope", async () => {
+  twoProfiles();
+  const mapping = {
+    phrase: "use effect",
+    replacement: "useEffect",
+    repository: "r1" as string | null,
+    enabled: true,
+  };
+  (view.settings.mappings as unknown[]).push(mapping);
+  render(<App />);
+  await openRepositories();
+  fireEvent.click(screen.getByRole("button", { name: "Remove conch" }));
+  save();
+  await settled();
+  expect(stored().repositories.map((r) => r.id)).toEqual(["r2"]);
+  expect(stored().mappings).toEqual([mapping]);
+  await openMappings();
+  const scope = screen.getByRole("combobox", {
+    name: "Scope",
+  }) as HTMLSelectElement;
+  expect(scope.selectedOptions[0].textContent).toBe("Removed repository");
+  fireEvent.change(scope, { target: { value: "" } });
+  save();
+  await settled();
+  expect(stored().mappings).toEqual([{ ...mapping, repository: null }]);
+});
+
+it("writes the settings for one chip at a time, so many in a row all count", async () => {
+  ready();
+  twoProfiles();
+  view.settings.profiles[1].repositories = [];
+  const names = Array.from({ length: 8 }, (_, i) => `repo${i}`);
+  view.settings.repositories = names.map((name) => ({
+    id: name,
+    root: `/work/${name}`,
+    exclusions: [],
+  }));
+  render(<App />);
+  await screen.findByRole("checkbox", { name: "repo0" });
+  for (const name of names) fireEvent.click(toggleOf(name));
+  await settled();
+  await waitFor(() => expect(stored().profiles[1].repositories).toEqual(names));
+  expect(savesOf()).toHaveLength(names.length);
+});
+it("does not bring back a mapping that was learned and deleted while a chip is being saved", async () => {
+  ready();
+  twoProfiles();
+  view.result = suggestionResult(false);
+  const reply = ipc.getMockImplementation()!;
+  ipc.mockImplementation(
+    async (name: string, args?: Record<string, unknown>) => {
+      if (name === "accept_always")
+        view.settings = {
+          ...view.settings,
+          mappings: [
+            { phrase: "max group", replacement: "maxGroups", repository: null },
+          ] as never,
+        };
+      return reply(name, args);
+    },
+  );
+  render(<App />);
+  const chip = hold("save_settings");
+  fireEvent.click(await screen.findByRole("checkbox", { name: "homelab" }));
+  await chip.reached();
+  await go("Accept and always replace");
+  await settled();
+  await openMappings();
+  await go("Remove mapping");
+  await chip.answer();
+  await settled();
+  expect(screen.queryByLabelText("Spoken phrase")).toBeNull();
+  expect(saveButton().disabled).toBe(false);
+});
+it("keeps a choice made back to the saved value while the draft is being saved after another one", async () => {
+  render(<App />);
+  await turnOffPaste();
+  goTo("Dictation");
+  const first = hold("save_settings");
+  await screen.findByRole("combobox", { name: "Recognition model" });
+  pick("base.en");
+  await first.reached();
+  save();
+  const second = hold("save_settings");
+  await first.answer();
+  await second.reached();
+  await openProfiles();
+  expect(modelChoice().value).toBe("tiny.en");
+  await second.answer();
+  await settled();
+  expect(stored().profiles[0].recognizer).toBe("base.en");
+  expect(stored().auto_paste).toBe(false);
+  expect(modelChoice().value).toBe("base.en");
+  expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+});
+it("says that a chip had no effect when its profile was just deleted", async () => {
+  ready();
+  twoProfiles();
+  render(<App />);
+  await openProfiles();
+  await go("Delete profile");
+  goTo("Dictation");
+  await screen.findByRole("checkbox", { name: "homelab" });
+  const first = hold("save_settings");
+  save();
+  await first.reached();
+  fireEvent.click(toggleOf("homelab"));
+  await first.answer();
+  expect(await screen.findByText(/That profile no longer exists/)).toBeTruthy();
+  expect(savesOf()).toHaveLength(1);
+});
+it("says that a chip had no effect when its repository was just removed", async () => {
+  ready();
+  twoProfiles();
+  render(<App />);
+  await go("Vocabulary", "Repositories");
+  fireEvent.click(
+    await screen.findByRole("button", { name: /^Remove .*homelab$/ }),
+  );
+  goTo("Dictation");
+  await screen.findByRole("checkbox", { name: "homelab" });
+  const first = hold("save_settings");
+  save();
+  await first.reached();
+  fireEvent.click(toggleOf("homelab"));
+  await first.answer();
+  expect(
+    await screen.findByText(/That repository no longer exists/),
+  ).toBeTruthy();
+  expect(savesOf()).toHaveLength(1);
+});
+it("does not bring back a model saved before the latest one when the refresh between them fails", async () => {
+  render(<App />);
+  await turnOffPaste();
+  await openProfiles();
+  pick("base.en");
+  goTo("Dictation");
+  const allow = refuse("view");
+  pick("base.en");
+  await waitFor(() => expect(savesOf()).toHaveLength(1));
+  await settled();
+  expect(modelChoice().value).toBe("base.en");
+  pick("small.en");
+  await waitFor(() => expect(savesOf()).toHaveLength(2));
+  allow();
+  await settled();
+  save();
+  await settled();
+  expect(stored().auto_paste).toBe(false);
+  expect(stored().profiles[0].recognizer).toBe("small.en");
 });
