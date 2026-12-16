@@ -57,7 +57,7 @@ impl Rules {
         if named(app, &PRIVATE) || named(app, &SELF) {
             return Access::Blocked;
         }
-        let rules = self.apps.iter().filter(|rule| named(app, &[&rule.name]));
+        let rules = self.apps.iter().filter(|rule| covers(&rule.name, app));
         let usual = if named(app, &CAREFUL) {
             self.careful.max(self.access)
         } else {
@@ -168,6 +168,7 @@ static LETTING: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+static PASTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bpaste\b").unwrap());
 /// Applications where any input can run a command or change the system.
 const CAREFUL: [&str; 30] = [
     "Terminal",
@@ -232,6 +233,28 @@ pub fn off_limits(app: &str) -> String {
 pub fn control(app: &str) -> String {
     format!("control {app}")
 }
+/// The name of an app as Finder shows it and as its file is called are one name.
+fn plain_name(name: &str) -> String {
+    let name = name.trim().to_lowercase();
+    name.strip_suffix(".app").unwrap_or(&name).trim().into()
+}
+/// Whether the user's rule for `name` is for `app`: the same name, or a version of it, such as
+/// "T3 Code (Beta)" for "T3 Code". "Mail Assistant" is another app than "Mail".
+fn covers(name: &str, app: &str) -> bool {
+    const VERSIONS: [&str; 9] = [
+        "alpha", "beta", "canary", "dev", "insider", "insiders", "nightly", "preview", "-",
+    ];
+    let (name, app) = (plain_name(name), plain_name(app));
+    let Some(rest) = app.strip_prefix(&name).filter(|_| !name.is_empty()) else {
+        return false;
+    };
+    let version = |word: &str| {
+        let word = word.trim_matches(['(', ')']);
+        VERSIONS.contains(&word) || word.starts_with(|c: char| c.is_ascii_digit())
+    };
+    rest.is_empty() || rest.starts_with(' ') && rest.split_whitespace().all(version)
+}
+/// Whether `app` is in a list of Conch, which is strict, so any longer name counts too.
 fn named(app: &str, list: &[&str]) -> bool {
     let app = app.strip_suffix(".app").unwrap_or(app);
     list.iter().any(|name| {
@@ -452,6 +475,8 @@ pub struct Scene<'a> {
     pub request: &'a str,
     /// The apps that play sound, for an action that goes to them. Nothing when that is unknown.
     pub players: Option<Vec<String>>,
+    /// The app that opens the address of an action. Nothing when that is unknown.
+    pub opener: Option<String>,
 }
 /// What a media key may do. macOS gives it to the app that plays, so the rules of those count.
 /// Nothing when none is known to play and one has a stricter rule, because the key could reach it.
@@ -475,14 +500,19 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
             let Ok(url) = tauri::Url::parse(url) else {
                 return Refuse("that is not a web address".into());
             };
-            return if rules.access == Access::Blocked {
-                Refuse("every app is blocked in Conch".into())
-            } else if let Some(risk) = risk {
-                Ask(risk.into())
-            } else if rules.access == Access::Every || !plain_link(&url, scene.request) {
-                Ask("open this address".into())
-            } else {
-                Allow
+            // The rule of the app that opens it counts. An unknown one could have a strict rule.
+            let opener = scene.opener.as_deref();
+            let access = opener.map_or(rules.access.max(Access::Every), |app| rules.access(app));
+            let page = matches!(url.scheme(), "https" | "http");
+            let plain = plain_link(&url, scene.request);
+            return match (access, risk) {
+                (Access::Blocked, _) => Refuse(off_limits(
+                    opener.unwrap_or("The app that opens this address"),
+                )),
+                (Access::Free, _) if page => Allow,
+                (_, Some(risk)) => Ask(risk.into()),
+                (Access::Free | Access::Sensitive, None) if plain => Allow,
+                _ => Ask("open this address".into()),
             };
         }
         let name = action["app"].as_str().unwrap_or_default();
@@ -539,7 +569,13 @@ fn sensitive(action: &Value, scene: &Scene, kind: &str, risk: Option<&str>) -> V
     let &Scene {
         row, app, title, ..
     } = scene;
-    let agent = named(app, &AGENTS);
+    let (agent, careful) = (named(app, &AGENTS), named(app, &CAREFUL));
+    let letting = |text: &str| {
+        LETTING
+            .find(text)
+            .filter(|_| agent)
+            .map(|word| word.as_str().to_lowercase())
+    };
     if let Some(risk) = risk {
         return Ask(risk.into());
     }
@@ -562,20 +598,26 @@ fn sensitive(action: &Value, scene: &Scene, kind: &str, risk: Option<&str>) -> V
             if button && row.find(&TRASH).is_some() {
                 return Ask("delete".into());
             }
-            // A long label on a list row is content, such as an email subject.
+            let word = row.find(&WORDS).map(str::to_lowercase);
+            let word = word.or_else(|| letting(&row.label).or_else(|| letting(&row.identifier)));
+            // A long label on a list row is content, such as an email subject. A choice that an
+            // assistant offers can be as long, and it begins with what it allows.
             let content = matches!(row.role.as_str(), "AXRow" | "AXCell")
-                && row.label.split_whitespace().count() > 4;
-            let letting = || row.find(&LETTING).filter(|_| agent);
-            match row.find(&WORDS).or_else(letting) {
-                Some(word) if !content => Ask(word.to_lowercase()),
-                _ => Allow,
-            }
+                && row.label.split_whitespace().count() > 4
+                && !(agent
+                    && word
+                        .as_ref()
+                        .is_some_and(|w| row.label.to_lowercase().starts_with(w)));
+            word.filter(|_| !content).map_or(Allow, Ask)
         }
         "menu" => {
             let path = action["path"].to_string();
             match WORDS.find(&path).or_else(|| TRASH.find(&path)) {
                 Some(word) => Ask(word.as_str().to_lowercase()),
-                None => Allow,
+                None if careful && PASTE.is_match(&path) => {
+                    Ask("paste, which can run a command".into())
+                }
+                None => letting(&path).map_or(Allow, Ask),
             }
         }
         "key" => {
@@ -586,6 +628,10 @@ fn sensitive(action: &Value, scene: &Scene, kind: &str, risk: Option<&str>) -> V
             }
             if has("cmd") && has("shift") && has("d") {
                 return Ask("send".into());
+            }
+            // A terminal takes ctrl+m for Return, and what is pasted can end with a line break.
+            if careful && (has("ctrl") || has("cmd") && has("v")) {
+                return Ask("press keys that can run a command".into());
             }
             if has("return") || has("space") {
                 // Without a text field, the key can press the default button of a dialog.
@@ -611,7 +657,7 @@ fn sensitive(action: &Value, scene: &Scene, kind: &str, risk: Option<&str>) -> V
                 // A choice in a menu can act at once.
                 return match WORDS.find(text).or_else(|| TRASH.find(text)) {
                     Some(word) => Ask(word.as_str().to_lowercase()),
-                    None => Allow,
+                    None => letting(text).map_or(Allow, Ask),
                 };
             };
             // A suggestion or a Go button can open the address as well as Return can.
@@ -619,7 +665,7 @@ fn sensitive(action: &Value, scene: &Scene, kind: &str, risk: Option<&str>) -> V
                 return Ask("open this address".into());
             }
             // A line break runs a command in a terminal, whose text area looks like any other.
-            let runs = agent || named(app, &CAREFUL);
+            let runs = agent || careful;
             let chat = runs || CHAT.is_match(app) || CHAT.is_match(title);
             if text.contains(['\n', '\r', '\t']) && (chat || row.role != "AXTextArea") {
                 return Ask("type line breaks, which can send or submit".into());
@@ -650,6 +696,7 @@ mod tests {
             title: "",
             request: "open my GitHub notifications and tides.example.org/today",
             players: None,
+            opener: Some("Safari".into()),
         };
         review(&action, &scene, rules)
     }
@@ -946,6 +993,82 @@ mod tests {
         assert!(!asks(json!({"do":"press"}), Some(&run), "Mail"));
     }
     #[test]
+    fn letting_an_assistant_go_on_asks_however_it_is_chosen() {
+        let app = "T3 Code (Beta)";
+        let menu = json!({"do":"menu","path":["Task","Run"]});
+        assert!(asks(menu.clone(), None, app));
+        assert!(!asks(menu, None, "Mail"));
+        let mode = row("AXPopUpButton", "Permissions");
+        let full = json!({"do":"set","text":"Full access"});
+        assert!(asks(full.clone(), Some(&mode), app));
+        assert!(!asks(full, Some(&mode), "Mail"));
+        let press = json!({"do":"press"});
+        let option = row("AXRow", "Yes, and don't ask again for this command");
+        assert!(asks(press.clone(), Some(&option), app));
+        let thread = row("AXRow", "Fix the build that stops after every retry");
+        assert!(!asks(press, Some(&thread), app));
+    }
+    #[test]
+    fn a_rule_covers_the_versions_of_its_app_and_no_other_app() {
+        for (name, app, covers) in [
+            ("Mail", "Mail", true),
+            ("mail.app", "Mail", true),
+            ("Mail", "Mail.app", true),
+            (" Mail ", "Mail", true),
+            ("Mail", "Mail Assistant", false),
+            ("Mail", "Mailplane", false),
+            ("Pixelmator", "Pixelmator Pro", false),
+            ("T3 Code", "T3 Code (Beta)", true),
+            ("Pages", "Pages 14.2", true),
+            ("Visual Studio Code", "Visual Studio Code - Insiders", true),
+            ("Firefox", "Firefox Nightly", true),
+            ("T3 Code (Beta)", "T3 Code", false),
+            (".app", "Mail", false),
+        ] {
+            let chosen = rules(Access::Sensitive, &[(name, Access::Blocked)]);
+            assert_eq!(chosen.blocked(app), covers, "{name} and {app}");
+        }
+    }
+    #[test]
+    fn an_address_follows_the_rule_of_the_app_that_opens_it() {
+        let open = |url: &str, opener: Option<&str>, rules: &Rules| {
+            let scene = Scene {
+                row: None,
+                app: "Mail",
+                title: "",
+                request: "",
+                players: None,
+                opener: opener.map(str::to_string),
+            };
+            review(&json!({"do":"open","url":url}), &scene, rules)
+        };
+        let set = |access| rules(Access::Sensitive, &[("Safari", access)]);
+        let home = "https://example.com/";
+        let page = "https://example.com/page?id=1";
+        for url in [home, page] {
+            let judged = |access| open(url, Some("Safari"), &set(access));
+            assert!(matches!(judged(Access::Blocked), Verdict::Refuse(_)));
+            assert!(matches!(judged(Access::Every), Verdict::Ask(_)));
+            assert_eq!(judged(Access::Free), Verdict::Allow);
+        }
+        // The others decide nothing for it.
+        let strict = rules(Access::Every, &[("Safari", Access::Sensitive)]);
+        assert_eq!(open(home, Some("Safari"), &strict), Verdict::Allow);
+        assert!(matches!(
+            open(home, None, &Rules::default()),
+            Verdict::Ask(_)
+        ));
+        // An address of another kind can start something in its app.
+        let settings = "x-apple.systempreferences:com.apple.preference.security";
+        let free = rules(Access::Sensitive, &[("System Settings", Access::Free)]);
+        assert!(matches!(
+            open(settings, Some("System Settings"), &free),
+            Verdict::Ask(_)
+        ));
+        let secret = open("onepassword://view", Some("1Password"), &Rules::default());
+        assert!(matches!(secret, Verdict::Refuse(_)));
+    }
+    #[test]
     fn a_rule_decides_for_its_app_whatever_the_others_have() {
         let chosen = rules(
             Access::Sensitive,
@@ -1029,9 +1152,19 @@ mod tests {
             json!({"do":"type","text":"ls\n"}),
             json!({"do":"set","text":"ls\n"}),
             json!({"do":"key","keys":["return"]}),
+            // A terminal takes these for Return, and a text can end with a line break.
+            json!({"do":"key","keys":["ctrl","m"]}),
+            json!({"do":"key","keys":["ctrl","j"]}),
+            json!({"do":"key","keys":["cmd","v"]}),
+            json!({"do":"menu","path":["Edit","Paste"]}),
         ] {
-            assert!(matches!(judged(action), Verdict::Ask(_)));
+            assert!(
+                matches!(judged(action.clone()), Verdict::Ask(_)),
+                "{action}"
+            );
         }
+        let copy = json!({"do":"key","keys":["cmd","c"]});
+        assert_eq!(judged(copy), Verdict::Allow);
     }
     #[test]
     fn a_question_names_the_danger_before_the_rule() {
@@ -1067,6 +1200,7 @@ mod tests {
                 title: "",
                 request: "pause it",
                 players: Some(players.iter().map(|name| name.to_string()).collect()),
+                opener: None,
             };
             review(&json!({"do":"media","action":"pause"}), &scene, rules)
         };

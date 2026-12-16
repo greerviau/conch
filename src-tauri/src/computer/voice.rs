@@ -54,12 +54,14 @@ const UNFINISHED: f32 = 0.1;
 const UNHEARD: &str = "Conch heard no words. Try again.";
 /// Why a spoken yes did not count.
 const CLICK: &str = "Conch takes a yes only as a click. Click Allow once.";
-/// The most words that an unclear yes has. More of them are a request.
-const SHORT: usize = 3;
 /// How long the widget shows words that the assistant took as meant for someone else, and the
 /// most characters of them.
 const FADE: usize = samples(7000);
 const SHOWN: usize = 80;
+/// The least time between a question and the start of its answer. Nobody reads one sooner.
+const READ: u64 = samples(200) as u64;
+/// How many changes of the open question Conch remembers.
+const CHANGES: usize = 16;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
@@ -199,6 +201,8 @@ enum Stage {
 /// Audio with the level of each of its frames.
 #[derive(Default)]
 struct Heard {
+    /// The time of the first sample: how much audio there was before it.
+    since: u64,
     audio: Vec<f32>,
     levels: Vec<f32>,
 }
@@ -212,6 +216,24 @@ impl Heard {
     fn forget(&mut self, frames: usize) {
         self.levels.drain(..frames);
         self.audio.drain(..frames * FRAME);
+        self.since += (frames * FRAME) as u64;
+    }
+    /// The audio from `at` on, and its time.
+    fn tail(&self, at: usize) -> (u64, &[f32]) {
+        (self.since + at as u64, &self.audio[at..])
+    }
+    /// When the first speech after `from` began.
+    fn began(&self, from: usize) -> u64 {
+        let from = from / FRAME;
+        let begins = |threshold: f32| {
+            let mut loud = (from..self.levels.len()).filter(|i| self.levels[*i] >= threshold);
+            loud.find(|start| {
+                let next = self.levels[*start..].iter().take(2 * SPEECH);
+                next.filter(|level| **level >= threshold).count() >= SPEECH
+            })
+        };
+        let frame = threshold(&self.levels).and_then(begins).unwrap_or(from);
+        self.since + (frame * FRAME) as u64
     }
     /// The frames of speech between `from` and `to`, in samples, and the samples of silence
     /// before `to`. A silence that cannot be told from speech yet counts as none.
@@ -286,12 +308,13 @@ struct Talk {
     patience: usize,
     /// Whether the running request was told to wait.
     told: bool,
-    /// The question that was open when the user began.
-    asking: Option<u64>,
 }
 impl Talk {
-    fn new(by: By, asking: Option<u64>, audio: &[f32]) -> Self {
-        let mut heard = Heard::default();
+    fn new(by: By, (since, audio): (u64, &[f32])) -> Self {
+        let mut heard = Heard {
+            since,
+            ..Heard::default()
+        };
         heard.push(audio);
         Self {
             by,
@@ -311,7 +334,6 @@ impl Talk {
             judged: None,
             patience: END,
             told: false,
-            asking,
         }
     }
     /// Where the request ends as far as that is known.
@@ -332,11 +354,6 @@ impl Talk {
     fn verdict(&self, words: &str) -> Option<Option<Verdict>> {
         let judged = self.judged.as_ref().filter(|(judged, _)| judged == words);
         judged.map(|(_, verdict)| *verdict)
-    }
-    /// The word for Conch itself that `words` are. A yes or no is one only as an answer.
-    fn own(&self, words: &str) -> Option<Word> {
-        let answers = |word: &Word| matches!(word, Word::Yes | Word::Sure | Word::No);
-        phrase::word(words).filter(|word| self.asking.is_some() || !answers(word))
     }
     /// Whether anything was said that can be a request.
     fn begun(&self) -> bool {
@@ -372,14 +389,17 @@ struct Air {
     seen: usize,
     /// The frame at which the current stretch of speech starts, with its lead.
     start: Option<usize>,
-    /// The question that was open then.
-    asking: Option<u64>,
     /// How many of `CHECKS` were made.
     checks: usize,
     /// The number of the running recognition, and whether it covers the whole stretch.
     pending: Option<(u64, bool)>,
 }
 impl Air {
+    fn new(since: u64) -> Self {
+        let mut air = Self::default();
+        air.heard.since = since;
+        air
+    }
     /// Drops the first `frames`.
     fn forget(&mut self, frames: usize) {
         self.heard.forget(frames);
@@ -421,6 +441,10 @@ pub struct Voice {
     busy: bool,
     /// The number of the question that waits for an answer.
     asking: Option<u64>,
+    /// How much audio there was so far, which is the time that questions and words are placed in.
+    clock: u64,
+    /// The latest questions, each with the time at which it replaced the one before.
+    questions: VecDeque<(u64, Option<u64>)>,
     /// The question at which the user turned the microphone off or closed the widget. Nothing that
     /// is said allows it until they come back.
     shut: Option<u64>,
@@ -464,6 +488,20 @@ impl Voice {
     fn waits(&self) -> bool {
         self.options.wake || self.muted || self.answering()
     }
+    /// The question that the first speech in `heard` after `from` can answer: the one that was open
+    /// when it began. Recognizing can take until long after the next question.
+    fn question(&self, heard: &Heard, from: usize) -> Option<u64> {
+        let began = heard.began(from);
+        let mut earlier = self.questions.iter().rev();
+        earlier.find(|(since, _)| since + READ <= began)?.1
+    }
+    /// The word for Conch itself that the `words` of `talk` are. A yes or no is one only as an
+    /// answer.
+    fn own(&self, talk: &Talk, words: &str) -> Option<Word> {
+        let word = phrase::word(words)?;
+        let answer = matches!(word, Word::Yes | Word::Sure | Word::No);
+        (!answer || self.question(&talk.heard, talk.idle).is_some()).then_some(word)
+    }
     /// What a spoken yes does to `question`.
     fn agree(&mut self, word: Word, question: u64) -> Option<Act> {
         let enough = match self.options.approval {
@@ -491,10 +529,7 @@ impl Voice {
     /// Whether `words` are an answer that the recognizer got wrong. The widget then shows them, and
     /// the question stays.
     fn missed(&mut self, words: &str) -> bool {
-        if !self.answering() || !phrase::like_yes(words) {
-            return false;
-        }
-        if words.split_whitespace().count() > SHORT {
+        if !self.answering() || !phrase::unclear(words) {
             return false;
         }
         let yes = self.yes();
@@ -511,6 +546,10 @@ impl Voice {
     /// changes about the microphone.
     pub fn situation(&mut self, busy: bool, asking: Option<u64>) -> Vec<Act> {
         if asking != self.asking {
+            if self.questions.len() == CHANGES {
+                self.questions.pop_front();
+            }
+            self.questions.push_back((self.clock, asking));
             if std::mem::take(&mut self.answered) {
                 self.notice.clear();
             }
@@ -525,8 +564,7 @@ impl Voice {
             {
                 let length = talk.heard.audio.len();
                 if talk.heard.speech(0, length).1 >= PAUSE {
-                    let audio = talk.heard.audio.split_off(length - PAUSE);
-                    **talk = Talk::new(By::Live, asking, &audio);
+                    **talk = Talk::new(By::Live, talk.heard.tail(length - PAUSE));
                 }
             }
         }
@@ -640,6 +678,8 @@ impl Voice {
     fn switch(&mut self, on: bool, acts: &mut Vec<Act>) {
         if std::mem::replace(&mut self.microphone, on) != on {
             acts.push(Act::Microphone(on));
+            // It takes longer than this to start.
+            self.clock += if on { READ } else { 0 };
         }
     }
     /// Ends a request that is being spoken without sending it.
@@ -655,14 +695,15 @@ impl Voice {
     }
     /// Goes back to what Conch does between requests.
     fn rest(&mut self, acts: &mut Vec<Act>) {
-        self.mind = if self.live && !self.muted {
-            Mind::Talking(Box::new(Talk::new(By::Live, self.asking, &[])))
+        let talks = self.live && !self.muted;
+        self.switch(talks || self.waits(), acts);
+        self.mind = if talks {
+            Mind::Talking(Box::new(Talk::new(By::Live, (self.clock, &[]))))
         } else if self.waits() {
-            Mind::Waiting(Air::default())
+            Mind::Waiting(Air::new(self.clock))
         } else {
             Mind::Off
         };
-        self.switch(!matches!(self.mind, Mind::Off), acts);
     }
     /// Drops what is being said.
     fn over(&mut self) -> Vec<Act> {
@@ -670,17 +711,17 @@ impl Voice {
         self.rest(&mut acts);
         acts
     }
-    fn talk(&mut self, by: By, asking: Option<u64>, audio: &[f32]) {
+    fn talk(&mut self, by: By, audio: (u64, &[f32])) {
         (self.muted, self.shut) = (false, None);
         self.live = self.options.keep_open;
         self.notice.clear();
-        self.mind = Mind::Talking(Box::new(Talk::new(by, asking, audio)));
+        self.mind = Mind::Talking(Box::new(Talk::new(by, audio)));
     }
     /// Starts a request by hand.
     fn begin(&mut self) -> Vec<Act> {
-        self.talk(By::Hand, self.asking, &[]);
         let mut acts = vec![];
         self.switch(true, &mut acts);
+        self.talk(By::Hand, (self.clock, &[]));
         self.tell(&mut acts);
         acts
     }
@@ -810,12 +851,17 @@ impl Voice {
                 self.notice.clear();
             }
         }
+        self.clock += samples.len() as u64;
+        self.take(samples)
+    }
+    fn take(&mut self, samples: &[f32]) -> Vec<Act> {
         match &mut self.mind {
             Mind::Waiting(air) => {
                 air.heard.push(samples);
                 self.overhear()
             }
-            Mind::Talking(talk) if talk.stage != Stage::Closed => {
+            // What follows a request that ended is for the next one.
+            Mind::Talking(talk) if talk.stage != Stage::Closed || talk.gap.is_some() => {
                 talk.heard.push(samples);
                 if talk.heard.audio.len() > LONGEST {
                     let by = talk.by;
@@ -838,7 +884,7 @@ impl Voice {
         };
         if air.pending.is_some() {
             if air.heard.audio.len() > BEHIND {
-                *air = Air::default();
+                *air = Air::new(self.clock);
             }
             return vec![];
         }
@@ -849,14 +895,13 @@ impl Voice {
                 let recent = air.seen.saturating_sub(10);
                 if air.heard.speech(recent * FRAME, seen).0 >= SPEECH {
                     air.start = Some(recent.saturating_sub(LEAD / FRAME));
-                    air.asking = self.asking;
                 } else if seen > AIR {
                     air.forget(air.seen - AIR / 2 / FRAME);
                 }
                 continue;
             };
             let end = match self.options.approval {
-                Approval::Phrase if air.asking.is_some() => ANSWER,
+                Approval::Phrase if self.asking.is_some() => ANSWER,
                 _ => BREAK,
             };
             let ended = air.heard.speech(0, seen).1 >= end;
@@ -931,7 +976,7 @@ impl Voice {
     }
     /// Whether `words` are meant for Conch, or nothing while the judge has not answered.
     fn meant(&self, talk: &Talk, words: &str, woken: bool) -> Option<bool> {
-        let word = talk.own(words);
+        let word = self.own(talk, words);
         if talk.by != By::Live || woken || !self.options.judge || word.is_some() {
             return Some(true);
         }
@@ -976,10 +1021,8 @@ impl Voice {
         let length = talk.heard.audio.len();
         if talk.by == By::Live {
             if length > AIR {
-                let audio = talk.heard.audio.split_off(length - AIR / 2);
-                **talk = Talk::new(By::Live, self.asking, &audio);
+                **talk = Talk::new(By::Live, talk.heard.tail(length - AIR / 2));
             }
-            talk.asking = self.asking;
             return vec![];
         }
         if length.saturating_sub(talk.idle) < PATIENCE {
@@ -1004,7 +1047,7 @@ impl Voice {
             let (request, woken) = self.request(talk);
             let meant = self.meant(talk, &request, woken);
             // Conch's own words need no judge.
-            let word = talk.own(&request);
+            let word = self.own(talk, &request);
             let open = self.options.judge && !request.is_empty() && word.is_none();
             let verdict = talk.verdict(&request);
             let Mind::Talking(talk) = &mut self.mind else {
@@ -1022,8 +1065,7 @@ impl Voice {
                         if talk.told {
                             acts.push(Act::Speaking(false));
                         }
-                        let audio = talk.heard.audio.split_off(gap);
-                        **talk = Talk::new(By::Live, self.asking, &audio);
+                        **talk = Talk::new(By::Live, talk.heard.tail(gap));
                     }
                 }
                 Some(_) => {
@@ -1035,7 +1077,14 @@ impl Voice {
                     let finished = verdict.flatten().is_some_and(|v| v.finished >= FINISHED);
                     let at_once = matches!(
                         word,
-                        Some(Word::Stop | Word::Mute | Word::Off | Word::Close)
+                        Some(
+                            Word::Stop
+                                | Word::Mute
+                                | Word::Off
+                                | Word::Close
+                                | Word::Sure
+                                | Word::No
+                        )
                     ) || finished && meant == Some(true);
                     if at_once && talk.heard.speech(0, length).1 >= BREAK {
                         talk.gap = Some(length);
@@ -1114,18 +1163,20 @@ impl Voice {
         }
     }
     fn overheard(&mut self, text: &Text, ended: bool) -> Vec<Act> {
-        let Mind::Waiting(air) = &mut self.mind else {
+        let Mind::Waiting(air) = &self.mind else {
             return vec![];
         };
         let start = air.start.unwrap_or_default() * FRAME;
+        let asking = self.question(&air.heard, start);
         let phrases = &self.options.phrases;
         let woken = phrase::woken(&text.words, phrases, self.options.sensitivity).is_some();
         if text.woken.is_some() || woken {
-            let (asking, audio) = (air.asking, air.heard.audio.split_off(start));
             // A model tells where its wake word ends. What was said before that was for someone
             // else, so nothing of it is kept.
-            let end = text.woken.map(|end| end.min(audio.len()));
-            self.talk(By::Wake, asking, &audio[end.unwrap_or_default()..]);
+            let end = text.woken.map(|end| end.min(air.heard.audio.len() - start));
+            let (since, audio) = air.heard.tail(start + end.unwrap_or_default());
+            let audio = audio.to_vec();
+            self.talk(By::Wake, (since, &audio));
             if let Mind::Talking(talk) = &mut self.mind
                 && end.is_some()
             {
@@ -1139,8 +1190,9 @@ impl Voice {
         if !ended {
             return self.overhear();
         }
-        let asking = air.asking;
-        air.next();
+        if let Mind::Waiting(air) = &mut self.mind {
+            air.next();
+        }
         let stops = self.busy && phrase::stops(&text.words);
         let mut acts = match (phrase::word(&text.words), asking) {
             (Some(Word::Stop), _) if self.busy => vec![Act::Stop],
@@ -1149,7 +1201,9 @@ impl Voice {
                 self.agree(word, question).into_iter().collect()
             }
             (None, Some(_)) if self.missed(text.words.trim()) => vec![Act::Missed],
-            (Some(word @ (Word::Off | Word::Close)), _) if self.live => {
+            (Some(word @ (Word::Mute | Word::Off | Word::Close)), _)
+                if self.answering() || self.live && word != Word::Mute =>
+            {
                 let mut acts = self.hidden();
                 acts.extend(stops.then_some(Act::Stop));
                 acts.extend((word == Word::Close).then_some(Act::Hide));
@@ -1170,19 +1224,22 @@ impl Voice {
         let Mind::Talking(talk) = &self.mind else {
             return vec![];
         };
-        let (by, asking) = (talk.by, talk.asking);
+        let (by, asking) = (talk.by, self.question(&talk.heard, talk.idle));
         let (words, woken) = self.request(talk);
         let verdict = talk.verdict(&words).flatten();
         let others = self.meant(talk, &words, woken) == Some(false);
         let certain = woken || verdict.is_some_and(|verdict| verdict.meant >= CERTAIN);
-        let later = talk.heard.audio[talk.end()..].to_vec();
+        let own = self.own(talk, &words);
+        let (since, later) = talk.heard.tail(talk.end());
+        let later = later.to_vec();
         // What the user asks for replaces the request that runs before that one may go on.
         let mut acts = vec![];
         if phrase::stops(&words) {
             acts.push(Act::Stop);
         }
-        match (talk.own(&words), asking) {
-            (Some(Word::Mute), _) => self.muted = self.live,
+        match (own, asking) {
+            (Some(Word::Mute), _) if self.live => self.muted = true,
+            (Some(Word::Mute), _) => self.shut(),
             (Some(Word::Stop), _) => {}
             (Some(Word::Off), _) => self.shut(),
             (Some(Word::Close), _) => {
@@ -1209,7 +1266,12 @@ impl Voice {
         }
         acts.extend(self.over());
         if !later.is_empty() {
-            acts.extend(self.feed(&later));
+            match &mut self.mind {
+                Mind::Waiting(air) => air.heard.since = since,
+                Mind::Talking(talk) => talk.heard.since = since,
+                Mind::Off => {}
+            }
+            acts.extend(self.take(&later));
         }
         acts
     }

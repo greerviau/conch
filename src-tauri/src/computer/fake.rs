@@ -44,6 +44,8 @@ pub struct Fake {
     pub text: Arc<Mutex<String>>,
     /// The apps that play sound.
     pub players: Arc<Mutex<Vec<String>>>,
+    /// The addresses that were opened.
+    pub urls: Arc<Mutex<Vec<String>>>,
     reads: u32,
 }
 
@@ -198,8 +200,12 @@ impl Desktop for Fake {
         self.mail.lock().unwrap().behind = window.id != 1;
         Ok(())
     }
-    fn open_url(&mut self, _: &str) -> Result<(), String> {
+    fn open_url(&mut self, url: &str) -> Result<(), String> {
+        self.urls.lock().unwrap().push(url.into());
         Err("no network".into())
+    }
+    fn opener(&mut self, _: &str) -> Option<String> {
+        Some("Safari".into())
     }
     fn press(&mut self, token: &str) -> Result<String, String> {
         let mut mail = self.mail.lock().unwrap();

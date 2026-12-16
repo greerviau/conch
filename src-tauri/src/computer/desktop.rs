@@ -51,6 +51,8 @@ pub trait Desktop: Send {
     /// Puts a window in front of all others.
     fn raise(&mut self, window: &Window) -> Result<(), String>;
     fn open_url(&mut self, url: &str) -> Result<(), String>;
+    /// The app that opens `url`, or nothing when macOS does not tell.
+    fn opener(&mut self, url: &str) -> Option<String>;
     fn press(&mut self, token: &str) -> Result<String, String>;
     /// Types at the cursor of an element. Input can need preparation, such as a second attempt
     /// or the keyboard, and `go` says whether it may still be sent after that.
@@ -497,6 +499,9 @@ impl Desktop for Cua {
     fn players(&mut self) -> Option<Vec<String>> {
         native::players()
     }
+    fn opener(&mut self, url: &str) -> Option<String> {
+        native::opener(url)
+    }
     fn rest(&mut self) {
         self.link = None;
     }
@@ -531,6 +536,18 @@ mod native {
     unsafe extern "C" {
         fn conch_media_key(key: i32);
         fn conch_media_players(names: *mut std::ffi::c_char, size: usize) -> bool;
+        fn conch_url_app(
+            address: *const std::ffi::c_char,
+            name: *mut std::ffi::c_char,
+            size: usize,
+        ) -> bool;
+    }
+    pub fn opener(url: &str) -> Option<String> {
+        let url = std::ffi::CString::new(url).ok()?;
+        let mut name = [0; 1024];
+        let told = unsafe { conch_url_app(url.as_ptr(), name.as_mut_ptr(), name.len()) };
+        let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+        told.then(|| name.to_string_lossy().into_owned())
     }
     pub fn media_key(key: i32) {
         unsafe { conch_media_key(key) }
@@ -551,6 +568,9 @@ mod native {
 #[cfg(not(target_os = "macos"))]
 mod native {
     pub fn media_key(_: i32) {}
+    pub fn opener(_: &str) -> Option<String> {
+        None
+    }
     pub fn players() -> Option<Vec<String>> {
         None
     }

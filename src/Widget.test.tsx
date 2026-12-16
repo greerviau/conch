@@ -365,6 +365,10 @@ it("keeps an answer while the user reads, types, or hears it", async () => {
     ],
     [() => type("and"), () => type("")],
     [
+      () => act(() => screen.getByLabelText("Request details").focus()),
+      () => act(() => screen.getByLabelText("Request").focus()),
+    ],
+    [
       () => act(() => heard.get("computer-talking")!({ payload: true })),
       () => act(() => heard.get("computer-talking")!({ payload: false })),
     ],

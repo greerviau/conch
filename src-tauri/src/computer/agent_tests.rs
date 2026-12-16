@@ -1488,6 +1488,103 @@ fn the_assistant_can_mute_turn_off_the_microphone_and_close_the_widget() {
     assert!(session.heard(1).contains("FAILED"));
     assert!(session.own.locked().is_empty());
 }
+/// What counts until the user has finished is stricter than their rules, and no change of them.
+#[test]
+fn an_app_that_never_asks_gets_the_easy_steps_before_the_request_is_finished() {
+    const SWITCH: &str = r#"{"do":"window","id":1}"#;
+    let mut session = session(vec![vec![SWITCH, DONE]]);
+    session.fake.mail.locked().behind = true;
+    session.rules.locked().apps = vec![AppRule {
+        name: "Mail".into(),
+        access: Access::Free,
+    }];
+    let epoch = session.control.interrupt();
+    let agent = session.agent.as_mut().unwrap();
+    agent.run("go to Mail", epoch, Said::Unfinished);
+    assert!(!session.fake.mail.locked().behind);
+}
+#[test]
+fn a_text_that_moved_while_it_changed_is_still_a_change() {
+    for (before, after, counts) in [
+        ("Total $45", "Total $450", false),
+        ("$45", "$450", false),
+        ("Ship to Maya", "Ship to Noah", false),
+        ("Table at 7:00", "Table at 8:00", false),
+        ("Total $45", "Total $45", true),
+        ("Read the four files", "Wrote the summary of it", true),
+        ("10:41", "10:42", true),
+    ] {
+        let view = |text: &str, y: f64| {
+            let row = safety::Row {
+                id: 1,
+                frame: frame(200.0, y, 60.0, 20.0),
+                ..Default::default()
+            };
+            let view = View {
+                tree: format!("- [0] AXButton \"Pay\"\n- [1] AXStaticText = \"{text}\""),
+                rows: vec![row],
+                ..View::default()
+            };
+            Print::of(&Window::default(), &view)
+        };
+        let holds = view(before, 100.0).holds(&view(after, 120.0), Some(0));
+        assert_eq!(holds, counts, "{before} and {after}");
+    }
+}
+/// A list of steps scrolls: the oldest goes at the top, and one that reads alike comes at the end.
+#[test]
+fn a_yes_counts_while_a_list_of_like_lines_scrolls() {
+    let view = |first: usize, total: &str| {
+        let names = (first..first + 5).map(|step| format!("Read file number {step}"));
+        let names: Vec<_> = names.chain([total.to_string()]).collect();
+        let mut view = View::default();
+        view.tree.push_str("- [0] AXButton \"Send\"\n");
+        for (index, name) in names.iter().enumerate() {
+            let id = index as u32 + 1;
+            view.tree
+                .push_str(&format!("- [{id}] AXStaticText = \"{name}\"\n"));
+            view.rows.push(safety::Row {
+                id,
+                frame: frame(20.0, 18.0 * f64::from(id), 200.0, 16.0),
+                ..Default::default()
+            });
+        }
+        Print::of(&Window::default(), &view)
+    };
+    let before = view(7, "Total $45");
+    assert!(before.holds(&view(9, "Total $45"), Some(0)));
+    assert!(!before.holds(&view(9, "Total $450"), Some(0)));
+}
+#[test]
+fn one_of_several_equal_buttons_is_the_one_next_to_the_same_text() {
+    let view = |names: &[&str]| {
+        let mut view = View::default();
+        for (index, name) in names.iter().enumerate() {
+            let (text, button) = (2 * index as u32, 2 * index as u32 + 1);
+            let y = 30.0 * index as f64;
+            view.tree.push_str(&format!(
+                "- [{text}] AXStaticText = \"{name}\"\n- [{button}] AXButton \"Delete\"\n"
+            ));
+            view.rows.push(safety::Row {
+                id: button,
+                role: "AXButton".into(),
+                label: "Delete".into(),
+                frame: frame(300.0, y, 60.0, 20.0),
+                ..Default::default()
+            });
+        }
+        view
+    };
+    let before = view(&["Lunch", "Invoice", "Rent"]);
+    let shown = &before.rows[1];
+    let found = |after: &View| again(shown, &before, after).map(|row| row.id);
+    assert_eq!(found(&before), Some(3));
+    assert_eq!(found(&view(&["New", "Lunch", "Invoice", "Rent"])), Some(5));
+    assert_eq!(found(&view(&["Invoice", "Rent"])), Some(1));
+    // It is gone, and another one has its place and number.
+    assert_eq!(found(&view(&["Lunch", "Rent", "Taxes"])), None);
+    assert_eq!(found(&view(&["One", "Two", "Three"])), None);
+}
 #[test]
 fn a_text_is_replaced_in_its_place_however_it_is_aligned() {
     let print = |text: &str, x: f64, width: f64| {

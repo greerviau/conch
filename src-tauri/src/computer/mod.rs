@@ -296,6 +296,8 @@ pub struct Computer {
     /// Whether Conch speaks.
     talking: AtomicBool,
     fetching: AtomicBool,
+    /// Whether the assistant closed the widget in this request.
+    closed: AtomicBool,
 }
 impl Computer {
     fn new() -> (Self, Receiver<Order>) {
@@ -314,6 +316,7 @@ impl Computer {
             last: Mutex::default(),
             talking: AtomicBool::new(false),
             fetching: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
         };
         (computer, orders)
     }
@@ -364,6 +367,7 @@ impl Computer {
         }
         let epoch = self.control.interrupt();
         self.control.drafting(false);
+        self.closed.store(false, SeqCst);
         self.control.early(said == Said::Unfinished);
         self.order(Order::Run {
             request: request.into(),
@@ -375,6 +379,11 @@ impl Computer {
         }
         *board = std::mem::take(&mut *board).working(said);
         Ok(board.clone())
+    }
+    /// Whether `event` brings back a hidden widget.
+    fn shows(&self, event: &agent::Event) -> bool {
+        let end = matches!(event, agent::Event::Idle { .. });
+        event.needs_user() && !(end && self.closed.swap(false, SeqCst))
     }
     /// Ends what was begun for words that came to nothing.
     fn drop_unfinished(&self) -> Option<Board> {
@@ -615,7 +624,7 @@ pub fn setup(app: &AppHandle) {
         let (pointed, owned) = (handle.clone(), handle.clone());
         let host = Host {
             report: Box::new(move |event| {
-                let needs_user = event.needs_user();
+                let needs_user = heard.state::<Computer>().shows(&event);
                 let (ended, asks) = (
                     event == agent::Event::Idle { latest: true },
                     matches!(event, agent::Event::Ask(_)),
@@ -729,7 +738,10 @@ fn own_widget(app: &AppHandle, own: Own) -> Result<(), String> {
     match own {
         Own::Mute => computer.note(Note::Mute),
         Own::Off => computer.note(Note::Hidden),
-        Own::Close => hide(app),
+        Own::Close => {
+            computer.closed.store(true, SeqCst);
+            hide(app);
+        }
     }
     Ok(())
 }
@@ -1071,6 +1083,20 @@ mod tests {
     use super::agent::{Event, Phase};
     use super::*;
 
+    /// The end of the request would bring back a widget that the user asked to close.
+    #[test]
+    fn a_widget_that_the_assistant_closed_stays_closed_until_the_next_request() {
+        let (computer, _orders) = Computer::new();
+        let end = Event::Idle { latest: true };
+        computer.submit("close the widget").unwrap();
+        computer.closed.store(true, SeqCst);
+        assert!(!computer.shows(&Event::Say("ok".into())));
+        assert!(!computer.shows(&end));
+        assert!(computer.shows(&end));
+        computer.closed.store(true, SeqCst);
+        computer.submit("write to Maya").unwrap();
+        assert!(computer.shows(&end));
+    }
     #[test]
     fn events_of_a_request_that_was_replaced_or_stopped_do_not_count() {
         let (computer, orders) = Computer::new();

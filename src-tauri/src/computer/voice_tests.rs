@@ -121,6 +121,14 @@ impl Room {
         let acts = self.voice.recognized(number, text);
         self.take(acts);
     }
+    /// Gives the same answer until nothing is left to recognize.
+    fn drain(&mut self, text: &str) {
+        let mut known = 0;
+        while self.jobs.len() > known {
+            known = self.jobs.len();
+            self.answer(text);
+        }
+    }
     /// How many seconds of audio the latest recognition got.
     fn length(&self) -> f32 {
         self.jobs.last().unwrap().audio.len() as f32 / RATE as f32
@@ -934,6 +942,67 @@ fn a_yes_counts_only_for_the_question_it_followed() {
         assert_eq!(room.answers(), [Act::Answer(7, true)], "{mode:?}");
     }
 }
+/// What is said before a question appeared answers something else, however late Conch gets to it.
+#[test]
+fn a_yes_from_before_the_question_never_counts_however_slow_the_recognizer_is() {
+    for mode in [WAKE, OPEN] {
+        let mut room = approving(Approval::Phrase, mode, "");
+        room.slow = true;
+        room.hear([quiet(0.5), speech_for(1.0), quiet(1.2)].concat());
+        // Said while the recognizer still works on the first words.
+        room.hear([speech_for(0.8), quiet(1.2)].concat());
+        room.ask(Some(7));
+        room.answer("Nice weather.");
+        room.hear(quiet(1.5));
+        room.drain("Yes, approve it.");
+        let acts = room.answers();
+        let yes = acts.contains(&Act::Answer(7, true));
+        assert!(!yes, "{mode:?}: {acts:?}");
+        // One that is said now still does.
+        room.hear([quiet(0.5), speech_for(0.8), quiet(1.5)].concat());
+        room.drain("Yes, approve it.");
+        assert_eq!(room.answers(), [Act::Answer(7, true)], "{mode:?}");
+    }
+}
+/// Nobody answers a question sooner than they can have read it.
+#[test]
+fn a_yes_that_begins_as_the_question_appears_is_none() {
+    for mode in [WAKE, OPEN] {
+        let mut room = approving(Approval::Yes, mode, "Yes.");
+        room.hear(quiet(1.0));
+        room.ask(Some(7));
+        room.hear([speech_for(0.5), quiet(1.5)].concat());
+        let acts = room.answers();
+        assert!(!acts.contains(&Act::Answer(7, true)), "{mode:?}");
+    }
+}
+#[test]
+fn words_for_the_microphone_work_while_it_is_on_only_for_an_answer() {
+    for (words, hides, stops) in [
+        ("Mute.", false, false),
+        ("Stop listening.", false, false),
+        ("Close.", true, false),
+        ("Mute and stop.", false, true),
+    ] {
+        let mut room = approving(Approval::Yes, HAND, words);
+        room.ask(Some(7));
+        room.acts();
+        room.hear([quiet(0.5), speech_for(0.6), quiet(1.5)].concat());
+        let acts = room.acts();
+        assert!(acts.contains(&Act::Microphone(false)), "{words}: {acts:?}");
+        assert_eq!(acts.contains(&Act::Hide), hides, "{words}");
+        assert_eq!(acts.contains(&Act::Stop), stops, "{words}");
+        // It does not come back for the same question.
+        room.ask(Some(7));
+        assert_eq!((room.acts(), room.state()), (vec![], State::Off), "{words}");
+    }
+    // The same after the shortcut.
+    let mut room = approving(Approval::Yes, HAND, "Mute.");
+    room.ask(Some(7));
+    room.press(0.1);
+    room.hear([quiet(0.5), speech_for(0.6), quiet(1.5)].concat());
+    assert_eq!(room.state(), State::Off);
+}
 #[test]
 fn an_unclear_yes_is_no_new_request_and_says_what_was_heard() {
     for mode in [WAKE, OPEN] {
@@ -956,13 +1025,21 @@ fn an_unclear_yes_is_no_new_request_and_says_what_was_heard() {
     room.hear([quiet(0.5), speech_for(1.2), quiet(1.5)].concat());
     assert_eq!(room.answers(), [submit("Yes, but write it to Noah.", true)]);
 }
+/// The user repeats an answer that seems to have no effect, so it should have one soon.
+#[test]
+fn a_clear_yes_counts_before_the_silence_that_ends_a_request() {
+    let mut room = approving(Approval::Phrase, OPEN, "Yes, approve it.");
+    room.ask(Some(7));
+    room.hear([quiet(0.5), speech_for(0.9), quiet(0.5)].concat());
+    assert_eq!(room.answers(), [Act::Answer(7, true)]);
+}
 #[test]
 fn a_noise_before_the_question_does_not_cost_the_answer() {
     let mut room = approving(Approval::Yes, OPEN, "");
     room.hear([quiet(0.5), speech_for(0.3), quiet(0.5)].concat());
     room.ask(Some(7));
     room.texts = vec!["Yes."];
-    room.hear([quiet(0.1), speech_for(0.5), quiet(1.2)].concat());
+    room.hear([quiet(0.3), speech_for(0.5), quiet(1.2)].concat());
     assert_eq!(room.answers(), [Act::Answer(7, true)]);
 }
 #[test]

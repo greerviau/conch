@@ -3,7 +3,6 @@
 //! by sound.
 
 use serde::{Deserialize, Serialize};
-use std::sync::LazyLock;
 
 /// The words of `text` before this one can hold the start of a wake word, for "Um, hey Jarvis".
 const STARTS: usize = 3;
@@ -287,71 +286,92 @@ pub fn word(text: &str) -> Option<Word> {
     let most = most.into_iter().find(|word| all.contains(word));
     most.or_else(|| all.first().copied())
 }
-/// How a yes with what to do can sound. Recognizers lose the start of a yes and write another
-/// form of the word after it, such as "S. Approve it" and "Yes, approved".
-static SURE: LazyLock<Vec<Vec<char>>> = LazyLock::new(|| {
-    let all = [
-        "approve it",
-        "approve",
-        "allow it",
-        "confirm it",
-        "send it",
-        "submit it",
-        "post it",
-        "delete it",
-        "do it",
-        "go ahead",
-    ];
-    let sounds = |text: &str| text.split(' ').flat_map(sounds).collect();
-    all.iter()
-        .map(|words| sounds(&format!("yes {words}")))
-        .collect()
-});
-/// How far what was heard can be from one of them, also as a part of its length. "Unsend" is
-/// further from "send" than this.
-const CLOSE: (f32, f32) = (1.25, 0.2);
-/// Whether `text` starts like a yes to a question.
-pub fn like_yes(text: &str) -> bool {
-    let words = words(text);
-    let word = |word: &str| {
-        let word = word.to_lowercase();
-        matches!(&*word, "yes" | "yeah" | "yep") || word.starts_with("approv")
+/// The most words that an unclear yes has. More of them are a request.
+const SHORT: usize = 3;
+/// How far what was heard can be from a yes that Conch asks for to be one that the recognizer got
+/// wrong, as a part of its length.
+const UNCLEAR: f32 = 0.35;
+/// Whether `text` was most likely a yes that the recognizer got wrong. It allows nothing.
+pub fn unclear(text: &str) -> bool {
+    let words: Vec<_> = words(text).into_iter().map(|(_, word)| word).collect();
+    let lower: Vec<_> = words.iter().map(|word| word.to_lowercase()).collect();
+    let yes = lower.first().is_some_and(|word| YES.contains(&&**word))
+        || lower.iter().any(|word| word.starts_with("approv"));
+    let heard: Vec<char> = words.iter().flat_map(|word| sounds(word)).collect();
+    let close = |wanted: &str| {
+        let wanted: Vec<char> = wanted.split(' ').flat_map(sounds).collect();
+        distance(&wanted, &heard) <= UNCLEAR * wanted.len() as f32
     };
-    words.first().is_some_and(|(_, first)| word(first))
+    yes && words.len() <= SHORT || ["yes approve it", "approve it"].into_iter().any(close)
 }
-/// Whether `said` is a yes and then what to do, such as "yes send it".
+const YES: [&str; 3] = ["yes", "yeah", "yep"];
+/// What recognizers write for a yes whose start they lost.
+const CUT: [&str; 3] = ["s", "es", "us"];
+/// What they also write for it, which counts only before an approval.
+const CUT_APPROVAL: [&str; 4] = ["as", "is", "best", "this"];
+/// The forms in which they write "approve".
+const APPROVE: [&str; 5] = ["approve", "approved", "approves", "approval", "approving"];
+/// What they write for it after a yes, where it means nothing else.
+const PROOF: [&str; 4] = ["the proof", "a proof", "the prove", "prove it"];
+const DO: [&str; 13] = [
+    "allow",
+    "allowed",
+    "confirm",
+    "confirmed",
+    "send",
+    "submit",
+    "post",
+    "delete",
+    "pay",
+    "buy",
+    "go ahead",
+    "go head",
+    "sent it",
+];
+const DO_IT: [&str; 5] = ["do it", "do that", "do this", "to it", "due it"];
+const IT: [&str; 5] = ["it once", "it", "that", "this", "once"];
+/// What follows one of `options` at the start of `said`.
+fn past<'a>(said: &'a str, options: &[&str]) -> Option<&'a str> {
+    let after = |option: &&str| {
+        let rest = said.strip_prefix(*option)?;
+        rest.strip_prefix(' ').or(rest.is_empty().then_some(rest))
+    };
+    options.iter().find_map(after)
+}
+/// Whether `said` is a yes and then what to do, such as "yes send it", also said twice or politely.
+/// "Approve it" needs no yes. Every word has to be a known one, because a comparison by sound would
+/// take "yes, don't" for "yes, do it".
 fn sure(said: &str) -> bool {
-    if matches!(
-        said,
-        "approve it" | "approved" | "i approve" | "i approve it"
-    ) {
-        return true;
+    let approves = |rest: &str| rest.starts_with("approv");
+    let cut = past(said, &CUT).or_else(|| past(said, &CUT_APPROVAL).filter(|rest| approves(rest)));
+    let (mut yes, mut rest) = (cut.is_some(), cut.unwrap_or(said));
+    let (mut done, mut approved) = (false, false);
+    while !rest.is_empty() {
+        let it = |rest| past(rest, &IT).unwrap_or(rest);
+        rest = if let Some(rest) = past(rest, &YES) {
+            yes = true;
+            rest
+        } else if let Some(rest) = past(rest, &APPROVE) {
+            approved = true;
+            it(rest)
+        } else if let Some(rest) = past(rest, &PROOF).filter(|_| yes) {
+            done = true;
+            it(rest)
+        } else if let Some(rest) = past(rest, &DO_IT) {
+            done = true;
+            rest
+        } else if let Some(rest) = past(rest, &["i"]).filter(|rest| approves(rest)) {
+            rest
+        } else if let Some(rest) = past(rest, &BEFORE).or_else(|| past(rest, &AFTER)) {
+            rest
+        } else if let Some(rest) = past(rest, &DO) {
+            done = true;
+            it(rest)
+        } else {
+            return false;
+        };
     }
-    let heard: Vec<char> = said.split(' ').flat_map(sounds).collect();
-    let close = |wanted: &Vec<char>| {
-        let most = CLOSE.0.min(CLOSE.1 * wanted.len() as f32);
-        distance(wanted, &heard) <= most
-    };
-    if SURE.iter().any(close) {
-        return true;
-    }
-    let rest = ["yes ", "yeah ", "yep "]
-        .iter()
-        .find_map(|yes| said.strip_prefix(yes));
-    let Some((verb, what)) = rest.map(|rest| {
-        let rest = bare(rest);
-        rest.split_once(' ').unwrap_or((rest, ""))
-    }) else {
-        return false;
-    };
-    match verb {
-        "allow" | "approve" | "confirm" | "send" | "submit" | "post" | "delete" | "pay" | "buy" => {
-            matches!(what, "" | "it" | "that" | "this" | "once" | "it once")
-        }
-        "do" => matches!(what, "it" | "that" | "this"),
-        "go" => what == "ahead",
-        _ => false,
-    }
+    approved || yes && done
 }
 fn single(said: &str) -> Option<Word> {
     if sure(said) {
@@ -372,9 +392,11 @@ fn single(said: &str) -> Option<Word> {
         // Recognizers write this for a noise.
         | "you"
         | "that's all" | "that's it" => Word::Enough,
-        "yes" | "yeah" | "yep" | "do it" | "allow" | "allow it" | "allow once" | "approve" | "go ahead" | "send it" | "confirm" => Word::Yes,
+        "yes" | "yeah" | "yep" | "do it" | "allow" | "allow it" | "allow once" | "go ahead" | "send it" | "confirm" => Word::Yes,
         "no" | "nope" | "don't" | "do not" | "don't allow" | "do not allow" | "don't do it"
-        | "don't send it" => Word::No,
+        | "don't send it" | "don't approve" | "don't approve it" | "do not approve"
+        | "do not approve it" | "no don't" | "no do not" | "no don't approve it"
+        | "no don't send it" | "deny" | "deny it" => Word::No,
         _ => return None,
     })
 }
@@ -509,6 +531,42 @@ mod tests {
             ("Yes, to it", Some(Word::Sure)),
             ("Yes, go head", Some(Word::Sure)),
             ("Approve it.", Some(Word::Sure)),
+            ("Yes, I approve it.", Some(Word::Sure)),
+            // It sounds like "yes, do it" and means the opposite.
+            ("Yes, don't.", None),
+            ("Yes, don\u{2019}t", None),
+            ("Yes, do not", None),
+            ("Yes, not", None),
+            ("Yes, no.", None),
+            ("Yes, I sent it.", None),
+            ("Yes, he sent it.", None),
+            ("Yes, I don't approve it", None),
+            ("Don't approve it", Some(Word::No)),
+            ("No, don't.", Some(Word::No)),
+            ("Not approved", None),
+            ("I can't approve it", None),
+            ("Who approved it?", None),
+            // What recognizers wrote for "yes, approve it" and "yes, approve" in several voices.
+            ("Yes, approval.", Some(Word::Sure)),
+            ("Approval.", Some(Word::Sure)),
+            ("Yes, approving.", Some(Word::Sure)),
+            ("Yes, the prove-", Some(Word::Sure)),
+            ("Yes, the proof.", Some(Word::Sure)),
+            ("as approve it.", Some(Word::Sure)),
+            ("is approved.", Some(Word::Sure)),
+            ("best, approve it.", Some(Word::Sure)),
+            ("This. Approved.", Some(Word::Sure)),
+            ("This proof", None),
+            // The user says it again when nothing seems to happen.
+            ("Yes, approve it. Yes, approve it.", Some(Word::Sure)),
+            ("Yes. Yes, approve it, please.", Some(Word::Sure)),
+            ("Yes, go ahead and approve it.", Some(Word::Sure)),
+            ("Yeah, okay, send it.", Some(Word::Sure)),
+            ("Yes, approve it. No.", None),
+            ("Yes, approve it and reply to Noah.", None),
+            ("Okay, send it.", Some(Word::Yes)),
+            ("Yes, deny it", None),
+            ("Yes, depose it", None),
             ("Yes, unsend it", None),
             ("Yes, improve it", None),
             ("Yes, remove it", None),
@@ -526,6 +584,37 @@ mod tests {
             ("", None),
         ] {
             assert_eq!(word(text), meaning, "{text}");
+        }
+    }
+    /// An unclear yes keeps the question. Anything else is a new request, which replaces it.
+    #[test]
+    fn a_yes_that_the_recognizer_got_wrong_is_told_from_a_request() {
+        for text in [
+            "Yes, a privilege.",
+            "Yes, that's needed.",
+            "Yes, approveage",
+            "I'll prove it.",
+            "Yes, I'll prove it.",
+            "Yes, a pro vit",
+            "That's approval.",
+            "Yes, don't",
+        ] {
+            assert!(unclear(text), "{text}");
+        }
+        for text in [
+            "The other one.",
+            "Use Noah instead.",
+            "Yes, but write it to Noah.",
+            "Open Mail.",
+            "Remove it.",
+            "Scroll down a bit.",
+            "Yes, but send it later.",
+            "Make it shorter.",
+            "What is this?",
+            "Wait.",
+            "",
+        ] {
+            assert!(!unclear(text), "{text}");
         }
     }
     #[test]

@@ -294,10 +294,12 @@ export function Widget() {
   const entry = useRef<HTMLInputElement>(null);
   const height = useRef(0);
   const [over, setOver] = useState(false);
+  /** Whether the keyboard is in the answer, which then scrolls with the keys. */
+  const [reading, setReading] = useState(false);
   const hearing = sight.state === "listening" || sight.state === "finishing";
   const stops = board.state === "working" || talking || hearing;
   const ended = board.state !== "idle" && board.state !== "working";
-  const unread = ended && !talking && !hearing && !over && !draft;
+  const unread = ended && !talking && !hearing && !over && !reading && !draft;
   const run = (name: string, args?: Record<string, unknown>) =>
     invoke(name, args).then(
       () => {
@@ -391,6 +393,8 @@ export function Widget() {
       ref={root}
       onPointerEnter={() => setOver(true)}
       onPointerLeave={() => setOver(false)}
+      onFocus={(e) => setReading(e.target.closest(".widget-body") !== null)}
+      onBlur={() => setReading(false)}
     >
       <WidgetView
         board={board}

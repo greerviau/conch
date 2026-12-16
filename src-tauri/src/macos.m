@@ -225,6 +225,19 @@ static NSString *conch_process_app(pid_t pid) {
 }
 // Writes the names of the other apps that play sound, one on each line. Returns false when macOS
 // does not tell.
+// The name that macOS shows for the app that opens this address.
+bool conch_url_app(const char *address, char *name, size_t size) {
+    @autoreleasepool {
+        name[0] = 0;
+        NSURL *url = [NSURL URLWithString:@(address)];
+        NSURL *app = url ? [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:url] : nil;
+        if (!app) return false;
+        NSString *shown = [NSFileManager.defaultManager displayNameAtPath:app.path];
+        if ([shown hasSuffix:@".app"]) shown = shown.stringByDeletingPathExtension;
+        return [shown getCString:name maxLength:size encoding:NSUTF8StringEncoding];
+    }
+}
+
 bool conch_media_players(char *names, size_t size) {
     @autoreleasepool {
         names[0] = 0;

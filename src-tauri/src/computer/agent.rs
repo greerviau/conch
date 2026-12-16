@@ -6,6 +6,7 @@ use super::{
     safety::{self, Frame, Rules, Scene, Verdict},
 };
 use crate::lock::Locked;
+use crate::log;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
@@ -516,6 +517,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     // The user can have changed the window while the model was thinking.
                     stale: true,
                     players: None,
+                    opener: None,
                     acted: false,
                     request,
                     epoch,
@@ -694,6 +696,8 @@ struct Hands<'a, D: Desktop> {
     stale: bool,
     /// The apps that played sound when the action was judged.
     players: Option<Vec<String>>,
+    /// The app that opens the address of the action, when it was judged.
+    opener: Option<String>,
     /// Whether an action ran since `shown`, which can explain a difference from it.
     acted: bool,
     request: &'a str,
@@ -792,10 +796,7 @@ impl<D: Desktop> Hands<'_, D> {
         if kind == "widget" {
             return self.widget(&text("action"), results);
         }
-        let mut rules = (self.host.rules)();
-        if early {
-            rules = rules.unfinished();
-        }
+        let rules = (self.host.rules)();
         let elsewhere = matches!(kind.as_str(), "open" | "window" | "media");
         if self.stale
             && !elsewhere
@@ -847,14 +848,24 @@ impl<D: Desktop> Hands<'_, D> {
         } else {
             None
         };
+        self.opener = action["url"]
+            .as_str()
+            .filter(|_| kind == "open")
+            .and_then(|url| self.desktop.opener(url));
         let scene = Scene {
             row: row.as_ref(),
             app: &app,
             title: &title,
             request: self.request,
             players: self.players.clone(),
+            opener: self.opener.clone(),
         };
-        match safety::review(&action, &scene, &rules) {
+        let strict = if early {
+            rules.unfinished()
+        } else {
+            rules.clone()
+        };
+        match safety::review(&action, &scene, &strict) {
             Verdict::Allow => self.step(&step, StepState::Running),
             Verdict::Refuse(reason) => {
                 result("REFUSED", &reason);
@@ -1016,6 +1027,10 @@ impl<D: Desktop> Hands<'_, D> {
         // The comparison comes last, so nothing slow lies between it and the action.
         self.step(step, StepState::Running);
         if !self.holds(judged.as_ref(), aim.flatten())? {
+            log::info(
+                "computer use",
+                "A yes did not count, because the window had changed",
+            );
             return Err(
                 "the window changed while the user was deciding, so their yes no longer counts"
                     .into(),
@@ -1030,9 +1045,18 @@ impl<D: Desktop> Hands<'_, D> {
         let Some(judged) = judged else {
             return Ok(true);
         };
-        let window = self.same_window(&(self.host.rules)())?;
-        let view = self.desktop.view(&window, false, "conch-check")?;
-        Ok(judged.holds(&Print::of(&window, &view), element))
+        // A window can be read while it is being drawn.
+        for look in 0..LOOKS {
+            if look > 0 {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            let window = self.same_window(&(self.host.rules)())?;
+            let view = self.desktop.view(&window, false, "conch-check")?;
+            if judged.holds(&Print::of(&window, &view), element) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn act(
@@ -1160,6 +1184,9 @@ impl<D: Desktop> Hands<'_, D> {
     fn open(&mut self, action: &Value, rules: &Rules) -> Result<String, String> {
         if let Some(url) = action["url"].as_str() {
             let before = self.desktop.windows()?.first().cloned();
+            if self.desktop.opener(url) != self.opener {
+                return Err("another app opens that address now".into());
+            }
             self.ready(rules)?;
             self.desktop.open_url(url)?;
             *self.target = None;
@@ -1257,15 +1284,58 @@ fn still(text: &str) -> String {
     still.collect::<Vec<_>>().join("\n")
 }
 
+/// How many lines around an element tell it from another one of the same name.
+const AROUND: usize = 3;
+/// The lines right before and right after the element `id`, without their numbers.
+fn around(view: &View, id: u32) -> Option<[Vec<String>; 2]> {
+    let (number, lines) = (format!("[{id}] "), view.tree.lines().collect::<Vec<_>>());
+    let at = lines.iter().position(|line| {
+        let line = line.trim_start().trim_start_matches("- ");
+        line.starts_with(&number)
+    })?;
+    let plain = |lines: &[&str]| {
+        let lines = lines.iter().map(|line| {
+            let text = line.split_once("] ").map_or(*line, |(_, text)| text);
+            durations(text).2
+        });
+        lines.collect()
+    };
+    let after = lines.len().min(at + 1 + AROUND);
+    Some([
+        plain(&lines[at.saturating_sub(AROUND)..at]),
+        plain(&lines[at + 1..after]),
+    ])
+}
 /// The element `shown` of the view `from` in the view `to`. An app that adds or removes others
-/// gives it another number.
+/// gives it another number, and another element its old one. Of several with one name it is the one
+/// that has the same lines before or after it.
 fn again<'a>(shown: &safety::Row, from: &View, to: &'a View) -> Option<&'a safety::Row> {
-    let same = |row: &&safety::Row| row.role == shown.role && row.label == shown.label;
+    let same = |row: &&safety::Row| {
+        row.role == shown.role && row.label == shown.label && row.identifier == shown.identifier
+    };
     let all: Vec<_> = to.rows.iter().filter(same).collect();
-    let here = all.iter().find(|row| row.frame == shown.frame);
-    let numbered = all.iter().find(|row| row.id == shown.id);
-    let only = || (all.len() == 1 && from.rows.iter().filter(same).count() == 1).then(|| &all[0]);
-    here.or(numbered).or_else(only).copied()
+    let before: Vec<_> = from.rows.iter().filter(same).collect();
+    if all.len() == 1 && before.len() == 1 {
+        return Some(all[0]);
+    }
+    let was = around(from, shown.id)?;
+    let next_to_it = |row: &&&safety::Row| {
+        around(to, row.id).is_some_and(|is| {
+            let pairs = was.iter().zip(&is);
+            pairs
+                .into_iter()
+                .any(|(was, is)| !was.is_empty() && was == is)
+        })
+    };
+    let mut found = all.iter().filter(next_to_it);
+    match (found.next(), found.next()) {
+        (Some(one), None) => Some(one),
+        // Nothing tells them apart, so the window has to be as it was.
+        (Some(_), Some(_)) if from.tree == to.tree => {
+            all.into_iter().find(|row| row.id == shown.id)
+        }
+        _ => None,
+    }
 }
 /// How far apart two elements can be in the same place, in points.
 const PLACE: f64 = 3.0;
@@ -1314,9 +1384,68 @@ fn went_on(old: &str, new: &str, passed: f64) -> bool {
         && !start.ends_with(|last: char| last.is_ascii_digit())
 }
 
+/// How often a window that changed is read again before a yes is lost.
+const LOOKS: usize = 3;
+/// The most words of a text that says one thing, such as a name or a price.
+const FEW: usize = 6;
+/// Whether `new` says the same as `old` about something else: another number, or another name.
+fn alike(old: &str, new: &str) -> bool {
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap());
+    let (Some((kind, old)), Some((other, new))) = (old.split_once(' '), new.split_once(' ')) else {
+        return false;
+    };
+    let numbered = |text: &str| NUMBER.replace_all(text, "#").into_owned();
+    // A time alone is the time of something else, such as another message.
+    let names = old.contains(|c: char| c.is_alphabetic() || "$\u{20ac}\u{a3}\u{a5}".contains(c));
+    let words = |text: &str| -> Vec<String> {
+        let words = text.split(|c: char| !c.is_alphanumeric());
+        let words = words.filter(|word| !word.is_empty());
+        words.map(str::to_lowercase).collect()
+    };
+    let (before, after) = (words(old), words(new));
+    let most = before.len().max(after.len());
+    let shared = before.iter().filter(|word| after.contains(word)).count();
+    let few = most <= FEW && shared > 0 && 2 * shared >= most;
+    kind == other && names && (numbered(old) == numbered(new) || few)
+}
+
+/// How many lines that both have come before each line of `old`, and before each line of `new`.
+/// Lines with the same number are in the same place, however far the others were moved.
+fn places(old: &[Line], new: &[Line]) -> (Vec<usize>, Vec<usize>) {
+    let same = |a: usize, b: usize| old[a].text == new[b].text;
+    // The longest common part of what follows each pair of lines.
+    let mut rest = vec![vec![0u32; new.len() + 1]; old.len() + 1];
+    for a in (0..old.len()).rev() {
+        for b in (0..new.len()).rev() {
+            rest[a][b] = if same(a, b) {
+                rest[a + 1][b + 1] + 1
+            } else {
+                rest[a + 1][b].max(rest[a][b + 1])
+            };
+        }
+    }
+    let (mut before, mut after) = (vec![0; old.len()], vec![0; new.len()]);
+    let (mut a, mut b, mut common) = (0, 0, 0);
+    while a < old.len() || b < new.len() {
+        if a < old.len() && b < new.len() && same(a, b) {
+            (before[a], after[b]) = (common, common);
+            (a, b, common) = (a + 1, b + 1, common + 1);
+        } else if b == new.len() || a < old.len() && rest[a + 1][b] >= rest[a][b + 1] {
+            before[a] = common;
+            a += 1;
+        } else {
+            after[b] = common;
+            b += 1;
+        }
+    }
+    (before, after)
+}
+
 /// One line of a window, with its element if it has one.
 #[derive(Clone)]
 struct Line {
+    /// Its number from the top.
+    at: usize,
     id: Option<u32>,
     text: String,
     frame: Option<Frame>,
@@ -1349,7 +1478,9 @@ impl Print {
             app: window.app.clone(),
             title: still(&window.title),
             lines: lines
-                .map(|(id, text)| Line {
+                .enumerate()
+                .map(|(at, (id, text))| Line {
+                    at,
                     id,
                     text: text.into(),
                     frame: id.and_then(frame),
@@ -1417,16 +1548,30 @@ impl Print {
             ];
             (a.y - b.y).abs() <= PLACE && ends.iter().any(|end| end.abs() <= PLACE)
         };
-        gone.iter().all(|old| {
-            let mut here = new.iter().filter(|new| {
-                let places = old.frame.as_ref().zip(new.frame.as_ref());
-                places.is_some_and(|(a, b)| near(a, b))
-            });
-            if element.is_none() {
-                return here.any(|new| went_on(&old.text, &new.text, passed));
-            }
-            here.all(|new| went_on(&old.text, &new.text, passed))
-        })
+        // New lines move the others, so a text can have changed and moved.
+        let (before, after) = if gone.is_empty() || new.is_empty() {
+            (vec![], vec![])
+        } else {
+            places(&self.lines, &now.lines)
+        };
+        let moved = |old: &Line| {
+            new.iter().any(|new| {
+                before[old.at] == after[new.at]
+                    && alike(&old.text, &new.text)
+                    && !went_on(&old.text, &new.text, passed)
+            })
+        };
+        !gone.iter().any(moved)
+            && gone.iter().all(|old| {
+                let mut here = new.iter().filter(|new| {
+                    let places = old.frame.as_ref().zip(new.frame.as_ref());
+                    places.is_some_and(|(a, b)| near(a, b))
+                });
+                if element.is_none() {
+                    return here.any(|new| went_on(&old.text, &new.text, passed));
+                }
+                here.all(|new| went_on(&old.text, &new.text, passed))
+            })
     }
 }
 fn list(action: &Value, name: &str) -> Vec<String> {
