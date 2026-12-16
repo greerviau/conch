@@ -545,6 +545,7 @@ pub fn shutdown(app: &AppHandle) {
     if app.try_state::<Computer>().is_some() {
         stop(app);
         hermes::shutdown(GOODBYE);
+        shot::sweep(&std::env::temp_dir());
     }
 }
 
@@ -762,6 +763,7 @@ pub fn setup(app: &AppHandle) {
         work(&handle, &orders, &mut agent);
     });
     let settings = app.state::<AppState>().inner.locked().settings.clone();
+    shot::sweep(&std::env::temp_dir());
     wake::sweep(
         &app.state::<AppState>().data,
         &settings.computer_use.wake_models,

@@ -2,17 +2,15 @@
 
 use super::agent::{Shot, time};
 use super::marks;
-use super::safety::{Frame, Rules};
-use crate::app::AppState;
-use crate::lock::Locked;
+use super::safety::Frame;
 use regex::Regex;
 use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::mpsc::channel;
-use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use std::time::{Duration, Instant};
+use tauri::AppHandle;
 
 /// Words for a screenshot, also in the other languages of `safety.rs`.
 static WORDS: LazyLock<Regex> = LazyLock::new(|| {
@@ -20,12 +18,57 @@ static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)\bscreen ?(?:shot|grab|capture)|\bsnapshot|\bbildschirmfoto",
         r"|\bcapture d['\u{2019}]\u{e9}cran|\bcaptura de (?:pantalla|ecr\u{e3}|tela)",
         r"|\bschermata|\bschermafbeelding",
+        r"|\b(?:picture|photo|image) of (?:\w+ ){0,3}(?:window|screen|page|display)\b",
+        r"|\bcapture (?:\w+ ){0,3}(?:window|screen|page|display)\b",
     ))
     .unwrap()
 });
+/// Words for a file or a place for one.
+static FILE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(?:sav(?:e|ed|ing)|files?|(?:to|on|onto) (?:the|my) desktop|folder|downloads?|png|",
+        r"speicher\w*|datei|schreibtisch|ordner|enregistr\w*|sauvegard\w*|fichier|bureau|dossier|",
+        r"gu\u{e1}rd\w*|guard\w*|archivo|escritorio|carpeta|salva\w*|scrivania|cartella|",
+        r"ficheiro|arquivo|opsla\w*|sla|bewaar\w*|bestand|bureaublad)\b",
+    ))
+    .unwrap()
+});
+/// Words for the whole screen, besides those for a screenshot.
+static WHOLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(?:screen|display|desktop|monitor|all|everything|bildschirm|alles|\u{e9}cran|tout|",
+        r"pantalla|todo|schermo|tutto|tela|ecr\u{e3}|tudo|scherm)\b",
+    ))
+    .unwrap()
+});
+/// Words that say not to, unless "you" follows, as in "why don't you".
+static NOT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(?:don['\u{2019}]?t|not|never|without|no|nicht|kein\w*|pas|non|n\u{e3}o|niet|geen)\b",
+        r"( you\b)?",
+    ))
+    .unwrap()
+});
+/// Whether `words` are in the request, and their part of the sentence does not say not to.
+fn asks(words: &Regex, request: &str) -> bool {
+    words.find_iter(request).any(|found| {
+        let before = &request[..found.start()];
+        let part = before.rsplit(['.', ',', ';', ':', '!', '?', '\n']).next();
+        let mut not = NOT.captures_iter(part.unwrap_or_default());
+        !not.any(|not| not.get(1).is_none())
+    })
+}
 /// Whether the user asks for a screenshot, so what is drawn can be what they want in it.
 pub fn wanted(request: &str) -> bool {
-    WORDS.is_match(request)
+    asks(&WORDS, request)
+}
+/// Whether the user wants it as a file.
+pub fn filed(request: &str) -> bool {
+    asks(&FILE, request)
+}
+/// Whether the user wants the whole screen in it.
+pub fn whole(request: &str) -> bool {
+    asks(&WHOLE, request)
 }
 
 /// How long the main thread gets.
@@ -37,9 +80,18 @@ const DRAWN: Duration = Duration::from_millis(1500);
 
 /// A folder that only the user can read and that goes away with it.
 struct Scratch(PathBuf);
+const SCRATCH: &str = "conch-shot-";
+/// Removes the pictures that a quit left behind in `place`.
+pub fn sweep(place: &Path) {
+    for file in std::fs::read_dir(place).into_iter().flatten().flatten() {
+        if file.file_name().to_string_lossy().starts_with(SCRATCH) {
+            let _ = std::fs::remove_dir_all(file.path());
+        }
+    }
+}
 impl Scratch {
     fn new() -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!("conch-{}", uuid::Uuid::new_v4()));
+        let path = std::env::temp_dir().join(format!("{SCRATCH}{}", uuid::Uuid::new_v4()));
         let mut folder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
@@ -53,14 +105,26 @@ impl Drop for Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-/// Hides the widget, answers, and unless `marks` the drawings, until it goes away.
+/// Hides the windows of Conch, and unless `marks` the drawings too, until it goes away.
 struct Veil(AppHandle);
 impl Veil {
-    fn new(app: &AppHandle, marks: bool) -> Result<Self, String> {
+    fn new(app: &AppHandle, marks: bool, go: &dyn Fn() -> bool) -> Result<Self, String> {
         let veil = Self(app.clone());
         on_main(app, move || native::veil(true, marks))?;
-        std::thread::sleep(if marks { DRAWN } else { BLINK });
+        let start = Instant::now();
+        while start.elapsed() < if marks { DRAWN } else { BLINK } {
+            if !go() {
+                return Err(OFF.into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         Ok(veil)
+    }
+    /// Fails when another window of Conch shows now.
+    fn holds(&self) -> Result<(), String> {
+        let held = on_main(&self.0, native::veiled)?;
+        held.then_some(())
+            .ok_or("a window of Conch came onto the screen, so try again".into())
     }
 }
 impl Drop for Veil {
@@ -68,6 +132,7 @@ impl Drop for Veil {
         let _ = self.0.run_on_main_thread(|| native::veil(false, false));
     }
 }
+const OFF: &str = "the user stopped it or turned to something else";
 fn on_main<T: Send + 'static>(
     app: &AppHandle,
     work: impl FnOnce() -> T + Send + 'static,
@@ -106,23 +171,13 @@ pub fn take(
             }
         }
     } else {
-        // Something of a blocked app can show without being a window that Conch works in, such as
-        // what hangs from the menu bar, and it can come while the picture is taken.
-        let clear = || {
-            let state = app.state::<AppState>();
-            let rules = state.inner.locked().settings.computer_use.rules();
-            let found = blocked(native::seen(), &rules);
-            found.map_or(Ok(()), |name| Err(in_view(&name)))
-        };
-        clear()?;
-        let veil = Veil::new(app, shot.marks)?;
-        let taken = capture(&file);
-        drop(veil);
-        taken?;
-        clear()?;
+        let veil = Veil::new(app, shot.marks, go)?;
+        veil.holds()?;
+        capture(&file)?;
+        veil.holds()?;
     }
     if !go() {
-        return Err("the user stopped it".into());
+        return Err(OFF.into());
     }
     if !native::copy(&file) {
         return Err("the clipboard did not take the picture".into());
@@ -140,8 +195,9 @@ pub fn take(
     }
     Ok(told)
 }
-fn blocked(seen: Vec<String>, rules: &Rules) -> Option<String> {
-    seen.into_iter().find(|name| rules.blocked(name))
+/// The apps that show anything on the main screen.
+pub fn showing() -> Vec<String> {
+    native::seen()
 }
 fn desktop() -> Option<PathBuf> {
     std::env::home_dir().map(|home| home.join("Desktop"))
@@ -178,6 +234,7 @@ mod native {
     use std::os::unix::ffi::OsStrExt;
     unsafe extern "C" {
         fn conch_veil(on: bool, marks: bool);
+        fn conch_veil_holds() -> bool;
         fn conch_seen(names: *mut c_char, size: usize);
         fn conch_shot_add(
             file: *const c_char,
@@ -193,6 +250,10 @@ mod native {
     }
     pub fn veil(on: bool, marks: bool) {
         unsafe { conch_veil(on, marks) }
+    }
+    /// Whether nothing of Conch shows that the veil hides.
+    pub fn veiled() -> bool {
+        unsafe { conch_veil_holds() }
     }
     /// The apps with anything on the main screen.
     pub fn seen() -> Vec<String> {
@@ -222,6 +283,9 @@ mod native {
 mod native {
     use super::{Frame, Path, PathBuf};
     pub fn veil(_: bool, _: bool) {}
+    pub fn veiled() -> bool {
+        true
+    }
     pub fn seen() -> Vec<String> {
         vec![]
     }
@@ -238,7 +302,6 @@ mod native {
 
 #[cfg(test)]
 mod tests {
-    use super::super::safety::{Access, AppRule};
     use super::*;
 
     #[test]
@@ -248,11 +311,30 @@ mod tests {
             "Take a screen shot of it",
             "mach ein Bildschirmfoto",
             "haz una captura de pantalla",
+            "take a picture of this window",
+            "capture the whole screen",
+            "why don't you take a screenshot",
+            "that is not what I meant. Screenshot it",
         ] {
             assert!(wanted(request), "{request}");
         }
-        for request in ["what is on the screen", "shoot Maya a message"] {
+        for request in [
+            "what is on the screen",
+            "shoot Maya a message",
+            "what does this picture show",
+            "Don't take a screenshot or save a file",
+            "summarize it, but do not take a screenshot",
+            "never take a picture of my screen",
+        ] {
             assert!(!wanted(request), "{request}");
+        }
+        assert!(filed("screenshot this and save it on my desktop"));
+        for request in [
+            "screenshot my desktop",
+            "screenshot this, but don't save it",
+            "Don't take a screenshot or save a file",
+        ] {
+            assert!(!filed(request), "{request}");
         }
     }
     #[test]
@@ -285,19 +367,14 @@ mod tests {
         assert!(!path.exists());
     }
     #[test]
-    fn a_blocked_app_is_found_by_any_of_its_windows() {
-        let rules = Rules {
-            apps: vec![AppRule {
-                name: "Vault".into(),
-                access: Access::Blocked,
-            }],
-            ..Rules::default()
-        };
-        let seen = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
-        assert_eq!(
-            blocked(seen(&["Finder", "Vault"]), &rules).as_deref(),
-            Some("Vault")
-        );
-        assert_eq!(blocked(seen(&["Finder", "Mail"]), &rules), None);
+    fn a_picture_that_a_quit_left_behind_goes_at_the_next_start() {
+        let place = tempfile::tempdir().unwrap();
+        let left = place.path().join(format!("{SCRATCH}1"));
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("picture.png"), "private").unwrap();
+        std::fs::write(place.path().join("other"), "").unwrap();
+        sweep(place.path());
+        assert!(!left.exists());
+        assert!(place.path().join("other").exists());
     }
 }

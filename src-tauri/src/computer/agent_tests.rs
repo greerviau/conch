@@ -1,5 +1,5 @@
 use super::super::fake::Fake;
-use super::super::safety::{Access, AppRule};
+use super::super::safety::AppRule;
 use super::*;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, channel};
@@ -745,6 +745,44 @@ fn a_stop_while_a_drag_is_prepared_prevents_it() {
     session.start("move it").join().unwrap();
     assert_eq!(*session.fake.acts.locked(), [""; 0]);
 }
+/// The window can change between the last look and the picture that the driver takes.
+#[test]
+fn a_drag_lands_on_nothing_that_came_at_the_last_moment() {
+    let mut session = session(vec![
+        vec![r#"{"do":"drag","id":2,"to":4}"#, DONE],
+        vec![DONE],
+    ]);
+    let extra = session.fake.extra.clone();
+    let place = frame(400.0, 100.0, 100.0, 20.0);
+    extra.locked().push(("AXRow", "Documents", place));
+    *session.fake.during.locked() = Some(Box::new(move || {
+        extra.locked().push(("AXButton", "Send", place));
+    }));
+    session.start("file it").join().unwrap();
+    assert_eq!(*session.fake.acts.locked(), [""; 0]);
+    assert!(session.heard(1).contains("something else is there now"));
+}
+#[test]
+fn a_window_that_moves_after_the_yes_is_not_arranged() {
+    const OTHER: &str = r#"{"do":"arrange","window":2,"x":0}"#;
+    let mut session = session(vec![vec![OTHER, DONE], vec![DONE]]);
+    session.rules.locked().access = Access::Every;
+    let (control, mail) = (session.control.clone(), session.fake.mail.clone());
+    let mover = std::thread::spawn(move || {
+        // The task turns to the other app right before it moves the window.
+        let start = Instant::now();
+        while control.place() != 2 {
+            assert!(start.elapsed() < Duration::from_secs(5), "nothing moves");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        mail.locked().moved = 40.0;
+    });
+    let task = session.start("move Safari");
+    session.control.answer(session.question().number, true);
+    task.join().unwrap();
+    mover.join().unwrap();
+    assert_eq!(*session.fake.acts.locked(), [""; 0]);
+}
 #[test]
 fn arranging_a_window_asks_with_the_window_and_its_place() {
     const LEFT: &str = r#"{"do":"arrange","x":0,"y":0,"width":0.5,"height":1}"#;
@@ -852,7 +890,10 @@ const SCREEN: &str = r#"{"do":"screenshot","of":"screen"}"#;
 fn a_screenshot_is_of_the_window_or_the_whole_screen() {
     const BOTH: &str = r#"{"do":"screenshot","window":2,"drawings":true,"file":true}"#;
     let mut session = session(vec![vec![SHOT, BOTH, SCREEN, DONE]]);
-    session.start("screenshot all of it").join().unwrap();
+    session
+        .start("screenshot all of it and save a file")
+        .join()
+        .unwrap();
     assert_eq!(
         *session.fake.acts.locked(),
         ["picture of 1", "picture of 2", "picture of the screen"]
@@ -879,7 +920,7 @@ fn a_screenshot_is_of_the_window_or_the_whole_screen() {
         steps.collect::<Vec<_>>(),
         [
             "Take a screenshot of Mail",
-            "Take a screenshot of Safari",
+            "Take a screenshot of Safari and save it as a file",
             "Take a screenshot of the screen"
         ]
     );
@@ -888,8 +929,147 @@ fn a_screenshot_is_of_the_window_or_the_whole_screen() {
 fn a_screenshot_changes_nothing_so_the_drawings_and_the_picture_stay_right() {
     const DRAW: &str = r#"{"do":"draw","strokes":[{"path":[[1,1],[50,2]]}]}"#;
     let mut session = session(vec![vec![LOOK_AT], vec![POINT, SHOT, DRAW, DONE]]);
-    session.start("show me and copy it").join().unwrap();
+    session.start("show me and screenshot it").join().unwrap();
     assert_eq!(session.marks.locked().len(), 2);
+    assert_eq!(session.shots.locked().len(), 1);
+}
+#[test]
+fn a_screenshot_or_a_file_that_nobody_asked_for_needs_a_yes() {
+    const FILE: &str = r#"{"do":"screenshot","file":true}"#;
+    for (request, line, reason) in [
+        (
+            "summarize this mail",
+            SCREEN,
+            "take a screenshot you did not ask for",
+        ),
+        (
+            "screenshot this window",
+            SCREEN,
+            "take a picture of the whole screen",
+        ),
+        (
+            "screenshot this window",
+            FILE,
+            "save a file you did not ask for",
+        ),
+    ] {
+        let mut session = session(vec![vec![line, DONE]]);
+        let task = session.start(request);
+        let question = session.question();
+        assert_eq!(question.reason, reason);
+        session.control.answer(question.number, false);
+        task.join().unwrap();
+        assert_eq!(*session.fake.acts.locked(), [""; 0]);
+    }
+}
+#[test]
+fn the_whole_screen_follows_the_strictest_rule_of_what_shows() {
+    let rule = |access| {
+        vec![AppRule {
+            name: "Safari".into(),
+            access,
+        }]
+    };
+    let mut asks = session(vec![vec![SCREEN, DONE]]);
+    asks.rules.locked().apps = rule(Access::Every);
+    let task = asks.start("screenshot the whole screen");
+    let question = asks.question();
+    assert_eq!(question.reason, "take a screenshot");
+    asks.control.answer(question.number, true);
+    task.join().unwrap();
+    assert_eq!(*asks.fake.acts.locked(), ["picture of the screen"]);
+    // The app came after Conch had decided that nothing needs a yes.
+    let mut late = session(vec![vec![SCREEN, DONE], vec![DONE]]);
+    late.rules.locked().apps = vec![AppRule {
+        name: "Mail".into(),
+        access: Access::Every,
+    }];
+    late.fake.mail.locked().open = false;
+    let mail = late.fake.mail.clone();
+    late.when_running(move || mail.locked().open = true);
+    late.start("screenshot the whole screen").join().unwrap();
+    assert_eq!(*late.fake.acts.locked(), [""; 0]);
+    assert!(late.heard(1).contains("Mail came onto the screen"));
+}
+/// Where every app is free, nobody asks, also about a picture that the user did not ask for.
+#[test]
+fn an_app_with_a_stricter_rule_ends_a_picture_that_needed_no_yes() {
+    let mut session = session(vec![vec![SCREEN, DONE], vec![DONE]]);
+    session.rules.locked().apps = vec![AppRule {
+        name: "Safari".into(),
+        access: Access::Free,
+    }];
+    session.fake.mail.locked().open = false;
+    let mail = session.fake.mail.clone();
+    session.when_running(move || mail.locked().open = true);
+    session.start("what is the news").join().unwrap();
+    assert_eq!(*session.fake.acts.locked(), [""; 0]);
+    assert!(session.heard(1).contains("Mail came onto the screen"));
+}
+#[test]
+fn what_hangs_from_the_menu_bar_counts_for_the_whole_screen() {
+    let vault = |access| {
+        let session = session(vec![vec![SCREEN, DONE], vec![DONE]]);
+        session.fake.panels.locked().push("Vault".into());
+        session.rules.locked().apps = vec![AppRule {
+            name: "Vault".into(),
+            access,
+        }];
+        session
+    };
+    let mut asks = vault(Access::Every);
+    let task = asks.start("screenshot the whole screen");
+    asks.control.answer(asks.question().number, false);
+    task.join().unwrap();
+    assert_eq!(*asks.fake.acts.locked(), [""; 0]);
+    let mut blocked = vault(Access::Blocked);
+    blocked.start("screenshot the whole screen").join().unwrap();
+    assert_eq!(*blocked.fake.acts.locked(), [""; 0]);
+    let heard = blocked.heard(1);
+    assert!(heard.contains("Vault is on the screen, and the user blocked it"));
+}
+#[test]
+fn nothing_is_captured_once_the_user_turns_to_something_else() {
+    let hold: [fn(&Control); 3] = [
+        |control| control.stop(),
+        |control| control.drafting(true),
+        |control| control.speaking(true),
+    ];
+    for turn in hold {
+        let mut session = session(vec![vec![SHOT, DONE], vec![DONE]]);
+        let host = &mut session.agent.as_mut().unwrap().host;
+        let control = session.control.clone();
+        let (turned, wait) = channel();
+        let shoot = std::mem::replace(&mut host.shoot, Box::new(|_, _, _| unreachable!()));
+        // The widget and the drawings take a moment to go.
+        host.shoot = Box::new(move |shot, take, go| {
+            turn(&control);
+            let outcome = shoot(shot, take, go);
+            let _ = turned.send(());
+            outcome
+        });
+        let task = session.start("screenshot");
+        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        session.control.drafting(false);
+        session.control.speaking(false);
+        task.join().unwrap();
+        assert_eq!(*session.fake.acts.locked(), [""; 0]);
+        assert_eq!(*session.shots.locked(), []);
+    }
+}
+#[test]
+fn the_start_of_a_sentence_leaves_the_drawings_for_a_screenshot() {
+    let mut session = session(vec![vec![POINT, DONE], vec![DONE], vec![SHOT, DONE]]);
+    let (marks, control) = (session.marks.clone(), session.control.clone());
+    let mut agent = session.start("where is send").join().unwrap();
+    agent.run("can you please", control.interrupt(), Said::Unfinished);
+    assert_eq!(marks.locked().len(), 1);
+    agent.run(
+        "can you please screenshot that",
+        control.interrupt(),
+        Said::Whole,
+    );
+    assert_eq!(marks.locked().len(), 1);
     assert_eq!(session.shots.locked().len(), 1);
 }
 #[test]

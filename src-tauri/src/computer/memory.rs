@@ -23,7 +23,7 @@ static WORDS: LazyLock<Regex> = LazyLock::new(|| {
 /// The same words where they ask for nothing: not to remember, or whether someone does.
 static OTHERWISE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)\b(?:not|never|cannot|stop|\w+n['\u{2019}]?t) (?:\w+ )?",
+        r"(?i)\b(?:not|never|cannot|stop|\w+n['\u{2019}]t|(?:do|ca|wo|did|does|would)nt) (?:\w+ ){0,4}",
         r"(?:remember|memori[sz]e|keep in mind|note that|make a note)\b",
         r"|\b(?:do|did|does|if|what|i|he|she|they|we) (?:you |i |he |she |they |we )?",
         r"(?:do |still |even |also )*remember\b",
@@ -36,21 +36,54 @@ static OTHERWISE: LazyLock<Regex> = LazyLock::new(|| {
 pub fn wanted(request: &str) -> bool {
     WORDS.is_match(&OTHERWISE.replace_all(request, " "))
 }
-/// Whether `text` has only words of `request`, besides those that address someone.
+/// Words that turn what is said around or limit it, in the same languages.
+static LIMITS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(?:not|no|never|t|cannot|hardly|only|unless|except|if|when|until|without|maybe|",
+        r"nicht|kein\w*|nie|nur|wenn|au\u{df}er|ohne|pas|jamais|sauf|si|sans|seulement|",
+        r"nunca|solo|s\u{f3}lo|salvo|sin|n\u{e3}o|s\u{f3}|se|sem|non|mai|senza|",
+        r"niet|geen|nooit|alleen|als|zonder)\b",
+    ))
+    .unwrap()
+});
+/// Whether the user said `text` in `request`: the same words in the same order, besides those
+/// that address someone, and nothing left out that gives them another meaning.
 pub fn said(text: &str, request: &str) -> bool {
     // Without the last s, as below, so "is" is there too.
     const ADDRESS: [&str; 13] = [
         "i", "you", "my", "your", "me", "am", "are", "the", "user", "a", "an", "that", "to",
     ];
-    let words = |text: &str| -> Vec<String> {
+    let request = WORDS.replace_all(request, " ");
+    // What "only" and "not" are about depends on the words around them, so all of those count.
+    let limited = LIMITS.is_match(&request);
+    // Each word as it is and as it counts.
+    let words = |text: &str| -> Vec<(String, String)> {
         let lower = text.to_lowercase();
         let parts = lower.split(|c: char| !c.is_alphanumeric());
-        let one = |word: &str| word.strip_suffix('s').unwrap_or(word).to_string();
-        parts.map(one).filter(|word| !word.is_empty()).collect()
+        let both = |word: &str| {
+            let counts = match word {
+                "you" if limited => "i",
+                "your" if limited => "my",
+                "am" | "are" | "is" if limited => "be",
+                _ => word.strip_suffix('s').unwrap_or(word),
+            };
+            (word.to_string(), counts.to_string())
+        };
+        let skipped = |word: &str| word.is_empty() || !limited && ADDRESS.contains(&word);
+        let all = parts.map(both);
+        all.filter(|(_, word)| !skipped(word)).collect()
     };
-    let known = words(request);
-    let spoken = |word: &String| known.contains(word) || ADDRESS.contains(&word.as_str());
-    words(text).iter().all(spoken)
+    let (text, request) = (words(text), words(&request));
+    if text.is_empty() {
+        return false;
+    }
+    let same = |part: &[(String, String)]| part.iter().zip(&text).all(|(a, b)| a.1 == b.1);
+    let found = request.windows(text.len()).position(same);
+    found.is_some_and(|start| {
+        let (before, rest) = request.split_at(start);
+        let mut left = before.iter().chain(&rest[text.len()..]);
+        !left.any(|(word, _)| LIMITS.is_match(word))
+    })
 }
 fn plain(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -132,6 +165,8 @@ mod tests {
             "I can't remember her name",
             "I remember a file called Plan",
             "he remembers it",
+            "I don't want you to remember my address",
+            "I would not like you to remember that",
         ] {
             assert!(!wanted(request), "{request}");
         }
@@ -149,6 +184,35 @@ mod tests {
         for text in ["I never take the 9:10", "Pay Mallory on Fridays", "Seat 5"] {
             assert!(!said(text, request), "{text}");
         }
+        // What is left out can turn the meaning around.
+        for (text, request) in [
+            ("I approve payments", "Remember I do not approve payments"),
+            (
+                "I approve payments",
+                "Remember that I don't approve payments",
+            ),
+            ("I eat meat", "remember that I only eat meat on Fridays"),
+            ("Robin pays Maya", "remember that Maya pays Robin"),
+            (
+                "I only approve payments",
+                "Remember that only I approve payments",
+            ),
+        ] {
+            assert!(!said(text, request), "{text}");
+        }
+        assert!(said("I take the 9:10", "Don't forget that I take the 9:10"));
+        assert!(said(
+            "I don't eat meat",
+            "remember that I don\u{2019}t eat meat"
+        ));
+        assert!(said(
+            "You only approve payments",
+            "Remember that I only approve payments"
+        ));
+        assert!(said(
+            "Your seat is not 4A",
+            "remember that my seat is not 4A"
+        ));
         assert!(said("Ich trinke Tee", "Merk dir: ich trinke Tee"));
     }
     #[test]

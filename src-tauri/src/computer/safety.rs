@@ -1,5 +1,6 @@
 //! Decides, without the model, which actions need a yes from the user.
 
+use super::shot;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -489,8 +490,9 @@ pub struct Scene<'a> {
     pub title: &'a str,
     /// What the user asked for.
     pub request: &'a str,
-    /// The apps that play sound, for an action that goes to them. Nothing when that is unknown.
-    pub players: Option<Vec<String>>,
+    /// The apps that an action reaches when it is for no single one: those that play sound for a
+    /// media key, and those on the main screen for a picture of it. Nothing when that is unknown.
+    pub apps: Option<Vec<String>>,
     /// The app that opens the address of an action. Nothing when that is unknown.
     pub opener: Option<String>,
 }
@@ -500,9 +502,9 @@ fn touched<'a>(scene: &Scene<'a>) -> impl Iterator<Item = &'a Row> {
 }
 /// What a media key may do. macOS gives it to the app that plays, so the rules of those count.
 /// Nothing when none is known to play and one has a stricter rule, because the key could reach it.
-fn media_access(players: &[String], rules: &Rules) -> Option<Access> {
+fn strictest(apps: &[String], rules: &Rules) -> Option<Access> {
     let strict = rules.apps.iter().any(|rule| rule.access > rules.access);
-    let each = players.iter().map(|player| rules.access(player));
+    let each = apps.iter().map(|app| rules.access(app));
     each.max().or((!strict).then_some(rules.access))
 }
 pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
@@ -546,7 +548,7 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
         };
     }
     if kind == "media" {
-        return match media_access(scene.players.as_deref().unwrap_or_default(), rules) {
+        return match strictest(scene.apps.as_deref().unwrap_or_default(), rules) {
             Some(Access::Blocked) => Refuse("the app that plays is blocked in Conch".into()),
             Some(Access::Every) => Ask("control what plays".into()),
             Some(Access::Free | Access::Sensitive) => Allow,
@@ -556,11 +558,27 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
         };
     }
     if kind == "screenshot" {
-        // The whole screen belongs to no app, so the rule for all of them counts.
-        return match rules.access(app) {
+        let shown = scene.apps.as_deref().unwrap_or_default();
+        if let Some(app) = shown.iter().find(|app| rules.blocked(app)) {
+            return Refuse(shot::in_view(app));
+        }
+        // The whole screen belongs to every app that shows on it.
+        let access = shown.iter().map(|app| rules.access(app)).max();
+        return match access.unwrap_or_else(|| rules.access(app)) {
             Access::Blocked => Refuse(off_limits(app)),
             Access::Every => Ask("take a screenshot".into()),
-            Access::Sensitive | Access::Free => Allow,
+            Access::Free => Allow,
+            // The words of a window can ask for one too.
+            Access::Sensitive if !shot::wanted(scene.request) => {
+                Ask("take a screenshot you did not ask for".into())
+            }
+            Access::Sensitive if scene.apps.is_some() && !shot::whole(scene.request) => {
+                Ask("take a picture of the whole screen".into())
+            }
+            Access::Sensitive if action["file"] == true && !shot::filed(scene.request) => {
+                Ask("save a file you did not ask for".into())
+            }
+            Access::Sensitive => Allow,
         };
     }
     if rules.blocked(app) {
@@ -747,7 +765,7 @@ mod tests {
             app,
             title: "",
             request: "open my GitHub notifications and tides.example.org/today",
-            players: None,
+            apps: None,
             opener: Some("Safari".into()),
         };
         review(&action, &scene, rules)
@@ -920,7 +938,7 @@ mod tests {
                 app: "Finder",
                 title: "",
                 request: "",
-                players: None,
+                apps: None,
                 opener: None,
             };
             review(&json!({"do":"drag"}), &scene, &Rules::default())
@@ -1166,7 +1184,7 @@ mod tests {
                 app: "Mail",
                 title: "",
                 request: "",
-                players: None,
+                apps: None,
                 opener: opener.map(str::to_string),
             };
             review(&json!({"do":"open","url":url}), &scene, rules)
@@ -1333,7 +1351,7 @@ mod tests {
                 app: "Mail",
                 title: "",
                 request: "pause it",
-                players: Some(players.iter().map(|name| name.to_string()).collect()),
+                apps: Some(players.iter().map(|name| name.to_string()).collect()),
                 opener: None,
             };
             review(&json!({"do":"media","action":"pause"}), &scene, rules)

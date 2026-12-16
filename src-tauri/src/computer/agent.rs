@@ -6,7 +6,7 @@ use super::{
     hand,
     ink::{self, Stroke},
     memory,
-    safety::{self, Frame, Rules, Scene, Verdict},
+    safety::{self, Access, Frame, Rules, Scene, Verdict},
     shot,
 };
 use crate::lock::Locked;
@@ -361,6 +361,11 @@ fn quoted(text: &str) -> String {
     let lines: Vec<_> = text.split(breaks).map(|line| format!("| {line}")).collect();
     lines.join("\n")
 }
+/// Whether a request leaves the drawings of the one before it. A screenshot can be of them, and
+/// an unfinished sentence can still become a request for one.
+fn spares(request: &str, said: Said) -> bool {
+    said != Said::Overheard && (said == Said::Unfinished || shot::wanted(request))
+}
 /// What the agent has to wait for, if anything.
 fn held(control: &Control, host: &Host) -> Option<Phase> {
     if control.drafting.load(SeqCst) {
@@ -485,9 +490,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             self.idle(epoch);
             return;
         }
-        // Words for someone else leave the drawings alone, and a screenshot can be of them.
-        let old = said != Said::Overheard && shot::wanted(request);
-        if said != Said::Overheard && !old {
+        if said != Said::Overheard && !spares(request, said) {
             let _ = (self.host.draw)(None, &|| true);
         }
         let mut note = String::new();
@@ -577,7 +580,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
     ) -> Result<Next, String> {
         let mut image = false;
         // Whether the drawings of an earlier request are still there.
-        let mut old = said != Said::Overheard && shot::wanted(request);
+        let mut old = spares(request, said);
         for _ in 0..ROUNDS {
             // Nothing is read or sent while the user types or dictates.
             if clear(&self.control, &self.host, epoch).is_none() {
@@ -803,7 +806,7 @@ struct Hands<'a, D: Desktop> {
     view: View,
     /// Whether an action since `view` can have changed the window.
     stale: bool,
-    /// The apps that played sound when the action was judged.
+    /// The apps that the action reached when it was judged, if it is for no single one.
     players: Option<Vec<String>>,
     /// The app that opens the address of the action, when it was judged.
     opener: Option<String>,
@@ -978,7 +981,7 @@ impl<D: Desktop> Hands<'_, D> {
             }
         };
         let ends = if kind == "drag" {
-            match self.ends(&action) {
+            match ends(&action, self.shown, &self.view) {
                 Ok(ends) => Some(ends),
                 Err(problem) => {
                     result("NOT DONE", &problem);
@@ -1020,7 +1023,12 @@ impl<D: Desktop> Hands<'_, D> {
             (_, Some(shot)) => {
                 let window = shot.window.as_ref();
                 let what = window.map_or("the screen", |window| &window.app);
-                format!("Take a screenshot of {what}")
+                let file = if shot.file {
+                    " and save it as a file"
+                } else {
+                    ""
+                };
+                format!("Take a screenshot of {what}{file}")
             }
             _ => describe(
                 &action,
@@ -1043,10 +1051,16 @@ impl<D: Desktop> Hands<'_, D> {
             .or(self.target.as_ref().filter(|_| shot.is_none()))
             .map(|window| (window.app.clone(), window.title.clone()))
             .unwrap_or_default();
-        self.players = if kind == "media" {
-            self.desktop.players()
-        } else {
-            None
+        self.players = match &shot {
+            Some(shot) if shot.window.is_none() => match self.desktop.showing() {
+                Ok(apps) => Some(apps),
+                Err(problem) => {
+                    result("NOT DONE", &problem);
+                    return Next::Look { image: false };
+                }
+            },
+            _ if kind == "media" => self.desktop.players(),
+            _ => None,
         };
         self.opener = action["url"]
             .as_str()
@@ -1059,7 +1073,7 @@ impl<D: Desktop> Hands<'_, D> {
             app: &app,
             title: &title,
             request: self.request,
-            players: self.players.clone(),
+            apps: self.players.clone(),
             opener: self.opener.clone(),
         };
         let strict = if early {
@@ -1156,21 +1170,36 @@ impl<D: Desktop> Hands<'_, D> {
         })
     }
     fn shoot(&mut self, shot: &Shot, rules: &Rules) -> Result<String, String> {
-        if shot.window.is_none() {
-            let screens = self.desktop.screens();
-            let main = screens.first().ok_or("there is no screen")?;
-            let shows = |window: &&Window| ink::shared(&window.bounds, main) > 0.0;
-            let windows = self.desktop.windows()?;
-            let mut shown = windows.iter().filter(shows);
-            if let Some(window) = shown.find(|window| rules.blocked(&window.app)) {
-                return Err(shot::in_view(&window.app));
-            }
-        }
-        self.ready(rules)?;
         let (control, host, epoch) = (self.control, self.host, self.epoch);
         let desktop = &mut *self.desktop;
-        let mut take = |file: &Path| desktop.picture(shot.window.as_ref(), file);
-        (host.shoot)(shot, &mut take, &|| control.current(epoch))
+        let judged = self.players.clone().unwrap_or_default();
+        let strictest = judged.iter().map(|app| rules.access(app)).max();
+        // An app can come onto the screen after the decision, also while the picture is taken.
+        let clear = |desktop: &mut D| {
+            if shot.window.is_some() {
+                return Ok(());
+            }
+            for app in desktop.showing()? {
+                let access = rules.access(&app);
+                if access == Access::Blocked {
+                    return Err(shot::in_view(&app));
+                }
+                let stricter = access == Access::Every || Some(access) > strictest;
+                if stricter && !judged.contains(&app) {
+                    return Err(format!("{app} came onto the screen, so try again"));
+                }
+            }
+            Ok(())
+        };
+        let mut take = |file: &Path| {
+            clear(desktop)?;
+            ready(control, host, epoch, rules)?;
+            desktop.picture(shot.window.as_ref(), file)?;
+            clear(desktop)
+        };
+        (host.shoot)(shot, &mut take, &|| {
+            ready(control, host, epoch, rules).is_ok()
+        })
     }
     /// A window that is open and not blocked.
     fn open_window(&mut self, id: i64, rules: &Rules) -> Result<Window, String> {
@@ -1187,10 +1216,16 @@ impl<D: Desktop> Hands<'_, D> {
             // The mouse was only looked at in the other app.
             std::thread::sleep(hand::NOTICE);
         }
-        let done = self.ready(rules);
-        let done = done.and_then(|()| self.desktop.place(&moves.window, &moves.to));
+        let done = self.place(moves, rules);
         self.control.place.store(before, SeqCst);
         done
+    }
+    fn place(&mut self, moves: &Moves, rules: &Rules) -> Result<String, String> {
+        if !self.stays(&moves.window)? {
+            return Err("the window changed meanwhile, so look again".into());
+        }
+        self.ready(rules)?;
+        self.desktop.place(&moves.window, &moves.to)
     }
     /// The window that an `arrange` is for, and where it has to go. What the action leaves out
     /// stays as it is.
@@ -1244,89 +1279,22 @@ impl<D: Desktop> Hands<'_, D> {
             screen: screen + 1,
         })
     }
-    /// Where a drag begins and ends in the latest view, and what is there.
-    fn ends(&self, action: &Value) -> Result<Ends, String> {
-        let place = |id: &Value| {
-            let id = id.as_u64().ok_or("it needs the id of an element")?;
-            let shown = self.shown.rows.iter().find(|row| u64::from(row.id) == id);
-            let now = shown.and_then(|shown| again(shown, self.shown, &self.view));
-            let now = now.ok_or("the latest view has no such element, or another one")?;
-            let seen = now.frame.within(&self.view.bounds);
-            let seen = seen.ok_or("one end of it is out of sight, so scroll to it first")?;
-            Ok::<_, String>((middle(&seen), now.clone()))
-        };
-        let (from, _) = place(&action["id"])?;
-        // The mouse reaches whatever lies at a place, also what is behind something smaller. The
-        // title of a whole window or page says nothing about a place in it.
-        let at = |at: (f64, f64)| {
-            let covers = move |row: &&safety::Row| {
-                let (x, y) = (at.0 - row.frame.x, at.1 - row.frame.y);
-                let whole = matches!(row.role.as_str(), "AXWindow" | "AXWebArea");
-                let inside = (0.0..row.frame.width).contains(&x);
-                !whole && inside && (0.0..row.frame.height).contains(&y)
-            };
-            self.view.rows.iter().filter(covers)
-        };
-        let (to, onto) = if action["to"].is_null() {
-            let to = self.spot(action)?;
-            // The smallest one is what the user sees there.
-            let size = |row: &&safety::Row| row.frame.width * row.frame.height;
-            let row = at(to).min_by(|a, b| size(a).total_cmp(&size(b)));
-            (to, row.cloned())
-        } else {
-            let (to, row) = place(&action["to"])?;
-            (to, Some(row))
-        };
-        Ok(Ends {
-            from,
-            to,
-            onto,
-            under: at(from).chain(at(to)).cloned().collect(),
-        })
-    }
     /// Drags between the ends as they are now. They can have moved since `judged`, but what lies
     /// there must be the same.
     fn drag(&mut self, action: &Value, judged: &Ends, rules: &Rules) -> Result<String, String> {
-        self.refresh(rules)?;
-        // The drag changes what was just read.
-        self.stale = true;
-        let ends = self.ends(action)?;
-        if !ends.alike(judged) {
-            return Err("something else is there now, so look again".into());
-        }
-        let window = self.target.clone().ok_or("no window is open")?;
-        self.ready(rules)?;
-        let (control, host, epoch) = (self.control, self.host, self.epoch);
-        let go = || ready(control, host, epoch, rules).is_ok();
-        self.desktop.drag(&window, ends.from, ends.to, &go)
+        let window = self.same_window(rules)?;
+        *self.target = Some(window.clone());
+        let (control, host, epoch, shown) = (self.control, self.host, self.epoch, self.shown);
+        let place = |view: &View| {
+            let ends = ends(action, shown, view)?;
+            if !ends.alike(judged) {
+                return Err("something else is there now, so look again".into());
+            }
+            ready(control, host, epoch, rules)?;
+            Ok((ends.from, ends.to))
+        };
+        self.desktop.drag(&window, &place)
     }
-    /// A place on the screen that the action names by `x` and `y` in the picture of the window.
-    fn spot(&self, action: &Value) -> Result<(f64, f64), String> {
-        if action["x"].is_null() || action["y"].is_null() {
-            return Err("it needs the id of an element, or x and y in a picture".into());
-        }
-        self.over(&action["x"], &action["y"])
-    }
-    /// Where a point of the picture that the model saw is on the screen.
-    fn over(&self, x: &Value, y: &Value) -> Result<(f64, f64), String> {
-        let (view, shown) = (&self.view, self.shown);
-        let point = x.as_f64().zip(y.as_f64());
-        let (x, y) = point.ok_or("a point is two numbers, x and y")?;
-        if shown.image.is_none() || shown.size.0 <= 0.0 {
-            return Err("look with a picture first".into());
-        }
-        if shown.bounds != view.bounds {
-            return Err("the window moved after the picture".into());
-        }
-        let inside = |at: f64, size: f64| (-1.0..=size + 1.0).contains(&at);
-        if !inside(x, shown.size.0) || !inside(y, shown.size.1) {
-            return Err("a point is outside of the picture".into());
-        }
-        // The picture can be smaller than the window.
-        let scale = view.bounds.width / shown.size.0;
-        Ok((view.bounds.x + x * scale, view.bounds.y + y * scale))
-    }
-
     /// Does what the user wants of Conch itself.
     fn widget(&mut self, action: &str, results: &mut Vec<String>) -> Next {
         let own = match action {
@@ -1583,7 +1551,7 @@ impl<D: Desktop> Hands<'_, D> {
             let row = view.rows.iter().find(|row| row.id == id);
             row.ok_or("no such element")?.frame
         } else {
-            let (x, y) = self.spot(action)?;
+            let (x, y) = spot(action, self.shown, &self.view)?;
             square((x, y), 12.0)
         };
         let frame = frame
@@ -1609,7 +1577,7 @@ impl<D: Desktop> Hands<'_, D> {
                 let points = path
                     .iter()
                     .take(POINTS)
-                    .map(|point| self.over(&point[0], &point[1]));
+                    .map(|point| over(&point[0], &point[1], self.shown, &self.view));
                 Ok(Stroke {
                     points: points.collect::<Result<_, _>>()?,
                     closed: stroke["closed"] == true,
@@ -1791,6 +1759,72 @@ impl Ends {
         };
         all(self) == all(other)
     }
+}
+
+/// Where a drag begins and ends in `view`, and what is there.
+fn ends(action: &Value, shown: &View, view: &View) -> Result<Ends, String> {
+    let place = |id: &Value| {
+        let id = id.as_u64().ok_or("it needs the id of an element")?;
+        let seen = shown.rows.iter().find(|row| u64::from(row.id) == id);
+        let now = seen.and_then(|seen| again(seen, shown, view));
+        let now = now.ok_or("the latest view has no such element, or another one")?;
+        let seen = now.frame.within(&view.bounds);
+        let seen = seen.ok_or("one end of it is out of sight, so scroll to it first")?;
+        Ok::<_, String>((middle(&seen), now.clone()))
+    };
+    let (from, _) = place(&action["id"])?;
+    // The mouse reaches whatever lies at a place, also what is behind something smaller. The
+    // title of a whole window or page says nothing about a place in it.
+    let at = |at: (f64, f64)| {
+        let covers = move |row: &&safety::Row| {
+            let (x, y) = (at.0 - row.frame.x, at.1 - row.frame.y);
+            let whole = matches!(row.role.as_str(), "AXWindow" | "AXWebArea");
+            let inside = (0.0..row.frame.width).contains(&x);
+            !whole && inside && (0.0..row.frame.height).contains(&y)
+        };
+        view.rows.iter().filter(covers)
+    };
+    let (to, onto) = if action["to"].is_null() {
+        let to = spot(action, shown, view)?;
+        // The smallest one is what the user sees there.
+        let size = |row: &&safety::Row| row.frame.width * row.frame.height;
+        let row = at(to).min_by(|a, b| size(a).total_cmp(&size(b)));
+        (to, row.cloned())
+    } else {
+        let (to, row) = place(&action["to"])?;
+        (to, Some(row))
+    };
+    Ok(Ends {
+        from,
+        to,
+        onto,
+        under: at(from).chain(at(to)).cloned().collect(),
+    })
+}
+/// A place on the screen that the action names by `x` and `y` in the picture of the window.
+fn spot(action: &Value, shown: &View, view: &View) -> Result<(f64, f64), String> {
+    if action["x"].is_null() || action["y"].is_null() {
+        return Err("it needs the id of an element, or x and y in a picture".into());
+    }
+    over(&action["x"], &action["y"], shown, view)
+}
+/// Where a point of the picture that the model saw is on the screen.
+fn over(x: &Value, y: &Value, shown: &View, view: &View) -> Result<(f64, f64), String> {
+    let point = x.as_f64().zip(y.as_f64());
+    let (x, y) = point.ok_or("a point is two numbers, x and y")?;
+    if shown.image.is_none() || shown.size.0 <= 0.0 {
+        return Err("look with a picture first".into());
+    }
+    if shown.bounds != view.bounds {
+        return Err("the window moved after the picture".into());
+    }
+    let inside = |at: f64, size: f64| (-1.0..=size + 1.0).contains(&at);
+    if !inside(x, shown.size.0) || !inside(y, shown.size.1) {
+        return Err("a point is outside of the picture".into());
+    }
+    // The picture can be smaller than the window.
+    let scale = view.bounds.width / shown.size.0;
+    Ok((view.bounds.x + x * scale, view.bounds.y + y * scale))
 }
 
 /// The smallest part of a screen that a window gets, in each direction.

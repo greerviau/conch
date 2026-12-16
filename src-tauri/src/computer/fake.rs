@@ -1,6 +1,6 @@
 //! A pretend Mac with a mail app, for tests.
 
-use super::desktop::{Desktop, View, Window};
+use super::desktop::{Desktop, Places, View, Window};
 use super::safety::{Frame, Row};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -59,6 +59,8 @@ pub struct Fake {
     pub extra: Arc<Mutex<Vec<Extra>>>,
     /// What happens between the decision to drag and the drag.
     pub during: Arc<Mutex<Option<Event>>>,
+    /// The apps that show something from the menu bar.
+    pub panels: Arc<Mutex<Vec<String>>>,
     reads: u32,
 }
 
@@ -295,21 +297,14 @@ impl Desktop for Fake {
         self.acts.lock().unwrap().push(format!("context {token}"));
         Ok("ok".into())
     }
-    fn drag(
-        &mut self,
-        _: &Window,
-        from: (f64, f64),
-        to: (f64, f64),
-        go: &dyn Fn() -> bool,
-    ) -> Result<String, String> {
+    fn drag(&mut self, window: &Window, ends: &Places) -> Result<String, String> {
         // The real one takes a picture first, and much can happen meanwhile.
         let during = self.during.lock().unwrap().take();
         if let Some(during) = during {
             during();
         }
-        if !go() {
-            return Err("the user stopped it or turned to something else".into());
-        }
+        let view = self.view(window, true, "conch-check")?;
+        let (from, to) = ends(&view)?;
         let drag = format!("drag {},{} to {},{}", from.0, from.1, to.0, to.1);
         self.acts.lock().unwrap().push(drag);
         Ok("ok".into())
@@ -326,6 +321,13 @@ impl Desktop for Fake {
         );
         self.acts.lock().unwrap().push(place);
         Ok("ok".into())
+    }
+    fn showing(&mut self) -> Result<Vec<String>, String> {
+        let main = self.screens()[0];
+        let windows = self.windows()?.into_iter();
+        let windows = windows.filter(|it| super::ink::shared(&it.bounds, &main) > 0.0);
+        let panels = self.panels.lock().unwrap().clone();
+        Ok(windows.map(|window| window.app).chain(panels).collect())
     }
     fn screens(&mut self) -> Vec<Frame> {
         let screen = |x, y, width, height| Frame {

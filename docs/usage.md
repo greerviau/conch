@@ -335,13 +335,13 @@ Conch speaks the first 1,200 characters of an answer.
 ### Screenshots
 
 Say "screenshot this window" or "screenshot the whole screen", and Conch copies the picture to the clipboard. Ask for a file too, and it goes where macOS puts your screenshots, which is the desktop unless you chose another folder.
-The widget and answers are never in it. Drawings and their notes are there when you ask for them, such as "circle the Export button and screenshot it with the circle".
-The whole screen means the main one. Conch takes no picture of a blocked app, and none of the whole screen while a blocked app shows on it. It asks first only where every action does.
+The windows of Conch and its answers are never in it. Drawings and their notes are there when you ask for them, such as "circle the Export button and screenshot it with the circle".
+The whole screen means the main one. Conch takes no picture of a blocked app, and none of the whole screen while a blocked app shows on it. It asks first where every action does, and when your own words do not ask for a screenshot or for a file.
 
 ### Memory
 
 With Remember things, off by default, Conch keeps what you ask it to remember, such as "remember that I take the 9:10", and the assistant gets it with every later request. The widget shows what it remembered, with Undo.
-Conch remembers something only when your own words ask for it, and it asks you before it keeps words that you did not say. It knows that wording in English, German, French, Spanish, Italian, Portuguese, and Dutch.
+Conch remembers something only when your own words ask for it, and it asks you before it keeps words that you did not say, or leaves out one that changes their meaning, such as "not" or "only". It knows that wording in English, German, French, Spanish, Italian, Portuguese, and Dutch.
 Memory under Controls lists up to 50 things of 200 characters each. You can add and remove them there.
 
 ### Interrupt a task

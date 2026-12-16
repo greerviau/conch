@@ -40,6 +40,12 @@ void conch_bundle_path(int pid, char *buffer, int size) {
     if (size > 0) buffer[0] = 0;
     if (path) [path getCString:buffer maxLength:size encoding:NSUTF8StringEncoding];
 }
+// While a picture of the screen is taken, what Conch shows stays clear. Each window keeps
+// whether it shows after that.
+static bool conch_veil_on;
+static bool conch_veil_marks;
+static char conch_veiled;
+static bool conch_veils(NSWindow *window);
 // Fades a window in or out. One that comes back while it fades out stays. It takes no clicks
 // while it goes, and its owner decides about them when it comes.
 static char conch_fade_out;
@@ -53,6 +59,10 @@ static void conch_fade(NSWindow *window, bool visible) {
         [window orderFrontRegardless];
     } else {
         window.ignoresMouseEvents = YES;
+    }
+    if (conch_veils(window)) {
+        objc_setAssociatedObject(window, &conch_veiled, @(visible), OBJC_ASSOCIATION_RETAIN);
+        return;
     }
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
         context.duration = visible ? 0.16 : 0.2;
@@ -192,7 +202,9 @@ bool conch_full_screen(void) {
                 if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
                 double values[] = {CGRectGetMinX(bounds), CGRectGetMinY(bounds), CGRectGetWidth(bounds), CGRectGetHeight(bounds)};
                 double all[] = {CGRectGetMinX(area), CGRectGetMinY(area), CGRectGetWidth(area), CGRectGetHeight(area)};
-                if (conch_covers(values, all, screen.safeAreaInsets.top, menu)) return true;
+                double notch = 0;
+                if (@available(macOS 12.0, *)) notch = screen.safeAreaInsets.top;
+                if (conch_covers(values, all, notch, menu)) return true;
             }
         }
         return false;
@@ -750,22 +762,54 @@ bool conch_window_bounds(int64_t number, double *values) {
 }
 
 // Screenshots.
-static char conch_veiled;
-// Hides what Conch shows over other windows, or brings it back. With `marks`, drawings stay.
+// Whether the veil covers a window: all but the icon in the menu bar and, with its marks, the
+// drawings.
+static bool conch_veils(NSWindow *window) {
+    if (!conch_veil_on || window.level == NSStatusWindowLevel) return false;
+    bool drawing = [conch_sheets.allValues containsObject:(NSPanel *)window] && !objc_getAssociatedObject(window, &conch_sheet_answer);
+    return !(conch_veil_marks && drawing);
+}
+// Sets what a window shows at once, also when it is fading.
+static void conch_alpha(NSWindow *window, double alpha) {
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = 0;
+        window.animator.alphaValue = alpha;
+    }];
+    window.alphaValue = alpha;
+}
+// Hides the windows of Conch or brings them back. With `marks`, drawings stay.
 void conch_veil(bool on, bool marks) {
+    if (on) {
+        conch_veil_marks = marks;
+        conch_veil_on = true;
+    }
     for (NSWindow *window in NSApp.windows) {
-        NSNumber *before = objc_getAssociatedObject(window, &conch_veiled);
-        if (!on) {
-            if (before) window.alphaValue = before.doubleValue;
-            objc_setAssociatedObject(window, &conch_veiled, nil, OBJC_ASSOCIATION_RETAIN);
+        if (!conch_veils(window)) continue;
+        NSNumber *shows = objc_getAssociatedObject(window, &conch_veiled);
+        if (on) {
+            if (shows || !window.isVisible) continue;
+            // One that is still fading in has to come back whole.
+            bool leaves = objc_getAssociatedObject(window, &conch_fade_out) != nil;
+            objc_setAssociatedObject(window, &conch_veiled, @(!leaves), OBJC_ASSOCIATION_RETAIN);
+            conch_alpha(window, 0);
             continue;
         }
-        if (before || !window.isVisible || window.level != NSFloatingWindowLevel) continue;
-        if (marks && [conch_sheets.allValues containsObject:(NSPanel *)window] && !objc_getAssociatedObject(window, &conch_sheet_answer)) continue;
-        // One that is still fading in has to come back whole.
-        objc_setAssociatedObject(window, &conch_veiled, @(objc_getAssociatedObject(window, &conch_fade_out) ? 0 : 1), OBJC_ASSOCIATION_RETAIN);
-        window.alphaValue = 0;
+        if (!shows) continue;
+        objc_setAssociatedObject(window, &conch_veiled, nil, OBJC_ASSOCIATION_RETAIN);
+        if (shows.boolValue) {
+            conch_alpha(window, 1);
+        } else {
+            [window orderOut:nil];
+        }
     }
+    if (!on) conch_veil_on = false;
+}
+// Whether no window of Conch shows that the veil hides. One can have come after the veil.
+bool conch_veil_holds(void) {
+    for (NSWindow *window in NSApp.windows) {
+        if (conch_veils(window) && window.isVisible && window.alphaValue > 0) return false;
+    }
+    return true;
 }
 // The names of the apps that show anything on the main screen, one on each line.
 void conch_seen(char *names, size_t size) {
@@ -777,10 +821,12 @@ void conch_seen(char *names, size_t size) {
         for (NSDictionary *window in windows) {
             CGRect bounds;
             if ([window[(id)kCGWindowOwnerPID] intValue] == getpid()) continue;
-            // An icon in the menu bar shows nothing of its app.
-            if ([window[(id)kCGWindowLayer] intValue] == CGWindowLevelForKey(kCGStatusWindowLevelKey)) continue;
             if ([window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
             if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
+            // An icon in the menu bar shows nothing of its app. What opens from it can be in the
+            // same layer and is larger.
+            bool status = [window[(id)kCGWindowLayer] intValue] == CGWindowLevelForKey(kCGStatusWindowLevelKey);
+            if (status && bounds.size.height <= 44) continue;
             if (!CGRectIntersectsRect(bounds, main)) continue;
             pid_t pid = [window[(id)kCGWindowOwnerPID] intValue];
             NSString *name = window[(id)kCGWindowOwnerName];
@@ -829,6 +875,7 @@ bool conch_shot_add(const char *file, const double *bounds, const uint64_t *shee
         }
         CGImageRef result = CGBitmapContextCreateImage(context);
         CGContextRelease(context);
+        if (!result) return false;
         CGImageDestinationRef target = CGImageDestinationCreateWithURL((__bridge CFURLRef)url, CFSTR("public.png"), 1, NULL);
         if (target) CGImageDestinationAddImage(target, result, NULL);
         bool done = target && CGImageDestinationFinalize(target);
