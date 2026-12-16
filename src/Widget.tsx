@@ -108,7 +108,7 @@ function WidgetView({
   const hearing = sight.state === "listening" || sight.state === "finishing";
   const busy = working || talking || hearing;
   const muted = sight.state === "muted" && !busy;
-  const stops = busy || (sight.open && !muted);
+  const listening = hearing || (sight.open && !muted);
   const stop = busy ? "Stop" : "Stop listening";
   const speak = muted ? "Unmute" : "Speak";
   // A finished request shows its answer. What it did matters only when it did not finish.
@@ -245,37 +245,35 @@ function WidgetView({
           value={draft}
           onChange={(e) => onDraft(e.target.value)}
         />
-        {stops ? (
+        {busy || listening ? (
           <button
             type="button"
-            className={`icon stop ${sight.open ? "live" : ""}`}
+            className="stop"
             aria-label={stop}
             title={stop}
             onClick={onStop}
           >
-            <Stop size={18} />
+            <Stop size={20} />
           </button>
         ) : (
-          !draft && (
-            <button
-              type="button"
-              className={muted ? "icon microphone muted" : "icon microphone"}
-              aria-label={speak}
-              title={speak}
-              onClick={onListen}
-            >
-              {muted ? <MicOff /> : <Mic size={18} />}
-            </button>
-          )
-        )}
-        {draft && (
           <button
-            className="icon"
+            type="button"
+            className={muted ? "microphone muted" : "microphone"}
+            aria-label={speak}
+            title={speak}
+            onClick={onListen}
+          >
+            {muted ? <MicOff /> : <Mic size={18} />}
+          </button>
+        )}
+        {draft && !listening && (
+          <button
+            className="primary"
             aria-label="Send request"
             title="Send"
             disabled={!draft.trim()}
           >
-            <Up />
+            <Up size={18} />
           </button>
         )}
       </form>

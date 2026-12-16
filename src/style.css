@@ -1487,7 +1487,9 @@ html.widget-surface body {
   overflow: hidden;
   background: var(--surface);
 }
+/* The window takes the measured height, which leaves out a margin at the end. */
 .widget {
+  padding-bottom: 12px;
   background: var(--surface);
 }
 .widget header {
@@ -1596,38 +1598,44 @@ html.widget-surface body {
 .widget .ask .actions {
   margin-top: 4px;
 }
+/* The field holds its buttons, so the form looks like the input. */
 .widget form {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 8px 8px 8px 12px;
-  border-top: 1px solid var(--line);
+  margin: 0 12px;
+  padding: 6px;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+}
+.widget form:has(input:focus-visible) {
+  box-shadow: 0 0 0 1px var(--edge);
 }
 .widget form input {
   flex: 1;
-  padding: 4px;
+  height: 32px;
+  padding: 0 4px 0 10px;
   background: none;
   border: 0;
-  outline-color: var(--edge);
-  outline-offset: 0;
+  outline: none;
   font-size: 16px;
 }
 .widget form button {
   flex: none;
+  width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-color: transparent;
+  border-radius: 50%;
 }
 .widget .microphone {
   color: var(--accent);
   background: var(--tint);
 }
-.widget .microphone.muted {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
+.widget .microphone.muted,
 .widget button.stop {
-  color: var(--danger);
-}
-.widget .stop.live {
   background: var(--danger-soft);
+  color: var(--danger);
 }
 .spinner {
   animation: turn 0.9s linear infinite;

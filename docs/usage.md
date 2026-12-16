@@ -249,7 +249,8 @@ Press Command + Shift + K in any app. The widget opens and listens at once.
 - Hold: Conch listens until you let go, however long you pause.
 - Press it again before you say anything to close the widget, or type instead.
 
-The microphone button in the widget starts a spoken request too. While you speak, a task runs, or Conch speaks, the button shows a red stop square. It also turns off a microphone kept open between requests.
+The microphone button in the widget's text field starts a spoken request too. A send button joins it when you type.
+While the microphone is on, a red stop button replaces both, and Enter still sends what you typed. The stop button also takes the microphone's place while a task runs or Conch speaks. Between requests it turns off a microphone kept open.
 The widget stays open, and the next press of the shortcut or a wake word listens again. An answer clears after 30 seconds, but not while you speak, type, or point at the widget. Clear answers under Controls changes the time, and Never keeps the answer.
 The widget opens at the bottom right. Position under Controls offers nine places, and you can drag the widget anywhere.
 Conch uses the microphone and the language of your dictation settings, and the recognition model of the active profile. The words appear in the widget while you speak.

@@ -289,6 +289,35 @@ it("keeps stop beside send while the user types to interrupt", async () => {
   fireEvent.submit(entry().form!);
   expect(calls("computer_submit")).toContainEqual({ request: "no, to Robin" });
 });
+const buttons = () =>
+  within(entry().form!)
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label"));
+it("offers the microphone and send while text waits", async () => {
+  await start(EMPTY);
+  expect(buttons()).toEqual(["Speak"]);
+  type("reply to Robin");
+  expect(buttons()).toEqual(["Speak", "Send request"]);
+  fireEvent.click(screen.getByRole("button", { name: "Speak" }));
+  expect(calls("computer_listen")).toHaveLength(1);
+  expect(calls("computer_submit")).toHaveLength(0);
+  see({ open: true, state: "muted" });
+  expect(buttons()).toEqual(["Unmute", "Send request"]);
+});
+it("has only stop while the microphone is on, and Enter still sends", async () => {
+  await start(EMPTY);
+  type("reply to Robin");
+  for (const state of ["listening", "finishing"] as const) {
+    see({ state });
+    expect(buttons()).toEqual(["Stop"]);
+  }
+  see({ open: true, state: "live" });
+  expect(buttons()).toEqual(["Stop listening"]);
+  tell(working);
+  expect(buttons()).toEqual(["Stop"]);
+  fireEvent.submit(entry().form!);
+  expect(calls("computer_submit")).toEqual([{ request: "reply to Robin" }]);
+});
 it("says how to begin: with the wake word, by speaking, or by the shortcut", async () => {
   await start(EMPTY);
   see({ state: "waiting", wake: "Hey Conch" });
