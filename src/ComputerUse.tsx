@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Controls, useChoices } from "./ComputerControls";
 import { Check, Close, Lock, Plus } from "./icons";
-import { PageHead, Row, Scroll, SubPages, Toggle } from "./ui";
+import { Group, PageHead, Row, Scroll, SubPages, Toggle } from "./ui";
 import type { Access, Choices, ComputerUse, Needs, View } from "./types";
 
 const TABS = ["Setup", "Controls", "Permissions"] as const;
@@ -261,20 +261,15 @@ function Setup({
     );
   return (
     <>
-      {!enabled && (
-        <p className="intro">
-          Conch works in your apps, and asks before it sends, deletes, or pays.
-        </p>
-      )}
       {unknown && (
         <p className="actions" role="alert">
           <span className="error">Conch could not check what is missing.</span>
           <button onClick={() => void check()}>Check again</button>
         </p>
       )}
-      <h2>Assistant</h2>
-      <div className="rows">
-        <Row title="App" note={ASSISTANTS[draft.assistant].sends}>
+      <Group title="Connection">
+        <Row title="Assistant" note={ASSISTANTS[draft.assistant].sends}>
+          {needs?.assistant && <Done>Ready</Done>}
           <select
             aria-label="Assistant"
             value={draft.assistant}
@@ -297,7 +292,8 @@ function Setup({
             note="Set HERMES_API_KEY in your shell profile. Conch cannot check what Hermes does on its own server."
           >
             <input
-              type="text"
+              type="url"
+              autoComplete="off"
               aria-label="Hermes address"
               spellCheck={false}
               value={draft.hermes}
@@ -320,30 +316,15 @@ function Setup({
             </select>
           </Row>
         )}
-        <Row
-          title={ASSISTANTS[draft.assistant].name}
-          note={needs && !needs.assistant ? needs.problem : undefined}
-        >
-          {needs?.assistant ? (
-            <Done>Ready</Done>
-          ) : (
+        {!needs?.assistant && (
+          <Row title={ASSISTANTS[draft.assistant].name} note={needs?.problem}>
             <button disabled={!needs} onClick={() => void check()}>
               Check again
             </button>
-          )}
-        </Row>
-      </div>
-      <h2>Your context</h2>
-      <textarea
-        className="context"
-        aria-label="Your context"
-        placeholder="I read mail in Gmail in Brave. My calendar is Google Calendar. Sam is my sister."
-        maxLength={CONTEXT}
-        value={draft.context}
-        onChange={(e) => onChange({ context: e.target.value })}
-      />
-      <h2>Mac access</h2>
-      <div className="rows">
+          </Row>
+        )}
+      </Group>
+      <Group title="Mac access">
         <Row
           title="Cua Driver"
           note={
@@ -371,21 +352,36 @@ function Setup({
         <Row title="Screen Recording">
           {access(needs?.screen, "Screen Recording")}
         </Row>
-      </div>
+      </Group>
       {!enabled && (
-        <>
-          <p className="actions setup-end">
-            <button
-              className="primary"
-              disabled={!ready || busy}
-              onClick={onEnable}
-            >
-              Turn on computer use
-            </button>
-          </p>
+        <div className="actions setup-end">
+          <button
+            className="primary"
+            disabled={!ready || busy}
+            onClick={onEnable}
+          >
+            Turn on computer use
+          </button>
           {unsaved && <p className="note">Save your changes first.</p>}
-        </>
+        </div>
       )}
+      <div className="group">
+        <h2>
+          <label htmlFor="context">Your context</label>
+        </h2>
+        <p className="note" id="context-note">
+          Sent to the assistant with every request.
+        </p>
+        <textarea
+          className="context"
+          id="context"
+          aria-describedby="context-note"
+          placeholder="I read mail in Gmail in Brave."
+          maxLength={CONTEXT}
+          value={draft.context}
+          onChange={(e) => onChange({ context: e.target.value })}
+        />
+      </div>
     </>
   );
 }
@@ -411,16 +407,16 @@ function Permissions({
   );
   return (
     <>
-      <h2>Always ask first</h2>
-      <div className="rows">
-        <Row title="Sending, deleting, and paying">{locked("Every time")}</Row>
+      <Group title="Built-in restrictions">
+        <Row title="Sending, deleting, and paying">
+          {locked("Ask every time")}
+        </Row>
         <Row title="Password managers and Conch">{locked("Blocked")}</Row>
         <Row title="Terminal, editors, and System Settings">
-          {locked("Every action")}
+          {locked("Ask before every action")}
         </Row>
-      </div>
-      <h2>Approvals</h2>
-      <div className="rows">
+      </Group>
+      <Group title="Approvals">
         <Row
           title="Approve with"
           note={
@@ -445,10 +441,9 @@ function Permissions({
             ))}
           </select>
         </Row>
-      </div>
-      <h2>Other apps</h2>
-      <div className="rows">
-        <Row title="Ask before">
+      </Group>
+      <Group title="App access">
+        <Row title="Default app access">
           <select
             aria-label="Default app access"
             value={access}
@@ -497,28 +492,29 @@ function Permissions({
             </button>
           </Row>
         ))}
-      </div>
-      <form
-        className="manual"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onChange({
-            apps: [...apps, { name: name.trim(), access: "blocked" }],
-          });
-          setName("");
-        }}
-      >
-        <input
-          aria-label="App name"
-          placeholder="App name, such as Messages"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <button disabled={!name.trim() || taken}>
-          <Plus />
-          Restrict app
-        </button>
-      </form>
+        <form
+          className="manual"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onChange({
+              apps: [...apps, { name: name.trim(), access: "blocked" }],
+            });
+            setName("");
+          }}
+        >
+          <input
+            aria-label="App name"
+            placeholder="App name"
+            autoComplete="off"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <button disabled={!name.trim() || taken}>
+            <Plus />
+            Restrict app
+          </button>
+        </form>
+      </Group>
     </>
   );
 }

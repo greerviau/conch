@@ -95,7 +95,7 @@ If cleaning any part fails, the whole result gets Basic cleanup and the status l
 
 Microphone in Settings starts at System default, which follows the input your system uses, including when you switch it.
 Choose a device to always record from it. If it is unplugged, Settings says so and Conch records from the system input.
-General in Settings lists the devices when you open it, so open it again after plugging one in.
+Audio input under General in Settings lists the devices when you open it, so open it again after plugging one in.
 On macOS, Conch keeps the microphone open and paused between recordings, so a recording starts as you press the shortcut.
 A Bluetooth headset is the exception: measured on Sony WH-1000XM4 headphones, its microphone sent only silence for 0.6 to 1.2 seconds after each recording started, so speech in that time is lost. The recording indicator shows when audio arrives. A wired or USB microphone started in about 0.1 seconds.
 The system shows the microphone as in use only while you record, and for a moment when Conch opens it at launch, after you grant access, or after you change the Microphone setting.
@@ -105,9 +105,9 @@ With Automatic paste off, Conch does not ask for the Accessibility permission.
 
 ## Repositories, mappings, and the shortcut
 
-The sidebar switches between Dictation, Vocabulary, History, Computer use on a Mac, and Settings, and shows whether Conch is ready. In a narrow window it moves to the top.
+The sidebar switches between Dictation, Vocabulary, History, Computer use on a Mac, and Settings, and shows whether Conch is ready. In a narrow window it moves to the top. When the names no longer fit, point at an icon to see its name.
 Dictation holds Dictate, Profiles, and Options. Vocabulary holds Mappings, Repositories, and Cleanup words. Settings holds what the whole app shares: General, with the microphone, permissions, and updates, and Logs.
-Only the list or the settings on a page scroll; the heading, tabs, and buttons around them stay in view. In a window too short for both, the page scrolls too.
+Only the list, result, or settings on a page scroll; the heading, tabs, and buttons around them stay in view. In a window too short for both, the page scrolls too.
 On Repositories, click Add repository to choose a folder, or Enter a path instead to type one.
 Changes to repositories, mappings, and settings stay in a draft until you click Save changes in the bar that appears at the bottom.
 A choice that applies at once, such as a repository under Context or Accept and always replace, leaves your unsaved changes in the draft, even when both change the same setting. An edit you make while a save runs stays unsaved.
@@ -224,14 +224,14 @@ On a Mac, Conch can also work in your apps. You speak or type a request, and an 
 
 ### Setup
 
-On Computer use in the sidebar, Setup lists what it needs:
+In the sidebar, choose Computer use and open Setup.
 
-1. An assistant and its model, separate from Enhanced cleanup:
+1. Under Connection, choose an assistant and its model. This choice is separate from Enhanced cleanup.
    - Claude Code, installed and signed in.
    - Codex, installed and signed in.
    - [Hermes](https://hermesagent.com/docs/user-guide/features/api-server), running on this Mac or on your network with its API server on. Enter its address. The key is `API_SERVER_KEY` in `~/.hermes/.env` on the server. Add `export HERMES_API_KEY=<key>` to your shell's startup file, such as `~/.zshrc`, and restart Conch. Conch never saves the key.
-2. [Cua Driver](https://github.com/trycua/cua), a free app that reads windows and sends clicks and keys. Download gets version 0.76.3 (73 MB), checks its hash and its publisher's signature, and puts it in Applications. Conch uses a copy that is already there if its publisher signed it.
-3. Accessibility and Screen Recording for Cua Driver. Allow opens its guide to the two switches. Conch's own permissions do not change.
+2. Under Mac access, install [Cua Driver](https://github.com/trycua/cua), a free app that reads windows and sends clicks and keys. Download gets version 0.76.3 (73 MB), checks its hash and its publisher's signature, and puts it in Applications. Conch uses a copy that is already there if its publisher signed it.
+3. Grant Accessibility and Screen Recording to Cua Driver. Allow opens its guide to the two switches. Conch's own permissions do not change.
 
 Save a new assistant, then click Turn on computer use.
 
@@ -245,7 +245,7 @@ Press Command + Shift + K in any app. The widget opens and listens at once.
 - Hold: Conch listens until you let go, however long you pause.
 - Press it again before you say anything to close the widget, or type instead.
 
-The microphone button in the widget starts a spoken request too. While the microphone is on or a task runs, it is a stop button.
+The microphone button in the widget starts a spoken request too. While you speak, a task runs, or Conch speaks, the button shows a red stop square. It also turns off a microphone kept open between requests.
 The widget stays open, and the next press of the shortcut or a wake word listens again. An answer clears after 30 seconds, but not while you speak, type, or point at the widget. Clear answers under Controls changes the time, and Never keeps the answer.
 The widget opens at the bottom right. Position under Controls offers nine places, and you can drag the widget anywhere.
 Conch uses the microphone and the language of your dictation settings, and the recognition model of the active profile. The words appear in the widget while you speak.
@@ -253,7 +253,7 @@ The app in front stays in front while you speak or type in the widget.
 
 A request can be "reply to Robin that 7:30 works", "pause the video", or "where do I change the font?". The widget lists what Conch does while it does it, and then shows the answer. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
 
-Controls has the other choices.
+Controls groups the other choices under Listening, Wake words, Answers, and Widget.
 
 ### Keep mic open
 
@@ -318,12 +318,12 @@ A task waits while you dictate, and Conch listens to nothing else then.
 ### Approvals
 
 Conch asks before an action that sends, deletes, pays, or confirms, and before it presses Return outside a search field or a text editor. It also asks before it opens an address that could carry data. A web search, the start page of any site, and an address that you said open without a question. So does a page of a well-known site, such as Netflix or YouTube, unless the address can do more than show a page, such as download a file. It finds sensitive actions by the words on the button in English and some words in German, French, Spanish, Italian, Portuguese, and Dutch, by asking the assistant to mark them, and by asking about every button it cannot read. A button whose effect its label does not tell can still be pressed without a question, so restrict the apps where that matters.
-The question shows the action, the window, and the filled-in fields. Allow once allows that one action. Do not allow, or a spoken no, ends the task.
+The question shows the action, the app and window, the filled-in fields, and why Conch asks. Scroll inside the fields to read long text. Allow once allows that one action. Do not allow, or a spoken no, ends the task.
 Approve with, under Permissions, decides whether a spoken yes counts. Click only is the default, because anyone in the room can say yes. The second choice needs a yes with what to do, such as "yes, approve it" or "yes, send it", and the third takes a plain "yes". With the last two, the microphone turns on while Conch asks, and it counts only what is said after the question appears. Nothing counts while Conch is muted or after you closed the widget. If you start to type or dictate before you answer, or the window changes in a way that matters, the action is not done. A running clock, the position of a player, and new lines in a chat do not matter. Another title, a changed field, a new dialog, or a changed button does. The question says so when Conch could read only a part of the window.
 Conch acts only on what an app lists for accessibility. It cannot click a spot that it sees only in a picture.
 A hidden widget comes back when Conch has a question or an answer.
 
-Permissions sets how much Conch may do:
+Permissions lists the built-in restrictions separately. Under App access, choose the default for other apps.
 
 - Sensitive actions asks before the actions above.
 - Every action asks before each click, key, and typed text. Terminals, code editors, System Settings, and similar apps always have at least this.

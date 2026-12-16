@@ -10,7 +10,8 @@ Dictation options (shortcut, activation, Automatic paste, floating indicator), G
 
 ## Driving it
 
-Click `Dictation`, then `Options`. Click `Settings`, then `General` or `Logs`.
+Click `Dictation`, then `Options`. Under `Recording`, check the shortcut, activation, and indicator. Under `Delivery`, check Automatic paste.
+Click `Settings`, then `General` or `Logs`. In General, the microphone selector is under `Audio input` and access is under `Permissions`.
 For Keep history, click `History`, the checkbox `Keep history of results`, and `Save changes`. The page changes from `History is off` to `No results saved yet`, and `keep_history` is true in the database.
 
 ## Gotchas

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Logs } from "./Logs";
 import { PasteAccess } from "./PasteAccess";
 import { Updates } from "./Updates";
-import { PageHead, Row, Scroll, SubPages, Toggle } from "./ui";
+import { Group, PageHead, Row, Scroll, SubPages, Toggle } from "./ui";
 import type { Settings, View } from "./types";
 
 export const SETTINGS_TABS = ["General", "Logs"] as const;
@@ -28,13 +28,14 @@ export function SettingsPage({
 }) {
   return (
     <>
-      <PageHead title="Settings" />
-      <SubPages
-        label="Settings pages"
-        names={SETTINGS_TABS}
-        value={tab}
-        onChange={onTab}
-      />
+      <PageHead title="Settings">
+        <SubPages
+          label="Settings pages"
+          names={SETTINGS_TABS}
+          value={tab}
+          onChange={onTab}
+        />
+      </PageHead>
       {tab === "General" && (
         <Scroll>
           <Devices
@@ -43,9 +44,8 @@ export function SettingsPage({
             onChange={onChange}
             command={command}
           />
-          <h2>Updates</h2>
-          <div className="rows">
-            <Row title="Automatic checks">
+          <Group title="Updates">
+            <Row title="Check for updates automatically">
               <Toggle
                 label="Check for updates automatically"
                 checked={draft.check_updates}
@@ -59,7 +59,7 @@ export function SettingsPage({
               onCheck={() => void command("check_update")}
               onInstall={() => void command("install_update")}
             />
-          </div>
+          </Group>
 
           <details>
             <summary>Licenses and acknowledgments</summary>
@@ -95,8 +95,7 @@ function Devices({
   }, []);
   return (
     <>
-      <h2>Microphone</h2>
-      <div className="rows">
+      <Group title="Audio input">
         <Row
           title="Microphone"
           note={
@@ -126,12 +125,11 @@ function Devices({
             ))}
           </select>
         </Row>
-      </div>
+      </Group>
 
-      <h2>Permissions</h2>
-      <div className="rows">
+      <Group title="Permissions">
         <Row
-          title="Microphone"
+          title="Microphone access"
           note={
             view.microphone === "system"
               ? "Managed by your system"
@@ -153,14 +151,20 @@ function Devices({
             <b>Paste permission</b>
           </div>
           {view.platform === "macos" ? (
-            <PasteAccess
-              granted={view.accessibility}
-              path={view.installation_path}
-              busy={view.phase !== "idle" || view.downloading}
-              onOpen={() => void command("request_accessibility")}
-              onRepair={() => command("repair_accessibility")}
-              onRestart={() => void command("restart_for_accessibility")}
-            />
+            view.accessibility && !view.settings.auto_paste ? (
+              <p role="status">
+                Accessibility allowed. Automatic paste is off.
+              </p>
+            ) : (
+              <PasteAccess
+                granted={view.accessibility}
+                path={view.installation_path}
+                busy={view.phase !== "idle" || view.downloading}
+                onOpen={() => void command("request_accessibility")}
+                onRepair={() => command("repair_accessibility")}
+                onRestart={() => void command("restart_for_accessibility")}
+              />
+            )
           ) : (
             <p>
               {view.platform === "linux"
@@ -169,7 +173,7 @@ function Devices({
             </p>
           )}
         </div>
-      </div>
+      </Group>
     </>
   );
 }

@@ -49,13 +49,13 @@ function status({ state, phase, app, question }: Board, sight: Sight) {
 function hint({ state, wake }: Sight) {
   switch (state) {
     case "live":
-      return "The mic is open. Say what you want done.";
+      return "The mic is open.";
     case "muted":
       return 'Muted. Say "unmute" or press the shortcut.';
     case "waiting":
       return `Say "${wake}" and your request, or type it.`;
     default:
-      return "Press the shortcut to talk, or type.";
+      return "Press the shortcut to talk.";
   }
 }
 const MARKS = {
@@ -117,9 +117,11 @@ function WidgetView({
     <section className="widget" aria-label="Conch computer use">
       <header data-tauri-drag-region>
         <img src="/icon.svg" alt="" data-tauri-drag-region />
-        <b role="status" data-tauri-drag-region>
-          {status(board, sight)}
-        </b>
+        <h1 data-tauri-drag-region>
+          <span role="status" data-tauri-drag-region>
+            {status(board, sight)}
+          </span>
+        </h1>
         {!working && (
           <button
             className="icon"
@@ -131,9 +133,14 @@ function WidgetView({
           </button>
         )}
       </header>
-      <div className="widget-body">
+      <div
+        className="widget-body"
+        role="region"
+        aria-label="Request details"
+        tabIndex={reply && !question && !hearing ? 0 : undefined}
+      >
         {hearing && (
-          <p className="reply words" aria-live="off">
+          <p className="reply" aria-live="off">
             {sight.words || "..."}
           </p>
         )}
@@ -148,24 +155,31 @@ function WidgetView({
         {question ? (
           <div className="ask" role="group" aria-label="Approval">
             <h2>{question.step}?</h2>
-            {question.app && (
+            {(question.app || question.window) && (
               <p className="note">
-                {question.app}
-                {question.window && ` / ${question.window}`}
+                {[question.app, question.window].filter(Boolean).join(" / ")}
               </p>
             )}
-            {question.fields.map((field, i) => (
-              <p className="field" key={i}>
-                {field}
-              </p>
-            ))}
+            {question.fields.length > 0 && (
+              <div
+                className="fields"
+                role="region"
+                aria-label="Window fields"
+                tabIndex={0}
+                key={question.number}
+              >
+                {question.fields.map((field, i) => (
+                  <p key={i}>{field}</p>
+                ))}
+              </div>
+            )}
             {question.reason && (
               <p className="note">
                 Conch asks because it would {question.reason}.
               </p>
             )}
             {question.partial && (
-              <p className="note">
+              <p className="warning">
                 Conch could read only part of this window. Check the rest there.
               </p>
             )}
@@ -176,10 +190,7 @@ function WidgetView({
               >
                 Allow once
               </button>
-              <button
-                className="ghost"
-                onClick={() => onAnswer(question.number, false)}
-              >
+              <button onClick={() => onAnswer(question.number, false)}>
                 Do not allow
               </button>
             </div>
@@ -248,7 +259,7 @@ function WidgetView({
           !draft && (
             <button
               type="button"
-              className={`icon microphone ${sight.state}`}
+              className={muted ? "icon microphone muted" : "icon microphone"}
               aria-label={speak}
               title={speak}
               onClick={onListen}
@@ -279,7 +290,7 @@ export function Widget() {
   const [talking, setTalking] = useState(false);
   const [draft, setDraft] = useState("");
   const [problem, setProblem] = useState("");
-  const root = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLElement>(null);
   const entry = useRef<HTMLInputElement>(null);
   const height = useRef(0);
   const [over, setOver] = useState(false);
@@ -376,7 +387,7 @@ export function Widget() {
     return () => window.removeEventListener("keydown", key);
   }, [stops]);
   return (
-    <div
+    <main
       ref={root}
       onPointerEnter={() => setOver(true)}
       onPointerLeave={() => setOver(false)}
@@ -408,6 +419,6 @@ export function Widget() {
           void run("computer_answer", { question, yes });
         }}
       />
-    </div>
+    </main>
   );
 }

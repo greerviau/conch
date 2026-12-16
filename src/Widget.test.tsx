@@ -380,3 +380,41 @@ it("keeps an answer while the user reads, types, or hears it", async () => {
   await pass(11);
   expect(calls("computer_clear")).toHaveLength(1);
 });
+
+it("keeps the full field text in a keyboard scroll area apart from the approval and its warnings", async () => {
+  const fields = [
+    "To: robin@example.test",
+    "Body: " + "A long line.\n".repeat(60),
+  ];
+  await start({
+    ...asking,
+    question: { ...asking.question!, fields, partial: true },
+  });
+  see({ state: "waiting", yes: "yes, approve it" });
+  const approval = within(screen.getByRole("group", { name: "Approval" }));
+  const values = approval.getByRole("region", { name: "Window fields" });
+  expect(values.tabIndex).toBe(0);
+  expect(values.textContent).toBe(fields.join(""));
+  for (const item of [
+    approval.getByText("Press Send?"),
+    approval.getByText("Mail / New Message"),
+    approval.getByText("Conch asks because it would send."),
+    approval.getByText(/only part of this window/),
+    approval.getByText('Or say "yes, approve it".'),
+    approval.getByRole("button", { name: "Allow once" }),
+    approval.getByRole("button", { name: "Do not allow" }),
+  ])
+    expect(values.contains(item)).toBe(false);
+});
+it("shows a window title even when the driver supplied no app name", async () => {
+  await start({ ...asking, question: { ...asking.question!, app: "" } });
+  expect(screen.getByText("New Message")).toBeTruthy();
+});
+it("lets the keyboard scroll a long spoken answer", async () => {
+  const reply = "This is one long answer. ".repeat(200);
+  await start({ ...EMPTY, state: "done", reply });
+  const content = screen.getByRole("region", { name: "Request details" });
+  expect(content.tabIndex).toBe(0);
+  expect(content.textContent).toBe(reply);
+  expect(content.contains(entry())).toBe(false);
+});

@@ -2687,3 +2687,78 @@ it("does not bring back a model saved before the latest one when the refresh bet
   expect(stored().auto_paste).toBe(false);
   expect(stored().profiles[0].recognizer).toBe("small.en");
 });
+
+it("does not promise an automatic paste before the first result when it is off", async () => {
+  ready();
+  view.settings.auto_paste = false;
+  render(<App />);
+  await screen.findByLabelText("Editable result");
+  expect(screen.queryByText(/receive one paste/)).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Timing and details in Logs" }),
+  ).toBeTruthy();
+});
+it("groups dictation options by recording and delivery", async () => {
+  render(<App />);
+  await openOptions();
+  const recording = within(screen.getByRole("group", { name: "Recording" }));
+  expect(recording.getByLabelText("Activation")).toBeTruthy();
+  expect(recording.getByLabelText("Floating indicator")).toBeTruthy();
+  const delivery = within(screen.getByRole("group", { name: "Delivery" }));
+  expect(delivery.getByLabelText("Automatic paste")).toBeTruthy();
+});
+it("distinguishes microphone selection from microphone permission", async () => {
+  ready();
+  render(<App />);
+  await openSettings();
+  expect(screen.getByRole("heading", { name: "Audio input" })).toBeTruthy();
+  expect(screen.getByText("Microphone access")).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Microphone" })).toBeTruthy();
+});
+it("keeps hesitation tokens language-specific and excluded terms global", async () => {
+  render(<App />);
+  await go("Vocabulary");
+  await go("Cleanup words");
+  const perLanguage = within(
+    screen.getByRole("group", { name: "Basic cleanup" }),
+  );
+  expect(perLanguage.getByLabelText("Language")).toBeTruthy();
+  expect(perLanguage.getByLabelText("Hesitation tokens")).toBeTruthy();
+  const all = within(screen.getByRole("group", { name: "All languages" }));
+  expect(all.getByLabelText("Excluded literal terms")).toBeTruthy();
+});
+it("names an empty profile at the invalid field", async () => {
+  render(<App />);
+  await openProfiles();
+  const name = screen.getByLabelText("Profile name");
+  fireEvent.change(name, { target: { value: " " } });
+  expect(name.getAttribute("aria-invalid")).toBe("true");
+  expect(
+    document.getElementById(name.getAttribute("aria-describedby")!)
+      ?.textContent,
+  ).toMatch(/Give the profile a name/);
+  expect(screen.getByRole("button", { name: /Unnamed profile/ })).toBeTruthy();
+});
+it("keeps the model and privacy note in the recorder while setting up a single profile", async () => {
+  render(<App />);
+  const recorder = within(
+    await screen.findByRole("region", { name: "Recorder" }),
+  );
+  expect(
+    recorder.getByText("Tiny (English), Basic only, No repositories"),
+  ).toBeTruthy();
+  expect(
+    recorder.getByText("Speech and cleanup stay on this device."),
+  ).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Dictation setup" })).toBeTruthy();
+});
+it("shows paste permission without claiming paste is on when delivery is clipboard only", async () => {
+  ready();
+  view.settings.auto_paste = false;
+  render(<App />);
+  await openSettings();
+  expect(
+    screen.getByText("Accessibility allowed. Automatic paste is off."),
+  ).toBeTruthy();
+  expect(screen.queryByText(/automatic paste is enabled/i)).toBeNull();
+});

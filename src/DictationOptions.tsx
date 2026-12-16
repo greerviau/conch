@@ -1,5 +1,5 @@
 import { ShortcutRecorder } from "./Setup";
-import { Row, Scroll, Toggle } from "./ui";
+import { Group, Row, Scroll, Toggle } from "./ui";
 import type { Settings, View } from "./types";
 
 /** The settings that only dictation uses. They apply to every profile. */
@@ -21,7 +21,7 @@ export function DictationOptions({
 }) {
   return (
     <Scroll>
-      <div className="rows">
+      <Group title="Recording">
         <Row title="Shortcut">
           <ShortcutRecorder
             value={view.settings.hotkey}
@@ -46,6 +46,15 @@ export function DictationOptions({
             <option value="toggle">Toggle recording</option>
           </select>
         </Row>
+        <Row title="Floating indicator">
+          <Toggle
+            label="Floating indicator"
+            checked={draft.show_overlay}
+            onChange={(show_overlay) => onChange({ show_overlay })}
+          />
+        </Row>
+      </Group>
+      <Group title="Delivery">
         <Row
           title="Automatic paste"
           note={draft.auto_paste ? undefined : "Conch only copies the result."}
@@ -56,14 +65,7 @@ export function DictationOptions({
             onChange={(auto_paste) => onChange({ auto_paste })}
           />
         </Row>
-        <Row title="Floating indicator">
-          <Toggle
-            label="Floating indicator"
-            checked={draft.show_overlay}
-            onChange={(show_overlay) => onChange({ show_overlay })}
-          />
-        </Row>
-      </div>
+      </Group>
     </Scroll>
   );
 }

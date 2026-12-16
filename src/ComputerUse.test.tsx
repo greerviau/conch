@@ -505,3 +505,33 @@ it("keeps an answer in the widget for a while or until the next one", async () =
   choose("Clear answers", "0");
   expect(changed).toHaveBeenLastCalledWith({ linger: 0 });
 });
+
+it("labels the assistant picker and keeps its data destination beside it", async () => {
+  await open();
+  const picker = screen.getByRole("combobox", { name: "Assistant" });
+  const row = within(picker.closest(".row") as HTMLElement);
+  expect(row.getByText("Assistant")).toBeTruthy();
+  expect(row.getByText(/pictures to Anthropic/)).toBeTruthy();
+  expect(screen.getByText("Ready")).toBeTruthy();
+});
+it("separates fixed restrictions from the default and app rules", async () => {
+  await open({ access: "blocked" });
+  fireEvent.click(button("Permissions"));
+  const fixed = within(
+    screen.getByRole("group", { name: "Built-in restrictions" }),
+  );
+  expect(fixed.getByText("Blocked")).toBeTruthy();
+  expect(fixed.getByText("Ask before every action")).toBeTruthy();
+  expect(fixed.getByText("Ask every time")).toBeTruthy();
+  expect(fixed.queryByRole("combobox")).toBeNull();
+  expect(screen.getByText("Default app access")).toBeTruthy();
+});
+it("keeps the wake word editor and files in their own group while listening is off", async () => {
+  await open();
+  fireEvent.click(button("Controls"));
+  const words = within(screen.getByRole("group", { name: "Wake words" }));
+  expect(words.getByRole("textbox", { name: "Wake word" })).toBeTruthy();
+  expect(words.getByRole("combobox", { name: "Sensitivity" })).toBeTruthy();
+  expect(words.getByRole("group", { name: "openWakeWord files" })).toBeTruthy();
+  expect(words.queryByRole("checkbox", { name: "Speak answers" })).toBeNull();
+});

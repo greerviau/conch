@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { Close } from "./icons";
+import { useId, type ReactNode } from "react";
+import { Check, Close } from "./icons";
 
 /** An error or notice above a page, with a button that hides it. */
 export function Banner({
@@ -16,6 +16,7 @@ export function Banner({
       role={kind === "error" ? "alert" : "status"}
       className={`banner ${kind}`}
     >
+      {kind === "notice" && <Check size={16} />}
       <span>{children}</span>
       <button
         className="dismiss"
@@ -93,6 +94,23 @@ export function SubPages<T extends string>({
         </button>
       ))}
     </nav>
+  );
+}
+
+/** A named set of related settings. */
+export function Group({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <div className="group" role="group" aria-labelledby={id}>
+      <h2 id={id}>{title}</h2>
+      <div className="rows">{children}</div>
+    </div>
   );
 }
 

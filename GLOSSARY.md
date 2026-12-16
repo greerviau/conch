@@ -23,7 +23,7 @@
 - History: the saved entries that Keep history produces, newest first, on the History page. Each entry holds the result text, the raw transcript, and the delivery time, and Conch keeps the newest 500. Copying an entry never pastes it.
 - Logs: the part of Settings that lists the log entries, newest first, with a level filter, a source filter, search, Copy shown entries, Show log file, and a confirmed Clear logs. It is the place to look for what Conch did and why.
 - Log entry: one timestamped line of the log with a level (Info, Warning, or Error), a source, a message, and optional details. Entries never hold audio, transcripts, result text, or source text, and absolute paths are shortened (the home directory to `~`, others to `.../file name`). The log is `conch.log` in the data directory, rolls over at 2 MB to `conch.log.1`, and is written whether or not Keep history is on.
-- Status line: the one-line note under the result that names how the result was cleaned and delivered, including the reason for a Clipboard fallback. It links to Logs for timing and details.
+- Status line: the note under the result that names how the result was cleaned and delivered, including the reason for a Clipboard fallback. It links to Logs for timing and details.
 - Basic cleanup: local deterministic removal of configured hesitation tokens with limited whitespace/punctuation repair. It always runs, and blank tokens leave the transcript unchanged.
 - Enhanced cleanup: optional model-assisted transcript cleanup using managed local S1-mini, an Assistant, or a Local endpoint, with Basic fallback on failure. Each profile chooses it, disabled by default; the endpoint, its model, and the Claude model are shared by every profile.
 - Assistant: a command-line program, Claude Code or Codex, that the user installed and signed in to. Enhanced cleanup and Computer use can run either, and Computer use can use Hermes instead. It sends what Conch gives it to its provider under the user's account, and Conch holds none of its credentials.
@@ -44,7 +44,7 @@
 - Spoken answer: the answer read aloud, off by default, by the Supertonic 3 voice model in a process of its own or by the macOS voice.
 - Request: one task the user speaks or types in the widget. A new request replaces the one that runs.
 - Approval: the user's click on Allow once for one action of a request, or a spoken yes when Approve with allows that. It counts only while nothing that matters changed in the window since Conch asked. A running clock and new lines in a chat do not matter.
-- App access: how much Computer use may do in an app: Sensitive actions (asks before those), Every action (asks before each), or Blocked. An app rule can only make the access stricter than the choice for all apps.
+- App access: the default and per-app rules under Permissions for what Computer use may do in an app: Sensitive actions (asks before those), Every action (asks before each), or Blocked. An app rule can only make the access stricter than the choice for all apps.
 - Cua Driver: the separate app that reads windows and sends clicks and keys for Computer use. It holds the Accessibility and Screen Recording permissions that Computer use needs.
 - Microphone: the input device Conch records from. System default follows the system input, and a chosen device that is not connected falls back to it.
 - Protected span: transcript text that mappings or exact repository matches identify for preservation through cleanup.

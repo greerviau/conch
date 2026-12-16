@@ -77,3 +77,12 @@ it("explains the empty state", () => {
   expect(screen.getByText("No mappings yet")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Add mapping" })).toBeTruthy();
 });
+
+it("groups each mapping with the phrase it edits", () => {
+  setup();
+  const row = screen.getByRole("group", { name: "Mapping 2" });
+  expect(row.contains(screen.getAllByLabelText("Replacement")[1])).toBe(true);
+  expect(row.contains(screen.getAllByLabelText("Remove mapping")[0])).toBe(
+    false,
+  );
+});

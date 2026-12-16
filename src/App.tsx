@@ -236,6 +236,7 @@ export default function App() {
   const navItem = (name: Page, Icon: typeof Waves) => (
     <button
       key={name}
+      title={name}
       aria-current={page === name ? "page" : undefined}
       onClick={() => {
         setPage(name);
@@ -244,7 +245,7 @@ export default function App() {
       }}
     >
       <Icon />
-      {name}
+      <span>{name}</span>
     </button>
   );
   return (
@@ -256,12 +257,7 @@ export default function App() {
         </div>
         <nav aria-label="Pages">
           {PAGES.map(([name, Icon]) => navItem(name, Icon))}
-          {view.platform === "macos" && (
-            <>
-              <hr />
-              {navItem("Computer use", Pointer)}
-            </>
-          )}
+          {view.platform === "macos" && navItem("Computer use", Pointer)}
           {navItem("Settings", Sliders)}
         </nav>
         <div className="state" role="status" aria-label="Conch status">
@@ -291,21 +287,20 @@ export default function App() {
             </button>
           </Banner>
         )}
-        {notice && !error && (
+        {notice && !error && !view.error && (
           <Banner kind="notice" onDismiss={() => setNotice("")}>
             {notice}
           </Banner>
         )}
         {page === "Dictation" && (
-          <>
-            <PageHead title="Dictation" />
+          <PageHead title="Dictation">
             <SubPages
               label="Dictation pages"
               names={DICTATION_TABS}
               value={dictationTab}
               onChange={setDictationTab}
             />
-          </>
+          </PageHead>
         )}
         {page === "Dictation" && dictationTab === "Dictate" && (
           <Dictation

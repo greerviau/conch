@@ -106,6 +106,8 @@ export function Repositories({
   const manualEntry = manual ? (
     <div className="manual">
       <input
+        autoFocus
+        autoComplete="off"
         aria-label="Repository path"
         value={path}
         onChange={(e) => setPath(e.target.value)}
@@ -116,7 +118,11 @@ export function Repositories({
     </div>
   ) : null;
   const pathLink = (
-    <button className="link" onClick={() => setManual(!manual)}>
+    <button
+      className="link"
+      aria-expanded={manual}
+      onClick={() => setManual(!manual)}
+    >
       Enter a path instead
     </button>
   );
@@ -128,10 +134,7 @@ export function Repositories({
             <Folder size={22} />
           </span>
           <h2>No repositories yet</h2>
-          <p>
-            Dictation and global mappings still work. Add a repository to get
-            your project&apos;s names spelled right.
-          </p>
+          <p>Add a folder to include its filenames and symbols in dictation.</p>
           <button className="primary" onClick={onChoose}>
             <Plus />
             Add repository
@@ -143,11 +146,6 @@ export function Repositories({
     );
   return (
     <>
-      <p className="intro">
-        Conch reads filenames and code declarations from these folders so it can
-        spell your terms correctly. Ignored, binary, generated, oversized, and
-        external symlink files are excluded.
-      </p>
       <Scroll>
         <div className="list" ref={list}>
           {repositories.map((r) => {
@@ -168,7 +166,9 @@ export function Repositories({
                   </span>
                   <div className="meta">
                     <b>{name}</b>
-                    <span className="path">{r.root}</span>
+                    <span className="path" title={r.root}>
+                      {r.root}
+                    </span>
                     <div className="info">
                       <span className={`tag ${tag[0]}`}>{tag[1]}</span>
                       {status?.[1].available && (
@@ -227,7 +227,7 @@ export function Repositories({
         </div>
       </Scroll>
       <div className="add-row">
-        <button onClick={onChoose}>
+        <button className="primary" onClick={onChoose}>
           <Plus />
           Add repository
         </button>

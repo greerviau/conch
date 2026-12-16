@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ShortcutRecorder } from "./Setup";
 import { Check, Close, Plus } from "./icons";
-import { Row, Toggle } from "./ui";
+import { Group, Row, Toggle } from "./ui";
 import type { Choices, ComputerUse, Position, WakeModel } from "./types";
 
 const EARLY: [ComputerUse["early"], string, string?][] = [
@@ -113,13 +113,9 @@ export function Controls({
       ? "Hermes waits for the whole request. Until then, Conch only gets ready."
       : EARLY.find(([id]) => id === draft.early)?.[2];
   return (
-    <>
-      <h2>Listening</h2>
-      <div className="rows">
-        <Row
-          title="Shortcut"
-          note="Press and talk, or hold and let go to send."
-        >
+    <div className="controls">
+      <Group title="Listening">
+        <Row title="Widget shortcut">
           <ShortcutRecorder
             value={shortcut}
             mac
@@ -131,7 +127,7 @@ export function Controls({
         </Row>
         <Row
           title="Keep mic open"
-          note="The mic stays on until you stop it or close the widget."
+          note="Stays on after a request until you stop it or close the widget."
         >
           <Toggle
             label="Keep mic open"
@@ -148,14 +144,10 @@ export function Controls({
           />
         </Row>
         <Judge draft={draft} onChange={onChange} />
-      </div>
+      </Group>
       <WakeWords draft={draft} onChange={onChange} />
-      <h2>Answers</h2>
-      <div className="rows">
-        <Row
-          title="Point at things"
-          note="Circles what it talks about on your screen."
-        >
+      <Group title="Answers">
+        <Row title="Point at things">
           <Toggle
             label="Point at things"
             checked={draft.point}
@@ -178,9 +170,8 @@ export function Controls({
             command={command}
           />
         )}
-      </div>
-      <h2>Widget</h2>
-      <div className="rows">
+      </Group>
+      <Group title="Widget">
         <Row title="Position">
           <Places
             value={draft.position}
@@ -195,8 +186,8 @@ export function Controls({
             onChange={(linger) => onChange({ linger: Number(linger) })}
           />
         </Row>
-      </div>
-    </>
+      </Group>
+    </div>
   );
 }
 
@@ -249,8 +240,8 @@ function Judge({
       title="Judge speech with Jev"
       note={
         <>
-          Decides which words are meant for Conch. Sends what the mic hears to
-          TypeSafe. Set JEV_API_KEY in your shell profile.
+          Sends what the mic hears to TypeSafe to decide which words are for
+          Conch. Set JEV_API_KEY in your shell profile.
           {draft.judge && problem && (
             <span className="error" role="alert">
               {" "}
@@ -311,27 +302,24 @@ function WakeWords({
     </button>
   );
   return (
-    <>
-      <h2>Wake words</h2>
-      <div className="rows">
-        <Row
-          title="Listen for a wake word"
-          note="The mic stays on. What it hears before a wake word never leaves this Mac."
-        >
-          <Toggle
-            label="Listen for a wake word"
-            checked={draft.wake}
-            onChange={(wake) => onChange({ wake })}
-          />
+    <Group title="Wake words">
+      <Row
+        title="Listen for a wake word"
+        note="The mic stays on. What it hears before a wake word never leaves this Mac."
+      >
+        <Toggle
+          label="Listen for a wake word"
+          checked={draft.wake}
+          onChange={(wake) => onChange({ wake })}
+        />
+      </Row>
+      {words.map((word) => (
+        <Row key={word} title={word}>
+          {remove(word, {
+            wake_words: words.filter((other) => other !== word),
+          })}
         </Row>
-        {words.map((word) => (
-          <Row key={word} title={word}>
-            {remove(word, {
-              wake_words: words.filter((other) => other !== word),
-            })}
-          </Row>
-        ))}
-      </div>
+      ))}
       <form
         className="manual wake-word"
         onSubmit={(e) => {
@@ -342,7 +330,8 @@ function WakeWords({
       >
         <input
           aria-label="Wake word"
-          placeholder="New wake word, such as Hey Conch"
+          autoComplete="off"
+          placeholder="New wake word"
           maxLength={LONGEST}
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -356,29 +345,23 @@ function WakeWords({
           Add wake word
         </button>
       </form>
-      <div className="rows">
-        <Row title="Sensitivity">
-          <Select
-            label="Sensitivity"
-            value={draft.sensitivity}
-            options={SENSITIVITY}
-            onChange={(sensitivity) => onChange({ sensitivity })}
-          />
-        </Row>
-      </div>
-      <div role="group" aria-labelledby="wake-files">
+      <Row title="Sensitivity">
+        <Select
+          label="Sensitivity"
+          value={draft.sensitivity}
+          options={SENSITIVITY}
+          onChange={(sensitivity) => onChange({ sensitivity })}
+        />
+      </Row>
+      <div role="group" className="wake-files" aria-labelledby="wake-files">
         <h3 id="wake-files">openWakeWord files</h3>
-        {models.length > 0 && (
-          <div className="rows">
-            {models.map((model) => (
-              <Row key={model.file} title={model.name}>
-                {remove(`the file ${model.name}`, {
-                  wake_models: models.filter((other) => other !== model),
-                })}
-              </Row>
-            ))}
-          </div>
-        )}
+        {models.map((model) => (
+          <Row key={model.file} title={model.name}>
+            {remove(`the file ${model.name}`, {
+              wake_models: models.filter((other) => other !== model),
+            })}
+          </Row>
+        ))}
         <p className="manual">
           <button
             disabled={busy || models.length >= MOST}
@@ -394,7 +377,7 @@ function WakeWords({
           </p>
         )}
       </div>
-    </>
+    </Group>
   );
 }
 
