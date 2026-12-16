@@ -11,6 +11,7 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -1285,7 +1286,7 @@ fn still(text: &str) -> String {
 }
 
 /// How many lines around an element tell it from another one of the same name.
-const AROUND: usize = 3;
+const AROUND: usize = 5;
 /// The lines right before and right after the element `id`, without their numbers.
 fn around(view: &View, id: u32) -> Option<[Vec<String>; 2]> {
     let (number, lines) = (format!("[{id}] "), view.tree.lines().collect::<Vec<_>>());
@@ -1319,13 +1320,12 @@ fn again<'a>(shown: &safety::Row, from: &View, to: &'a View) -> Option<&'a safet
         return Some(all[0]);
     }
     let was = around(from, shown.id)?;
-    // The line on each side has to be the same, and on one side a few more: after an element went
-    // away, the one before it is followed by the same lines.
+    // Both sides count: after an element went away, the one before it is followed by the same
+    // lines. At the top of a window, new lines come where there were none.
     let next_to_it = |row: &&&safety::Row| {
         around(to, row.id).is_some_and(|is| {
-            was[0].last() == is[0].last()
-                && was[1].first() == is[1].first()
-                && (was[0] == is[0] || was[1] == is[1])
+            let top = was[0].len() < AROUND && !was[0].is_empty();
+            was[1] == is[1] && (was[0] == is[0] || top && is[0].ends_with(&was[0]))
         })
     };
     let mut found = all.iter().filter(next_to_it);
@@ -1345,16 +1345,24 @@ const PLACE: f64 = 3.0;
 const GROWS: usize = 80;
 
 /// The seconds that the durations in `text` have together, the size of their smallest unit, and
-/// `text` without them.
+/// `text` without them. "$2m" is none, and "just now" is one of no seconds.
 fn durations(text: &str) -> (f64, f64, String) {
     static RUN: LazyLock<Regex> = LazyLock::new(|| {
         let unit = r"\d+(?:\.\d+)? ?(?:h|hours?|m|min|mins|minutes?|s|secs?|seconds?)\b";
-        Regex::new(&format!(r"\b{unit}(?: ?{unit})*")).unwrap()
+        let now = r#""(?:just )?now""#;
+        Regex::new(&format!(
+            r"[$\x{{20ac}}\x{{a3}}\x{{a5}}] ?[\d.,]+ ?\w*|{now}|\b{unit}(?: ?{unit})*(?: ago\b)?"
+        ))
+        .unwrap()
     });
     static PART: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?) ?([hms])").unwrap());
     let (mut sum, mut step) = (0.0, f64::MAX);
-    for run in RUN.find_iter(text) {
+    let money = |run: &str| run.starts_with(['$', '\u{20ac}', '\u{a3}', '\u{a5}']);
+    for run in RUN.find_iter(text).filter(|run| !money(run.as_str())) {
+        if run.as_str().starts_with('"') {
+            step = step.min(60.0);
+        }
         for part in PART.captures_iter(run.as_str()) {
             let size = match &part[2] {
                 "h" => 3600.0,
@@ -1365,7 +1373,12 @@ fn durations(text: &str) -> (f64, f64, String) {
             step = size.min(step);
         }
     }
-    (sum, step, RUN.replace_all(text, "#").into_owned())
+    let rest = RUN.replace_all(text, |run: &regex::Captures| match &run[0] {
+        money_run if money(money_run) => money_run.to_string(),
+        now if now.starts_with('"') => "\"#\"".into(),
+        _ => "#".into(),
+    });
+    (sum, step, rest.into_owned())
 }
 /// Whether `old` can have become `new` by itself within `passed` seconds: a duration went on, or
 /// a long text is still being written.
@@ -1408,8 +1421,32 @@ fn alike(old: &str, new: &str) -> bool {
     let (before, after) = (words(old), words(new));
     let most = before.len().max(after.len());
     let shared = before.iter().filter(|word| after.contains(word)).count();
-    let few = most <= FEW && shared > 0 && 2 * shared >= most;
+    let all = shared > 0 && shared == before.len().min(after.len());
+    let few = most <= FEW && shared > 0 && (all || 2 * shared >= most);
     kind == other && (numbered(old) == numbered(new) || few || most <= BARE)
+}
+
+/// The short text right after each text that a window shows once, such as the name after "To".
+fn values(lines: &[Line]) -> HashMap<&str, &str> {
+    let text = |line: &&Line| line.text.starts_with("AXStaticText");
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for line in lines {
+        *seen.entry(&line.text).or_default() += 1;
+    }
+    let pairs = lines
+        .windows(2)
+        .filter(|pair| pair.iter().all(|l| text(&l)));
+    pairs
+        .filter(|pair| seen[&*pair[0].text] == 1)
+        .filter(|pair| count(&pair[1].text) <= BARE)
+        .map(|pair| (&*pair[0].text, &*pair[1].text))
+        .collect()
+}
+/// The words of the text of a line, without the kind of its element.
+fn count(line: &str) -> usize {
+    let text = line.split_once(' ').map_or("", |(_, text)| text);
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    words.filter(|word| !word.is_empty()).count()
 }
 
 /// How many lines that both have come before each line of `old`, and before each line of `new`.
@@ -1557,6 +1594,14 @@ impl Print {
         } else {
             places(&self.lines, &now.lines)
         };
+        let (was, is) = (values(&self.lines), values(&now.lines));
+        let changed = |(label, old): (&&str, &&str)| {
+            is.get(label)
+                .is_some_and(|new| new != old && !went_on(old, new, passed))
+        };
+        if was.iter().any(changed) {
+            return false;
+        }
         let moved = |old: &Line| {
             new.iter().any(|new| {
                 before[old.at] == after[new.at]

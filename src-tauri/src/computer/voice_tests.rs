@@ -991,7 +991,10 @@ fn a_yes_that_begins_as_the_question_appears_is_none() {
         room.ask(Some(7));
         room.hear([speech_for(0.5), quiet(1.5)].concat());
         let acts = room.answers();
-        assert!(!acts.contains(&Act::Answer(7, true)), "{mode:?}");
+        // Sent as a request, it would begin the task again and bring the same question.
+        assert_eq!(acts, [], "{mode:?}");
+        let notice = room.voice.sight().notice;
+        assert!(notice.contains("Say it again"), "{notice}");
     }
 }
 #[test]

@@ -1517,6 +1517,10 @@ fn a_text_that_moved_while_it_changed_is_still_a_change() {
         ("Total $45", "Total $45", true),
         ("Read the four files", "Wrote the summary of it", true),
         ("Maya", "Noah", false),
+        ("Maya", "Maya and Noah", false),
+        ("Total $1m", "Total $2m", false),
+        ("now", "1m ago", true),
+        ("just now", "1m", true),
         ("45", "450", false),
         ("7:00 PM", "8:00 PM", false),
     ] {
@@ -1536,6 +1540,32 @@ fn a_text_that_moved_while_it_changed_is_still_a_change() {
         let holds = view(before, 100.0).holds(&view(after, 120.0), Some(0));
         assert_eq!(holds, counts, "{before} and {after}");
     }
+}
+#[test]
+fn a_yes_does_not_count_after_two_texts_change_places() {
+    let view = |texts: &[&str]| {
+        let mut view = View::default();
+        view.tree.push_str("- [0] AXButton \"Pay\"\n");
+        for (index, text) in texts.iter().enumerate() {
+            let id = index as u32 + 1;
+            view.tree
+                .push_str(&format!("- [{id}] AXStaticText = \"{text}\"\n"));
+            view.rows.push(safety::Row {
+                id,
+                frame: frame(20.0, 18.0 * f64::from(id), 200.0, 16.0),
+                ..Default::default()
+            });
+        }
+        Print::of(&Window::default(), &view)
+    };
+    let before = view(&["From", "Maya", "To", "Noah", "Today"]);
+    let holds = |after: &[&str]| before.holds(&view(after), Some(0));
+    assert!(holds(&["From", "Maya", "To", "Noah", "Today"]));
+    assert!(!holds(&["From", "Noah", "To", "Maya", "Today"]));
+    // Another one for the same thing, as a text of its own.
+    assert!(!holds(&["From", "Maya", "To", "Noah", "Robin", "Today"]));
+    let long = "A new message came in below all that.";
+    assert!(holds(&["From", "Maya", "To", "Noah", "Today", long]));
 }
 /// A list of steps scrolls: the oldest goes at the top, and one that reads alike comes at the end.
 #[test]
@@ -1586,7 +1616,10 @@ fn one_of_several_equal_buttons_is_the_one_next_to_the_same_text() {
     let found = |after: &View| again(shown, &before, after).map(|row| row.id);
     assert_eq!(found(&before), Some(3));
     assert_eq!(found(&view(&["New", "Lunch", "Invoice", "Rent"])), Some(5));
-    assert_eq!(found(&view(&["Invoice", "Rent"])), Some(1));
+    assert_eq!(
+        found(&view(&["New", "Newer", "Lunch", "Invoice", "Rent"])),
+        Some(7)
+    );
     // It is gone, and another one has its place and number.
     assert_eq!(found(&view(&["Lunch", "Rent", "Taxes"])), None);
     assert_eq!(found(&view(&["One", "Two", "Three"])), None);

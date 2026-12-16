@@ -394,7 +394,9 @@ fn sure(said: &str) -> bool {
             let bare = past(rest, &["approve"]).is_some()
                 || rest == "approved"
                 || rest.starts_with("approved ") && it(after) == after;
-            if !yes && !bare {
+            // "US approval" has no yes whose start was lost.
+            let form = cut.is_some() && past(rest, &["approve"]).is_none();
+            if !yes && !bare || form {
                 return false;
             }
             approved = true;
@@ -604,6 +606,8 @@ mod tests {
             ("Can you send it?", None),
             ("Send it?", None),
             ("This approval", None),
+            ("US approval", None),
+            ("US approved", None),
             ("Is approved.", None),
             ("Approval.", None),
             ("Yes, prove it", None),

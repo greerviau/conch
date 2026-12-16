@@ -536,15 +536,20 @@ impl Voice {
             _ => "yes",
         }
     }
-    /// Whether `words` are an answer that the recognizer got wrong. The widget then shows them, and
-    /// the question stays.
+    /// Whether `words` are an answer that the recognizer got wrong, or one that began before the
+    /// question. The widget then shows them, and the question stays.
     fn missed(&mut self, words: &str) -> bool {
-        if !self.answering() || !phrase::unclear(words) {
+        let clear = matches!(phrase::word(words), Some(Word::Yes | Word::Sure));
+        if !self.answering() || !clear && !phrase::unclear(words) {
             return false;
         }
         let yes = self.yes();
         let words = words.trim_end_matches(['.', '!', '?']);
-        self.notice = format!("Heard \"{words}\". Say \"{yes}\" or click Allow once.");
+        self.notice = if clear {
+            format!("Heard \"{words}\" as the question appeared. Say it again or click Allow once.")
+        } else {
+            format!("Heard \"{words}\". Say \"{yes}\" or click Allow once.")
+        };
         (self.answered, self.fade) = (true, None);
         true
     }
@@ -1211,7 +1216,9 @@ impl Voice {
             (Some(word @ (Word::Yes | Word::Sure)), Some(question)) if self.answering() => {
                 self.agree(word, question).into_iter().collect()
             }
-            (None, Some(_)) if self.missed(text.words.trim()) => vec![Act::Missed],
+            (None | Some(Word::Yes | Word::Sure), _) if self.missed(text.words.trim()) => {
+                vec![Act::Missed]
+            }
             (Some(word @ (Word::Mute | Word::Off | Word::Close)), _)
                 if self.answering() || self.live && word != Word::Mute =>
             {
@@ -1262,7 +1269,7 @@ impl Voice {
             (Some(word @ (Word::Yes | Word::Sure)), Some(question)) => {
                 acts.extend(self.agree(word, question));
             }
-            (None, Some(_)) if self.missed(&words) => acts.push(Act::Missed),
+            (None, _) if self.missed(&words) => acts.push(Act::Missed),
             _ if words.is_empty() => {
                 if by == By::Hand {
                     self.notice = UNHEARD.into();
