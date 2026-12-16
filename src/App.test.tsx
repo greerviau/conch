@@ -819,11 +819,11 @@ it("shows only an animation and the timer while recording", () => {
   const status = screen.getByRole("status");
   expect(status.getAttribute("data-mode")).toBe("recording");
   expect(status.querySelectorAll(".audio-bars span")).toHaveLength(5);
-  expect(status.querySelector(".spiral")).toBeNull();
+  expect(status.querySelector(".wave")).toBeNull();
   expect(status.textContent).toContain("0:07");
   expect(screen.queryByText("Release")).toBeNull();
 });
-it("swaps the bars for the drawing shell while processing", () => {
+it("shows the wave and the timer while processing", () => {
   render(
     <IndicatorView
       state={{
@@ -841,8 +841,7 @@ it("swaps the bars for the drawing shell while processing", () => {
   );
   const status = screen.getByRole("status");
   expect(status.getAttribute("data-mode")).toBe("processing");
-  expect(status.querySelector(".audio-bars")).toBeNull();
-  expect(status.querySelector(".spiral")).not.toBeNull();
+  expect(status.querySelectorAll(".wave span")).toHaveLength(5);
   expect(status.textContent).toContain("0:09");
 });
 it("shows the message of a delivery notice", () => {

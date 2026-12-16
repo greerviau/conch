@@ -155,7 +155,7 @@ A small dark pill floats above other apps while you dictate.
 Until the microphone sends its first audio, the bars are flat and grey and fade in and out together, and the time stays at 0:00; speech in that time is not recorded.
 If a newly opened microphone still sends only silence after 6 seconds, the recording ends and the pill says the microphone sent no audio.
 When audio arrives, the bars turn green and follow your voice, and the time starts.
-While Conch prepares the result, the bars become a single line that draws the conch spiral from its center, then erases from the center.
+While Conch prepares the result, the bars become circles that rise and fall as a wave, and the time dims. The pill then fades out, and the text does not wait for that.
 When Conch pastes the result, the pill disappears without a message.
 It shows text only when the result was copied but not pasted, when there was no text to copy, or when something failed.
 With more than one profile, a person icon and the active profile's name follow the time while you record. Clicking them lists the profiles above the pill; click one to switch. The list closes when you choose a profile, click the name again, or stop.

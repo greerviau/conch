@@ -142,7 +142,7 @@ function WidgetView({
   return (
     <section className="widget" aria-label="Conch computer use">
       <header data-tauri-drag-region>
-        <img src="/icon.svg" alt="" data-tauri-drag-region />
+        <span className="shell" data-tauri-drag-region />
         <h1 data-tauri-drag-region>
           <span role="status" data-tauri-drag-region>
             {status(board, sight)}

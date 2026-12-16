@@ -40,6 +40,26 @@ void conch_bundle_path(int pid, char *buffer, int size) {
     if (size > 0) buffer[0] = 0;
     if (path) [path getCString:buffer maxLength:size encoding:NSUTF8StringEncoding];
 }
+// Fades a window in or out. One that comes back while it fades out stays. It takes no clicks
+// while it goes, and its owner decides about them when it comes.
+static void conch_fade(NSWindow *window, bool visible) {
+    static char conch_fade_turn;
+    NSNumber *turn = @([objc_getAssociatedObject(window, &conch_fade_turn) integerValue] + 1);
+    objc_setAssociatedObject(window, &conch_fade_turn, turn, OBJC_ASSOCIATION_RETAIN);
+    if (visible) {
+        if (!window.isVisible) window.alphaValue = 0;
+        [window orderFrontRegardless];
+    } else {
+        window.ignoresMouseEvents = YES;
+    }
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = visible ? 0.16 : 0.2;
+        window.animator.alphaValue = visible ? 1 : 0;
+    } completionHandler:^{
+        bool last = [turn isEqual:objc_getAssociatedObject(window, &conch_fade_turn)];
+        if (!visible && last) [window orderOut:nil];
+    }];
+}
 void conch_overlay_visibility(void *window, bool visible) {
     NSWindow *panel = (__bridge NSWindow *)window;
     panel.ignoresMouseEvents = YES;
@@ -53,7 +73,7 @@ void conch_overlay_visibility(void *window, bool visible) {
     content.wantsLayer = YES;
     content.layer.cornerRadius = NSHeight(content.bounds) / 2.0;
     content.layer.masksToBounds = YES;
-    if (visible) [panel orderFrontRegardless]; else [panel orderOut:nil];
+    conch_fade(panel, visible);
 }
 
 // Lets the indicator take clicks while it lists profiles. Clicks must not
@@ -162,11 +182,10 @@ void conch_widget_show(void *window, bool typing, int column, int row) {
         conch_widget_row = row;
         conch_widget_place(panel, frame, screen);
     }
-    if (!typing) {
-        [panel orderFrontRegardless];
-        return;
-    }
-    [panel makeKeyAndOrderFront:nil];
+    panel.ignoresMouseEvents = NO;
+    conch_fade(panel, true);
+    if (!typing) return;
+    [panel makeKeyWindow];
     [panel makeFirstResponder:conch_web_view(panel.contentView)];
 }
 // Gives the keyboard back to the app in front and stays on screen.
@@ -178,7 +197,11 @@ bool conch_widget_yield(void *window) {
     return true;
 }
 void conch_widget_hide(void *window) {
-    [(__bridge NSWindow *)window orderOut:nil];
+    NSWindow *panel = (__bridge NSWindow *)window;
+    if (!panel.isVisible) return;
+    // What the user types while it fades is for the app in front.
+    conch_widget_yield(window);
+    conch_fade(panel, false);
 }
 void conch_widget_fit(void *window, double height) {
     NSWindow *panel = (__bridge NSWindow *)window;
@@ -457,7 +480,7 @@ static id conch_marks_monitor;
 static _Atomic bool conch_marks_moved;
 bool conch_marks_touched(void) { return conch_marks_moved; }
 void conch_marks_clear(void) {
-    for (NSPanel *panel in conch_marks) [panel orderOut:nil];
+    for (NSPanel *panel in conch_marks) conch_fade(panel, false);
     [conch_marks removeAllObjects];
     if (conch_marks_monitor) [NSEvent removeMonitor:conch_marks_monitor];
     conch_marks_monitor = nil;
@@ -534,7 +557,7 @@ void conch_marks_draw(double x, double y, double width, double height, const cha
         [back addSubview:label];
         [content addSubview:back];
     }
-    [panel orderFrontRegardless];
+    conch_fade(panel, true);
     [conch_marks addObject:panel];
 }
 // The number of the front window at a place, without those of Conch, or 0.

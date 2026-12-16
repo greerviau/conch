@@ -39,7 +39,7 @@ const base: IndicatorState = {
 it("shows the audio bars while recording", () => {
   const { container } = render(<IndicatorView state={base} />);
   expect(container.querySelector(".audio-bars")).not.toBeNull();
-  expect(container.querySelector(".spiral")).toBeNull();
+  expect(container.querySelector(".audio-bars.wave")).toBeNull();
 });
 it("marks a recording that has no audio yet as starting, and drops the mark when audio arrives", () => {
   const { container, rerender } = render(
@@ -52,11 +52,20 @@ it("marks a recording that has no audio yet as starting, and drops the mark when
   rerender(<IndicatorView state={base} />);
   expect(pill.hasAttribute("data-starting")).toBe(false);
 });
-it("shows the spinner while processing", () => {
-  const { container } = render(
-    <IndicatorView state={{ ...base, mode: "processing" }} />,
+it("turns the bars that followed the voice into circles on a wave while processing", () => {
+  const { container, rerender } = render(
+    <IndicatorView state={{ ...base, level: 1 }} />,
   );
-  expect(container.querySelector(".spiral")).not.toBeNull();
+  const bars = Array.from(
+    container.querySelectorAll<HTMLElement>(".audio-bars span"),
+  );
+  const heights = () => bars.map((bar) => bar.style.height);
+  expect(heights()).toEqual(["14px", "20.3px", "23px", "17.6px", "13.1px"]);
+  rerender(<IndicatorView state={{ ...base, mode: "processing" }} />);
+  // The same elements stay, so each one shrinks into its circle.
+  expect(bars.every((bar) => container.contains(bar))).toBe(true);
+  expect(container.querySelector(".audio-bars.wave")).not.toBeNull();
+  expect(heights()).toEqual(Array(5).fill("4px"));
 });
 it("renders the next recording's pill while hidden, so the window never shows an empty frame", () => {
   const { container } = render(
@@ -66,7 +75,7 @@ it("renders the next recording's pill while hidden, so the window never shows an
   );
   expect(container.querySelector(".recording-indicator")).not.toBeNull();
   expect(container.querySelector(".audio-bars")).not.toBeNull();
-  expect(container.querySelector(".spiral")).toBeNull();
+  expect(container.querySelector(".audio-bars.wave")).toBeNull();
   expect(container.querySelector("time")?.textContent).toBe("0:00");
 });
 it("shows no profile with one profile, so the pill is the bars and the time", () => {
@@ -118,11 +127,12 @@ it("lists the profiles while open, marks the active one, and disables one withou
   fireEvent.click(items[0]);
   expect(choose).toHaveBeenCalledWith("w");
 });
-it("shows no profile while processing", () => {
-  const { container } = render(
+it("keeps the profile in place while processing, where it can no longer be changed", () => {
+  render(
     <IndicatorView state={{ ...base, mode: "processing", profile: "conch" }} />,
   );
-  expect(container.querySelector(".indicator-profile")).toBeNull();
+  const profile = screen.getByRole("button", { name: "Profile conch" });
+  expect((profile as HTMLButtonElement).disabled).toBe(true);
 });
 it("keeps an event that arrives before the initial state, since the backend sends only changes", async () => {
   let answer: (state: IndicatorState) => void = () => {};
@@ -133,5 +143,5 @@ it("keeps an event that arrives before the initial state, since the backend send
   await act(async () => {});
   act(() => events.state!({ payload: { ...base, mode: "processing" } }));
   await act(async () => answer({ ...base, visible: false }));
-  expect(container.querySelector(".spiral")).not.toBeNull();
+  expect(container.querySelector(".audio-bars.wave")).not.toBeNull();
 });
