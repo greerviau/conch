@@ -421,6 +421,11 @@ export function Widget() {
         return false;
       },
     );
+  /** Gives the keyboard back to the app in front. */
+  const release = () => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    void invoke("computer_release").catch(() => undefined);
+  };
   useEffect(() => {
     document.documentElement.classList.add("widget-surface");
     let changed = false;
@@ -441,7 +446,6 @@ export function Widget() {
       looked = true;
       setLook(e.payload);
     });
-    const focused = listen("computer-focus", () => entry.current?.focus());
     // An event that came first is newer than this answer.
     invoke<Board>("computer_state")
       .then((board) => !changed && setBoard(board))
@@ -457,7 +461,6 @@ export function Widget() {
       void heard.then((stop) => stop());
       void seen.then((stop) => stop());
       void talked.then((stop) => stop());
-      void focused.then((stop) => stop());
     };
   }, []);
   // A draft pauses the request, so nothing happens while the user types a correction. Hiding
@@ -508,7 +511,8 @@ export function Widget() {
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing) return;
       e.preventDefault();
-      void run(stops ? "computer_stop" : "computer_hide");
+      if (stops) void run("computer_stop");
+      else release();
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
@@ -521,6 +525,12 @@ export function Widget() {
       onPointerLeave={() => setOver(false)}
       onFocus={(e) => setReading(e.target.closest(".widget-body") !== null)}
       onBlur={() => setReading(false)}
+      onClick={(e) => {
+        // Every click gives the widget the keyboard. Only typing and copying need it, and a
+        // button that was pressed with the keyboard, which counts as no click.
+        const copies = !getSelection()?.isCollapsed;
+        if (e.detail && e.target !== entry.current && !copies) release();
+      }}
     >
       <WidgetView
         small={look.small}
@@ -536,6 +546,7 @@ export function Widget() {
           const request = draft.trim();
           if (!request) return;
           setDraft("");
+          release();
           void run("computer_submit", { request }).then(
             (sent) => sent || setDraft((later) => later || request),
           );
@@ -544,7 +555,6 @@ export function Widget() {
           // The button ends everything. Escape leaves a microphone that is kept open on.
           if (stops) void run("computer_stop");
           if (sight.open) void run("computer_mic_off");
-          entry.current?.focus();
         }}
         onHide={() => void run("computer_hide")}
         onListen={() => void run("computer_listen")}

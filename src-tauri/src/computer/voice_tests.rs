@@ -164,7 +164,7 @@ fn one_press_opens_the_widget_and_sends_what_is_said_until_silence() {
     assert_eq!(room.state(), State::Listening);
     room.hear(quiet(0.1));
     room.key(false);
-    assert_eq!(room.acts(), [Act::Focus]);
+    assert_eq!(room.acts(), [Act::Reveal]);
     room.hear([quiet(3.0), speech_for(0.8)].concat());
     assert_eq!(room.voice.sight().words, "Open");
     room.hear([speech_for(0.6), quiet(0.6)].concat());

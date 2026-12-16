@@ -179,22 +179,22 @@ pub fn create(app: &AppHandle) -> Result<(), String> {
             std::thread::sleep(GLANCE);
             if STAGE.locked().open {
                 let handle = app.clone();
-                with_panel(&app, move |panel| settle(&handle, panel, None));
+                with_panel(&app, move |panel| settle(&handle, panel, false));
             }
         }
     });
     Ok(())
 }
 /// Brings the widget onto the screen or takes it off, as things are now. It runs on the main
-/// thread. `call` brings it there for the user, with the keyboard or without.
-fn settle(app: &AppHandle, panel: *mut std::ffi::c_void, call: Option<bool>) {
+/// thread. `call` brings it there for the user.
+fn settle(app: &AppHandle, panel: *mut std::ffi::c_void, call: bool) {
     let tuck = CHOSEN.locked().as_ref().is_none_or(|chosen| chosen.tuck);
     let full = tuck && native::full_screen();
     let (changed, visible) = {
         let mut stage = STAGE.locked();
         let before = stage.full;
         stage.full(full);
-        if call.is_some() {
+        if call {
             stage.open();
         }
         (before != full, stage.visible())
@@ -202,24 +202,18 @@ fn settle(app: &AppHandle, panel: *mut std::ffi::c_void, call: Option<bool>) {
     if changed {
         let _ = app.emit_to(LABEL, "computer-look", look());
     }
-    if call.is_some() || visible != native::shown(panel) {
+    if call || visible != native::shown(panel) {
         if visible {
-            native::show(panel, call == Some(true));
+            native::show(panel, false);
         } else {
             native::hide(panel);
         }
     }
 }
-/// Shows the widget and puts the cursor in its entry.
-pub fn open(app: &AppHandle) {
-    let handle = app.clone();
-    with_panel(app, move |panel| settle(&handle, panel, Some(true)));
-    let _ = app.emit_to(LABEL, "computer-focus", ());
-}
-/// Shows the widget and leaves the keyboard where it is.
+/// Shows the widget. It never takes the keyboard by itself: only a click in its field does.
 pub fn reveal(app: &AppHandle) {
     let handle = app.clone();
-    with_panel(app, move |panel| settle(&handle, panel, Some(false)));
+    with_panel(app, move |panel| settle(&handle, panel, true));
 }
 /// Tells whether something goes on, and whether there is an answer to read.
 pub fn news(app: &AppHandle, busy: bool, unread: bool) {
@@ -231,7 +225,7 @@ pub fn news(app: &AppHandle, busy: bool, unread: bool) {
     let (open, handle) = (stage.open, app.clone());
     drop(stage);
     if open {
-        with_panel(app, move |panel| settle(&handle, panel, None));
+        with_panel(app, move |panel| settle(&handle, panel, false));
     }
 }
 /// Gives the keyboard to the app in front for good.

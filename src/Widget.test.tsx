@@ -186,7 +186,7 @@ it("says when it could read only part of the window", async () => {
   tell({ ...asking, question: { ...asking.question!, partial: true } });
   expect(screen.getByText(/only part of this window/)).toBeTruthy();
 });
-it("stops with Escape or the button while it works, and hides otherwise", async () => {
+it("stops with Escape or the button while it works, and otherwise leaves the field", async () => {
   await start(working);
   expect(screen.queryByRole("button", { name: "Hide widget" })).toBeNull();
   fireEvent.keyDown(window, { key: "Escape" });
@@ -195,15 +195,40 @@ it("stops with Escape or the button while it works, and hides otherwise", async 
   expect(calls("computer_hide")).toHaveLength(0);
   tell({ ...working, state: "stopped" });
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  act(() => entry().focus());
   fireEvent.keyDown(window, { key: "Escape" });
+  expect(document.activeElement).toBe(document.body);
+  expect(calls("computer_release")).toHaveLength(1);
+  expect(calls("computer_hide")).toHaveLength(0);
   fireEvent.click(screen.getByRole("button", { name: "Hide widget" }));
   expect(calls("computer_stop")).toHaveLength(2);
-  expect(calls("computer_hide")).toHaveLength(2);
+  expect(calls("computer_hide")).toHaveLength(1);
 });
-it("takes the cursor when the shortcut opens it", async () => {
-  await start(EMPTY);
-  act(() => heard.get("computer-focus")!({ payload: null }));
-  expect(document.activeElement).toBe(entry());
+it("takes the keyboard only for a click in the field, and gives it back", async () => {
+  await start({ ...EMPTY, state: "done", reply: "Tuesday at 3." });
+  const given = () => calls("computer_release").length;
+  expect(document.activeElement).toBe(document.body);
+  act(() => entry().focus());
+  fireEvent.click(entry(), { detail: 1 });
+  expect(given()).toBe(0);
+  fireEvent.click(screen.getByText("Tuesday at 3."), { detail: 1 });
+  expect(given()).toBe(1);
+  expect(document.activeElement).toBe(document.body);
+  // Selected words can be copied.
+  getSelection()!.selectAllChildren(screen.getByText("Tuesday at 3."));
+  fireEvent.click(screen.getByText("Tuesday at 3."), { detail: 1 });
+  expect(given()).toBe(1);
+  getSelection()!.removeAllRanges();
+  fireEvent.click(screen.getByRole("button", { name: "Speak" }), { detail: 1 });
+  expect(given()).toBe(2);
+  // Whoever presses a button with the keyboard goes on with it.
+  fireEvent.click(screen.getByRole("button", { name: "Speak" }), { detail: 0 });
+  expect(given()).toBe(2);
+  act(() => entry().focus());
+  type("reply to Robin");
+  fireEvent.submit(entry().form!);
+  expect(given()).toBe(3);
+  expect(document.activeElement).toBe(document.body);
 });
 it("keeps a newer event when the first answer arrives after it", async () => {
   let answer: (board: Board) => void = () => {};
@@ -277,9 +302,6 @@ it("has one button, which is the microphone or stops what goes on", async () => 
   expect(calls("computer_stop")).toHaveLength(2);
   expect(calls("computer_mic_off")).toHaveLength(2);
   tell({ ...EMPTY, state: "done" });
-  // With nothing to stop, Escape closes the widget.
-  fireEvent.keyDown(window, { key: "Escape" });
-  expect(calls("computer_hide")).toHaveLength(1);
 });
 it("turns a muted microphone on again with its button", async () => {
   await start(EMPTY);

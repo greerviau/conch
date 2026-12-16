@@ -951,12 +951,17 @@ pub fn computer_open(app: AppHandle) -> Result<(), String> {
     if !enabled(&app) {
         return Err("Turn on computer use first".into());
     }
-    widget::open(&app);
+    widget::reveal(&app);
     Ok(())
 }
 #[tauri::command]
 pub fn computer_hide(app: AppHandle) {
     hide(&app);
+}
+/// The user is done with the widget's text field.
+#[tauri::command]
+pub fn computer_release(app: AppHandle) {
+    widget::release(&app);
 }
 #[tauri::command]
 pub fn computer_fit(app: AppHandle, small: bool, height: f64) {

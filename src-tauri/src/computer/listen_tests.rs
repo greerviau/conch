@@ -207,7 +207,7 @@ fn dictation_ends_listening_and_nothing_is_heard_meanwhile() {
     fake.wait(&Seen::Act(Act::Speaking(false)));
     // The shortcut opens the widget, and no microphone.
     fake.send(Note::Key(true));
-    fake.wait(&Seen::Act(Act::Focus));
+    fake.wait(&Seen::Act(Act::Reveal));
     fake.send(Note::Button);
     std::thread::sleep(TICK * 3);
     assert!(!fake.seen.locked().contains(&microphone(2, true, false)));

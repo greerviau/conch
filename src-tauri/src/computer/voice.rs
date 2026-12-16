@@ -120,8 +120,6 @@ pub enum Act {
     Missed,
     /// Shows the widget.
     Reveal,
-    /// Shows the widget with the cursor in it.
-    Focus,
     Hide,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -785,7 +783,7 @@ impl Voice {
             return acts;
         }
         match self.pressed.take() {
-            Some(at) if now - at < TAP => vec![Act::Focus],
+            Some(at) if now - at < TAP => vec![Act::Reveal],
             Some(_) => self.finish(),
             None => vec![],
         }

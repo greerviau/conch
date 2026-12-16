@@ -116,7 +116,7 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
         acts.extend(match note {
             None => vec![],
             Some(Note::Key(_) | Note::Button) if !on => vec![],
-            Some(Note::Key(true)) if now.dictating => vec![Act::Focus],
+            Some(Note::Key(true)) if now.dictating => vec![Act::Reveal],
             Some(Note::Key(down)) => voice.key(down, Instant::now()),
             Some(Note::Button) if now.dictating && !voice.live() => vec![],
             Some(Note::Button) => voice.button(),
@@ -592,7 +592,6 @@ impl Room for Conch {
                 }
             }
             Act::Reveal => widget::reveal(&self.app),
-            Act::Focus => widget::open(&self.app),
             Act::Hide => super::hide(&self.app),
         }
     }
