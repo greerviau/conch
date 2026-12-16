@@ -11,8 +11,13 @@ use std::{
 pub const MAX_SECONDS: usize = 180;
 pub const RATE: u32 = 16_000;
 pub struct Captured {
-    pub wav: Vec<u8>,
     pub samples: Vec<f32>,
+}
+impl Captured {
+    /// Only a failed chunk or Retry needs a WAV of the full recording.
+    pub fn wav(&self) -> Result<Vec<u8>, String> {
+        wav(&self.samples)
+    }
 }
 fn device_name(device: &cpal::Device) -> String {
     device
@@ -341,7 +346,6 @@ pub fn capture(
         return Err("Recording is too short; record again".into());
     }
     Ok(Some(Captured {
-        wav: wav(&buffer)?,
         samples: std::mem::take(&mut *buffer),
     }))
 }
@@ -575,6 +579,23 @@ fn reusable(kept: &KeptFor, wanted: &str, system: impl FnOnce() -> Option<cpal::
         && kept.wanted == wanted
         && (!wanted.is_empty() || system().as_ref() == Some(&kept.device))
 }
+/// Whether the last 100 ms of one of our mono recordings is louder than
+/// even the noisiest pause the chunker accepts. This never discards audio.
+pub(crate) fn ends_loudly(wav: &[u8]) -> bool {
+    const WINDOW: u32 = RATE / 10;
+    let Ok(mut reader) = hound::WavReader::new(std::io::Cursor::new(wav)) else {
+        return false;
+    };
+    if reader.duration() < WINDOW || reader.seek(reader.duration() - WINDOW).is_err() {
+        return false;
+    }
+    let power: f32 = reader
+        .samples::<i16>()
+        .map_while(Result::ok)
+        .map(|v| (v as f32 / i16::MAX as f32).powi(2))
+        .sum();
+    power > WINDOW as f32 * 0.03_f32.powi(2)
+}
 pub fn wav(samples: &[f32]) -> Result<Vec<u8>, String> {
     let mut cursor = std::io::Cursor::new(vec![]);
     {
@@ -588,10 +609,13 @@ pub fn wav(samples: &[f32]) -> Result<Vec<u8>, String> {
             },
         )
         .map_err(|_| "Cannot encode recording")?;
-        for sample in samples {
-            writer
-                .write_sample((sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
-                .map_err(|_| "Cannot encode recording")?;
+        // Batch the writes, including for the full recording kept for Retry.
+        for block in samples.chunks(8192) {
+            let mut pcm = writer.get_i16_writer(block.len() as u32);
+            for sample in block {
+                pcm.write_sample((sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16);
+            }
+            pcm.flush().map_err(|_| "Cannot encode recording")?;
         }
         writer.finalize().map_err(|_| "Cannot finish recording")?;
     }
@@ -1138,5 +1162,41 @@ mod tests {
             assert_eq!(result, Ok(false), "kept {kept}");
             assert_eq!(reopened.load(Ordering::SeqCst), 0, "kept {kept}");
         }
+    }
+    #[test]
+    fn wav_preserves_the_pcm_and_the_last_partial_block() {
+        for count in [0, 1, 19_713] {
+            let samples: Vec<_> = [-1.3, -0.75, 0.0, 0.42, 1.0, 2.0]
+                .into_iter()
+                .cycle()
+                .take(count)
+                .collect();
+            let data = wav(&samples).unwrap();
+            let mut reader = hound::WavReader::new(std::io::Cursor::new(data)).unwrap();
+            assert_eq!(reader.spec().channels, 1);
+            assert_eq!(reader.spec().sample_rate, RATE);
+            assert_eq!(reader.spec().bits_per_sample, 16);
+            assert!(
+                reader.samples::<i16>().map(Result::unwrap).eq(samples
+                    .iter()
+                    .map(|sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16))
+            );
+        }
+    }
+    #[test]
+    fn retry_encodes_every_sample_even_after_the_tail_was_transcribed() {
+        let mut chunker = crate::chunk::Chunker::default();
+        let recording = Captured {
+            samples: [
+                vec![0.25; 9 * RATE as usize],
+                vec![0.0; RATE as usize],
+                vec![-0.5; RATE as usize],
+            ]
+            .concat(),
+        };
+        let first = chunker.poll(&recording.samples).unwrap();
+        let tail = chunker.tail(&recording.samples).unwrap();
+        assert_eq!(tail.start, first.end);
+        assert_eq!(recording.wav().unwrap(), wav(&recording.samples).unwrap());
     }
 }

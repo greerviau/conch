@@ -1,121 +1,215 @@
-//! Drives recorded dictations through the chunker and the transcriber the way
-//! the recording flow does, and reports dictations whose text lost words.
-//! Each `<name>.wav` in `<clips dir>` needs `<name>.txt` with the words spoken.
-//! A random 0.3 to 1.2 s of quiet follows each clip, as between the last word
-//! and the key release. Set `CONCH_NO_SPECULATE=1` to skip speculative recognition.
-//! Usage: cargo run --release --example dictation_check -- <workers dir> <model> <clips dir> [rounds, default 1]
-use conch_lib::{chunk::Chunker, inference, pipeline::Transcriber};
-use std::{path::PathBuf, time::Duration};
+//! Feed 16 kHz mono WAV files and their case-sensitive .txt references through normal
+//! dictation with Basic cleanup. Generate a set with scripts/dictation-samples.py.
+//! Usage: cargo run --example dictation_check -- <workers dir> <model> <clips dir> [rounds]
+//! Optional mappings.json in the clips directory holds the profile's mappings.
+//! Optional vocabulary.json holds a list of indexed spellings.
+//! Time runs at normal speed from the first background job. Stop to text includes recognition
+//! and preparation, and excludes microphone and delivery.
+use conch_lib::{
+    chunk::{Chunker, RATE},
+    core, inference,
+    pipeline::Transcriber,
+};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
-fn words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+#[derive(Default, Clone, Copy, Debug)]
+struct Counts {
+    inserted: usize,
+    lost: usize,
+    changed: usize,
+    capitals: usize,
+    missing_capitals: usize,
+}
+
+impl Counts {
+    fn errors(self) -> usize {
+        self.inserted + self.lost + self.changed
+    }
+}
+
+fn words(text: &str) -> Vec<&str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '\''))
         .filter(|word| !word.is_empty())
-        .map(str::to_owned)
         .collect()
 }
-fn edit_distance(a: &[String], b: &[String]) -> usize {
-    let mut previous: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.iter().enumerate() {
-        let mut current = vec![i + 1];
-        for (j, y) in b.iter().enumerate() {
-            current.push(
-                (previous[j + 1] + 1)
-                    .min(current[j] + 1)
-                    .min(previous[j] + usize::from(x != y)),
-            );
+
+// Carry the counts along the minimum edit path. Only aligned words with a lowercase
+// initial in the reference can have a spurious capital, even after an invented period.
+fn score(reference: &str, result: &str) -> Counts {
+    let got = words(result);
+    let mut row: Vec<Counts> = (0..=got.len())
+        .map(|inserted| Counts {
+            inserted,
+            ..Counts::default()
+        })
+        .collect();
+    for expected in words(reference) {
+        let mut diagonal = row[0];
+        row[0].lost += 1;
+        for (j, actual) in got.iter().enumerate() {
+            let mut change = diagonal;
+            if expected.to_lowercase() != actual.to_lowercase() {
+                change.changed += 1;
+            } else if expected.starts_with(char::is_lowercase)
+                && actual.starts_with(char::is_uppercase)
+            {
+                change.capitals += 1;
+            } else if expected.starts_with(char::is_uppercase)
+                && actual.starts_with(char::is_lowercase)
+            {
+                change.missing_capitals += 1;
+            }
+            diagonal = row[j + 1];
+            let mut drop_word = diagonal;
+            drop_word.lost += 1;
+            let mut insert = row[j];
+            insert.inserted += 1;
+            row[j + 1] = [change, drop_word, insert]
+                .into_iter()
+                .min_by_key(|c| (c.errors(), c.capitals + c.missing_capitals))
+                .unwrap();
         }
-        previous = current;
     }
-    previous[b.len()]
+    row[got.len()]
 }
-struct Noise(u64);
-impl Noise {
-    /// Uniform in [-1, 1).
-    fn next(&mut self) -> f32 {
-        self.0 = self
-            .0
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((self.0 >> 40) as f32 / (1u64 << 23) as f32) - 1.0
+
+struct Workers(PathBuf);
+impl Drop for Workers {
+    fn drop(&mut self) {
+        inference::shutdown(&self.0);
     }
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let (workers, model) = (PathBuf::from(&args[1]), PathBuf::from(&args[2]));
+    let workers = Workers(PathBuf::from(&args[1]));
+    let model = PathBuf::from(&args[2]);
+    let dir = PathBuf::from(&args[3]);
     let rounds: usize = args.get(4).map_or(1, |rounds| rounds.parse().unwrap());
-    let speculate = std::env::var("CONCH_NO_SPECULATE").is_err();
-    let rate = 16_000usize;
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(&args[3])
+    let mut snapshot = core::Snapshot::default();
+    let mappings = dir.join("mappings.json");
+    if mappings.exists() {
+        snapshot.mappings = serde_json::from_slice(&std::fs::read(mappings).unwrap()).unwrap();
+    }
+    let vocabulary = dir.join("vocabulary.json");
+    if vocabulary.exists() {
+        let terms: Vec<String> =
+            serde_json::from_slice(&std::fs::read(vocabulary).unwrap()).unwrap();
+        snapshot.vocabulary = terms
+            .into_iter()
+            .map(|text| core::Vocabulary {
+                text,
+                ..Default::default()
+            })
+            .collect();
+        snapshot.vocabulary.warm("en");
+    }
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "wav"))
         .collect();
     paths.sort();
     let worker = inference::new_worker();
-    inference::preload(&workers, &model, inference::Kind::Whisper, &worker, false).unwrap();
-    let mut noise = Noise(7);
-    let (mut truncated, mut total, mut errors, mut spoken) = (0, 0, 0, 0);
-    for round in 0..rounds {
+    inference::preload(&workers.0, &model, inference::Kind::Whisper, &worker, false).unwrap();
+    let mut total = Counts::default();
+    let mut times = vec![];
+    let mut spoken = 0;
+    for _ in 0..rounds {
         for path in &paths {
-            let mut samples: Vec<f32> = hound::WavReader::open(path)
-                .unwrap()
+            let mut reader = hound::WavReader::open(path).unwrap();
+            assert_eq!(
+                (reader.spec().sample_rate, reader.spec().channels),
+                (RATE as u32, 1)
+            );
+            let samples: Vec<f32> = reader
                 .samples::<i16>()
                 .map(|s| s.unwrap() as f32 / i16::MAX as f32)
                 .collect();
-            let reference = words(&std::fs::read_to_string(path.with_extension("txt")).unwrap());
-            let quiet = (rate as f32 * (0.3 + 0.9 * (noise.next() + 1.0) / 2.0)) as usize;
-            samples.extend(std::iter::repeat_n(0.0, quiet));
-            for sample in samples.iter_mut() {
-                *sample += 0.002 * noise.next();
-            }
-            let transcriber = Transcriber::start(|| (), {
-                let (workers, model, worker) = (workers.clone(), model.clone(), worker.clone());
-                move |wav, _| inference::transcribe(&workers, &model, wav, "", "en", &worker, false)
-            });
+            let reference = std::fs::read_to_string(path.with_extension("txt")).unwrap();
+            let recording = inference::ChunkRecognizer::new(
+                "en",
+                &workers.0,
+                &model,
+                &core::recognition_hint(&snapshot),
+                &worker,
+                false,
+            );
+            let transcriber = Transcriber::start(|| (), move |wav, _| recording.transcribe(wav));
             let mut chunker = Chunker::default();
-            let step = rate / 10;
-            for end in (step..=samples.len()).step_by(step) {
-                let heard = &samples[..end];
-                if let Some(range) = chunker.poll(heard) {
-                    transcriber.push(heard[range].to_vec());
-                } else if speculate && let Some(range) = chunker.settle(heard) {
-                    transcriber.speculate(range.clone(), heard[range].to_vec());
+            let step = RATE / 10;
+            let mut clock = None;
+            for end in (step..samples.len()).step_by(step) {
+                if let Some(range) = chunker.poll(&samples[..end]) {
+                    clock.get_or_insert_with(Instant::now);
+                    transcriber.push(samples[range].to_vec());
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                if let Some(at) = clock.as_mut() {
+                    *at +=
+                        Duration::from_secs_f64(step.min(samples.len() - end) as f64 / RATE as f64);
+                    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                }
             }
-            let reuse = if speculate {
-                chunker.settled(&samples)
-            } else {
-                None
-            };
+            let stopped = Instant::now();
             if let Some(range) = chunker.tail(&samples) {
-                transcriber.push_tail(samples[range].to_vec(), reuse);
+                transcriber.push_tail(samples[range].to_vec(), None);
             }
-            let outcome = transcriber.finish().unwrap();
-            let got = words(&outcome.text);
-            let distance = edit_distance(&reference, &got);
-            total += 1;
-            errors += distance;
-            spoken += reference.len();
-            if (got.len() as f32) < 0.85 * reference.len() as f32 {
-                truncated += 1;
-                println!(
-                    "TRUNCATED round {round} {}: {} of {} words, reused speculation: {}\n    got: {}",
-                    path.file_name().unwrap().to_string_lossy(),
-                    got.len(),
-                    reference.len(),
-                    outcome.speculative,
-                    outcome.text
-                );
+            let done = transcriber.finish_for(&snapshot).unwrap();
+            let result = core::prepare(&done.text, &snapshot);
+            let elapsed = stopped.elapsed().as_millis();
+            let counts = score(&reference, &result.text);
+            if !reference.trim().is_empty() {
+                times.push(elapsed);
             }
+            spoken += words(&reference).len();
+            total.inserted += counts.inserted;
+            total.lost += counts.lost;
+            total.changed += counts.changed;
+            total.capitals += counts.capitals;
+            total.missing_capitals += counts.missing_capitals;
+            println!(
+                "{} {elapsed} ms {counts:?} {:?}",
+                path.display(),
+                done.parts
+            );
         }
     }
+    times.sort_unstable();
+    assert!(spoken > 0);
+    let median = (times[(times.len() - 1) / 2] + times[times.len() / 2]) as f64 / 2.;
     println!(
-        "{total} dictations, {truncated} truncated, WER {:.1}%, speculation {}",
-        100.0 * errors as f32 / spoken as f32,
-        if speculate { "on" } else { "off" }
+        "{spoken} words, {total:?}, WER {:.2}%, median stop to text for speech {median} ms",
+        100. * total.errors() as f64 / spoken as f64
     );
-    inference::shutdown(&workers);
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separates_insertions_deletions_substitutions_and_case() {
+        let counts = score(
+            "Call Sam when the meeting ends. Come back.",
+            "Call Sam Now When the meeting ends, come home.",
+        );
+        assert_eq!(
+            (
+                counts.inserted,
+                counts.lost,
+                counts.changed,
+                counts.capitals
+            ),
+            (1, 0, 1, 1)
+        );
+        let counts = score("Leave the room", "Leave room");
+        assert_eq!((counts.inserted, counts.lost), (0, 1));
+        assert_eq!(score("", "Made up words").inserted, 3);
+        assert_eq!(
+            score("Keep Jane here", "keep jane here").missing_capitals,
+            2
+        );
+    }
 }

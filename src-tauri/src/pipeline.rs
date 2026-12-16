@@ -47,10 +47,17 @@ pub struct Recognized {
     pub cleaned: Option<Result<String, String>>,
 }
 
+struct Parts {
+    raw: Vec<String>,
+    cleaned: Option<Result<Vec<String>, String>>,
+    speculative: bool,
+    recognized_at: std::time::Instant,
+}
+
 /// Cleans parts on its own thread in the order they are sent.
 struct Cleaning {
     send: mpsc::Sender<String>,
-    thread: JoinHandle<Result<String, String>>,
+    thread: JoinHandle<Result<Vec<String>, String>>,
     /// Set when the parts sent so far are no longer wanted, so the queued ones are skipped.
     abandoned: Arc<AtomicBool>,
 }
@@ -68,12 +75,12 @@ impl Cleaning {
                         continue;
                     }
                     match clean(&part) {
-                        Ok(text) if !text.trim().is_empty() => cleaned.push(text.trim().to_owned()),
-                        Ok(_) => (),
+                        // Keep empty places so raw and cleaned parts stay aligned.
+                        Ok(text) => cleaned.push(text.trim().to_owned()),
                         Err(error) => failure = Some(error),
                     }
                 }
-                failure.map_or_else(|| Ok(cleaned.join(" ")), Err)
+                failure.map_or(Ok(cleaned), Err)
             }
         });
         Self {
@@ -86,7 +93,7 @@ impl Cleaning {
     fn abandon(self) {
         self.abandoned.store(true, Ordering::Relaxed);
     }
-    fn finish(self) -> Result<String, String> {
+    fn finish(self) -> Result<Vec<String>, String> {
         drop(self.send);
         self.thread
             .join()
@@ -107,7 +114,7 @@ impl Cleaning {
 /// so the result is the same as if the recording had started with them.
 pub struct Transcriber {
     send: mpsc::Sender<Job>,
-    thread: JoinHandle<Result<Recognized, String>>,
+    thread: JoinHandle<Result<Parts, String>>,
 }
 /// Sends a profile switch to a running `Transcriber`. A switch sent after the
 /// recording finished is ignored.
@@ -268,9 +275,8 @@ impl Transcriber {
                 }
                 return Err(error);
             }
-            Ok(Recognized {
-                text: parts.join(" "),
-                parts,
+            Ok(Parts {
+                raw: parts,
                 speculative,
                 recognized_at,
                 cleaned: cleaner.map(Cleaning::finish),
@@ -298,10 +304,32 @@ impl Transcriber {
     }
     /// Waits for the jobs sent before it. A switch sent after it is ignored.
     pub fn finish(self) -> Result<Recognized, String> {
+        self.finish_for(&crate::core::Snapshot::default())
+    }
+    /// Join parts using the profile that was active when the recording stopped.
+    pub fn finish_for(self, snapshot: &crate::core::Snapshot) -> Result<Recognized, String> {
         let _ = self.send.send(Job::End);
-        self.thread
+        let mut parts = self
+            .thread
             .join()
-            .map_err(|_| "Recognition worker failed".to_string())?
+            .map_err(|_| "Recognition worker failed".to_string())??;
+        let cleaned = parts
+            .cleaned
+            .as_mut()
+            .and_then(|result| result.as_deref_mut().ok());
+        crate::core::connect_parts(&mut parts.raw, cleaned, snapshot);
+        Ok(Recognized {
+            text: parts.raw.join(" "),
+            parts: parts.raw,
+            speculative: parts.speculative,
+            recognized_at: parts.recognized_at,
+            cleaned: parts.cleaned.map(|result| {
+                result.map(|mut texts| {
+                    texts.retain(|part| !part.is_empty());
+                    texts.join(" ")
+                })
+            }),
+        })
     }
 }
 #[cfg(test)]
@@ -857,5 +885,57 @@ mod tests {
         transcriber.push(chunk(10));
         assert!(transcriber.finish().is_ok());
         switcher.switch(Box::new(labeled("b")), None);
+    }
+    #[test]
+    fn cleanup_preserves_the_lowercase_start_of_a_continuation() {
+        let parts =
+            Mutex::new(["the next train.", "um", "we can catch", "We should see if"].into_iter());
+        let transcriber = Transcriber::start_cleaning(
+            || (),
+            move |_, _| Ok(parts.locked().next_back().unwrap().into()),
+            |part| {
+                Ok(match part {
+                    "um" => String::new(),
+                    _ => format!("{}{}", part[..1].to_uppercase(), &part[1..]),
+                })
+            },
+        );
+        for _ in 0..4 {
+            transcriber.push(chunk(20));
+        }
+        let result = transcriber.finish().unwrap();
+        assert_eq!(
+            result.text,
+            "We should see if we can catch um the next train."
+        );
+        assert_eq!(
+            result.cleaned.unwrap().unwrap(),
+            "We should see if we can catch the next train."
+        );
+    }
+    #[test]
+    fn a_pause_after_an_unfinished_clause_is_not_a_sentence_break() {
+        let parts = Mutex::new(
+            [
+                "We should find the...",
+                "new place because.",
+                "We need more space.",
+                "London is next.",
+            ]
+            .into_iter(),
+        );
+        let transcriber = Transcriber::start_cleaning(
+            || (),
+            move |_, _| Ok(parts.locked().next().unwrap().into()),
+            |part| Ok(format!("{}{}", part[..1].to_uppercase(), &part[1..])),
+        );
+        for _ in 0..4 {
+            transcriber.push(chunk(20));
+        }
+        let result = transcriber.finish().unwrap();
+        let expected = "We should find the new place because we need more space. London is next.";
+        assert_eq!(result.text, expected);
+        assert_eq!(result.cleaned.unwrap().unwrap(), expected);
+        assert_eq!(result.text, result.parts.join(" "));
     }
 }

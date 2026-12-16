@@ -1,5 +1,5 @@
 # en auto_accept=false
-hint: Vocabulary: um, podGC, PodGc, Widget, workerQueue, AppBar, AppRenders, BarViews, CachePaths, ChunkJsons, FileUsers, GroupWorkers, HttpPods, IndexStreams, JsonChunks, LogParses, MaxReads, ParseLogs, PathCaches, PodHttps, QueueTokens, ReadMaxs, RenderApps, RetryStates, StateRetrys, StraßeÖl, StreamIndexs, TokenQueues, UserFiles, ViewBars, WorkerGroups, appIO, appRender, appRenderPod, app_render.
+hint: Vocabulary: podGC, PodGc, workerQueue, AppBar, AppRenders, BarViews, CachePaths, ChunkJsons, FileUsers, GroupWorkers, HttpPods, IndexStreams, JsonChunks, LogParses, MaxReads, ParseLogs, PathCaches, PodHttps, QueueTokens, ReadMaxs, RenderApps, RetryStates, StateRetrys, StraßeÖl, StreamIndexs, TokenQueues, UserFiles, ViewBars, WorkerGroups, appIO, appRender, appRenderPod, app_render, barDB, logDB.
 > Rename the pod gee see helper in app bar and then update max group so the worker does not fail.
 text: Rename the pod gee see helper in app bar and then update max group so the worker does not fail.
 masked: Rename the CONCHPROTECTED0X helper in app bar and then update CONCHPROTECTED1X group so the worker does not fail.
@@ -155,7 +155,7 @@ edits: []
 suggestions: []
 again: []
 # en auto_accept=true
-hint: Vocabulary: um, podGC, PodGc, Widget, workerQueue, AppBar, AppRenders, BarViews, CachePaths, ChunkJsons, FileUsers, GroupWorkers, HttpPods, IndexStreams, JsonChunks, LogParses, MaxReads, ParseLogs, PathCaches, PodHttps, QueueTokens, ReadMaxs, RenderApps, RetryStates, StateRetrys, StraßeÖl, StreamIndexs, TokenQueues, UserFiles, ViewBars, WorkerGroups, appIO, appRender, appRenderPod, app_render.
+hint: Vocabulary: podGC, PodGc, workerQueue, AppBar, AppRenders, BarViews, CachePaths, ChunkJsons, FileUsers, GroupWorkers, HttpPods, IndexStreams, JsonChunks, LogParses, MaxReads, ParseLogs, PathCaches, PodHttps, QueueTokens, ReadMaxs, RenderApps, RetryStates, StateRetrys, StraßeÖl, StreamIndexs, TokenQueues, UserFiles, ViewBars, WorkerGroups, appIO, appRender, appRenderPod, app_render, barDB, logDB.
 > Rename the pod gee see helper in app bar and then update max group so the worker does not fail.
 text: Rename the pod gee see helper in AppBar and then update max group so the worker does not fail.
 masked: Rename the CONCHPROTECTED0X helper in app bar and then update CONCHPROTECTED1X group so the worker does not fail.

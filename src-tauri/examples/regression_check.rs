@@ -172,7 +172,7 @@ impl Setup {
         if let Some(range) = chunker.tail(samples) {
             transcriber.push_tail(samples[range].to_vec(), reuse);
         }
-        let done = transcriber.finish().unwrap();
+        let done = transcriber.finish_for(&self.snapshot).unwrap();
         if let Some(trace) = &trace {
             for line in trace.lock().unwrap().iter() {
                 println!("    {line}");
