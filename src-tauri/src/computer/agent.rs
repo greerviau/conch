@@ -116,7 +116,8 @@ impl Control {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Phase(Phase),
-    /// The application the agent works in.
+    /// The application the agent acts in now, or nothing for an action outside of a window.
+    /// Reading a window is no work in it: the one in front is read for every request.
     App(String),
     Step(Step),
     Ask(Question),
@@ -616,7 +617,6 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             return Ok((View::default(), seen));
         };
         self.target = Some(target.clone());
-        self.tell(Event::App(target.app.clone()));
         let (view, body) = match self.desktop.view(&target, image, "conch") {
             Ok(view) => {
                 let body = quoted(&view.tree);
@@ -897,6 +897,7 @@ impl<D: Desktop> Hands<'_, D> {
         if kind != "point" {
             (self.stale, self.acted) = (true, true);
         }
+        self.tell(Event::App(if elsewhere { String::new() } else { app }));
         let outcome = self.act(&kind, &action, row.as_ref().map(|row| row.id), &rules);
         match outcome {
             Err(error) if !self.alive() => {

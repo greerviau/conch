@@ -21,7 +21,7 @@ pub enum State {
 pub struct Board {
     pub state: State,
     pub phase: Option<Phase>,
-    /// The application the agent works in.
+    /// The application the agent acts in, or nothing until it does.
     pub app: String,
     pub steps: Vec<Step>,
     pub question: Option<Question>,

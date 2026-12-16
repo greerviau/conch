@@ -734,21 +734,29 @@ fn the_question_names_the_window_as_it_is_when_it_appears() {
 }
 
 #[test]
+fn the_widget_names_an_app_only_while_conch_acts_in_it() {
+    let apps = |replies: Vec<&'static str>| {
+        let mut session = session(vec![replies]);
+        session.start("do it").join().unwrap();
+        let apps = session.events.try_iter().filter_map(|event| match event {
+            Event::App(app) => Some(app),
+            _ => None,
+        });
+        apps.collect::<Vec<_>>()
+    };
+    // Conch reads the window in front for every request, also when the request is about another.
+    assert_eq!(apps(vec![DONE]), [""; 0]);
+    let write = r#"{"do":"type","id":3,"text":"hi"}"#;
+    let pause = r#"{"do":"media","action":"pause"}"#;
+    assert_eq!(apps(vec![write, pause, DONE]), ["Mail", ""]);
+}
+
+#[test]
 fn what_was_read_before_a_pause_is_not_sent() {
     for block in [false, true] {
         let mut session = session(vec![vec![DONE]]);
         session.fake.mail.locked().body = "the secret plan".into();
-        let dictating = session.dictating.clone();
-        let host = &mut session.agent.as_mut().unwrap().host;
-        let report = std::mem::replace(&mut host.report, Box::new(|_| ()));
-        let first = AtomicBool::new(true);
-        host.report = Box::new(move |event| {
-            // The app is told between the list of windows and the reading of one.
-            if matches!(event, Event::App(_)) && first.swap(false, SeqCst) {
-                dictating.store(true, SeqCst);
-            }
-            report(event);
-        });
+        *session.fake.start.locked() = Some(session.dictating.clone());
         let task = session.start("what does it say");
         session.phase(Phase::Dictating);
         if block {

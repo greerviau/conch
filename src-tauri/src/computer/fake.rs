@@ -2,6 +2,7 @@
 
 use super::desktop::{Desktop, View, Window};
 use super::safety::{Frame, Row};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,6 +47,8 @@ pub struct Fake {
     pub players: Arc<Mutex<Vec<String>>>,
     /// The addresses that were opened.
     pub urls: Arc<Mutex<Vec<String>>>,
+    /// What starts when a window is read next, such as a dictation.
+    pub start: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     reads: u32,
 }
 
@@ -99,6 +102,9 @@ impl Desktop for Fake {
     }
     fn view(&mut self, window: &Window, image: bool, _: &str) -> Result<View, String> {
         self.reads += 1;
+        if let Some(start) = self.start.lock().unwrap().take() {
+            start.store(true, SeqCst);
+        }
         let mail = self.mail.lock().unwrap();
         let elements: Vec<(&str, &str, &str)> = match (window.id, mail.composing) {
             (1, true) => vec![
