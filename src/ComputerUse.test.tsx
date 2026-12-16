@@ -64,6 +64,9 @@ const saved: ComputerUse = {
   speak: false,
   voice: "F1",
   quality: "balanced",
+  position: "bottom-right",
+  linger: 30,
+  approval: "click",
   access: "sensitive",
   apps: [],
 };
@@ -260,19 +263,24 @@ it("restricts an app, and offers no rule looser than the default", async () => {
   });
   expect(changed).toHaveBeenLastCalledWith({ access: "blocked" });
 });
-it("previews the widget without any effect", async () => {
+it("lets a spoken yes count only when the user chooses that", async () => {
   await open();
-  const preview = screen.getByRole("region", { name: "Widget preview" });
-  fireEvent.click(within(preview).getByRole("button", { name: "Asking" }));
-  const sample = within(preview).getByText("Press Send?");
-  // No key or pointer reaches the sample.
-  expect(sample.closest("[inert]")).toBeTruthy();
-  fireEvent.click(within(preview).getByText("Allow once"));
-  const reads = ["computer_needs", "computer_choices"];
-  expect(ipc.mock.calls.every(([name]) => reads.includes(name))).toBe(true);
-  expect(command).not.toHaveBeenCalled();
+  fireEvent.click(button("Permissions"));
+  const approval = screen.getByLabelText("Approve with") as HTMLSelectElement;
+  expect(approval.value).toBe("click");
+  expect(
+    within(approval)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+  ).toEqual(["Click only", 'Click or "yes, approve it"', 'Click or "yes"']);
+  expect(screen.queryByText(/Anyone it hears/)).toBeNull();
+  choose("Approve with", "phrase");
+  expect(changed).toHaveBeenLastCalledWith({ approval: "phrase" });
+  expect(screen.getByText(/Anyone it hears/)).toBeTruthy();
+  choose("Approve with", "yes");
+  expect(changed).toHaveBeenLastCalledWith({ approval: "yes" });
+  expect(screen.getByText("Password managers and Conch")).toBeTruthy();
 });
-
 const choose = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 it("checks the assistant that is chosen and turns on only after a save", async () => {
@@ -297,7 +305,7 @@ it("checks the assistant that is chosen and turns on only after a save", async (
     }),
   );
   expect(button("Turn on computer use").disabled).toBe(true);
-  expect(screen.getByText(/Save your changes before/)).toBeTruthy();
+  expect(screen.getByText(/^Save your changes first/)).toBeTruthy();
   // Conch checks the address only once it is saved, so a save asks again.
   const before = asked().length;
   fireEvent.click(button("Save"));
@@ -397,15 +405,15 @@ it("turns each way to listen and to answer on and off", async () => {
     fireEvent.click(screen.getByRole("checkbox", { name }));
     expect(changed).toHaveBeenLastCalledWith(patch);
   }
-  expect(screen.getByText(/opens an app you name/)).toBeTruthy();
+  expect(screen.getByText(/Opens the app you name/)).toBeTruthy();
   choose("While you speak", "act");
   expect(changed).toHaveBeenLastCalledWith({ early: "act" });
-  expect(screen.getByText(/gets your words as you say them/)).toBeTruthy();
+  expect(screen.getByText(/as you talk/)).toBeTruthy();
 });
 it("says that Hermes gets only whole requests", async () => {
   await open({ ...saved, assistant: "hermes", early: "act" });
   fireEvent.click(button("Controls"));
-  expect(screen.getByText(/^Hermes gets only whole requests/)).toBeTruthy();
+  expect(screen.getByText(/^Hermes waits for the whole request/)).toBeTruthy();
 });
 it("asks whether Jev works only once it is on, and says why it does not", async () => {
   ipc.mockImplementation((name: string) =>
@@ -431,7 +439,7 @@ it("asks whether Jev works only once it is on, and says why it does not", async 
 it("downloads the voice, plays it as drafted, and needs neither for macOS", async () => {
   await open({ speak: true });
   fireEvent.click(button("Controls"));
-  expect(screen.getByText(/speaks with the macOS voice/)).toBeTruthy();
+  expect(screen.getByText(/macOS voice until/)).toBeTruthy();
   let finish: (done: boolean) => void = () => {};
   command.mockImplementation(
     () => new Promise<boolean>((resolve) => (finish = resolve)),
@@ -441,7 +449,7 @@ it("downloads the voice, plays it as drafted, and needs neither for macOS", asyn
   expect(screen.getByText("Downloading, 49%")).toBeTruthy();
   choices = { ...offered, speech: true };
   await act(async () => finish(true));
-  expect(screen.queryByText(/speaks with the macOS voice/)).toBeNull();
+  expect(screen.queryByText(/macOS voice until/)).toBeNull();
   expect(screen.getByText("Installed")).toBeTruthy();
   choose("Voice", "M1");
   choose("Voice quality", "best");
@@ -452,4 +460,48 @@ it("downloads the voice, plays it as drafted, and needs neither for macOS", asyn
   });
   choose("Voice", "system");
   expect(screen.queryByLabelText("Voice quality")).toBeNull();
+});
+it("opens the widget at one of nine places", async () => {
+  await open();
+  fireEvent.click(button("Controls"));
+  const places = within(screen.getByRole("radiogroup", { name: "Position" }));
+  const names = places
+    .getAllByRole("radio")
+    .map((place) => place.getAttribute("aria-label"));
+  expect(names).toEqual([
+    "Top left",
+    "Top center",
+    "Top right",
+    "Left center",
+    "Center",
+    "Right center",
+    "Bottom left",
+    "Bottom center",
+    "Bottom right",
+  ]);
+  const place = (name: string) =>
+    places.getByRole("radio", { name }) as HTMLInputElement;
+  expect(place("Bottom right").checked).toBe(true);
+  fireEvent.click(place("Top center"));
+  expect(changed).toHaveBeenLastCalledWith({ position: "top" });
+  expect(place("Bottom right").checked).toBe(false);
+});
+it("lists wake word files apart from the phrases", async () => {
+  await open({ wake_models: [{ file: "1.onnx", name: "Hey Conch" }] });
+  fireEvent.click(button("Controls"));
+  const files = within(
+    screen.getByRole("group", { name: "openWakeWord files" }),
+  );
+  expect(files.getByText("Hey Conch")).toBeTruthy();
+  expect(files.getByRole("button", { name: "Add .onnx file" })).toBeTruthy();
+  expect(files.queryByText("Hey Jarvis")).toBeNull();
+  expect(files.queryByLabelText("Wake word")).toBeNull();
+});
+it("keeps an answer in the widget for a while or until the next one", async () => {
+  await open();
+  fireEvent.click(button("Controls"));
+  choose("Clear answers", "300");
+  expect(changed).toHaveBeenLastCalledWith({ linger: 300 });
+  choose("Clear answers", "0");
+  expect(changed).toHaveBeenLastCalledWith({ linger: 0 });
 });

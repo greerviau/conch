@@ -133,7 +133,22 @@ void conch_widget_setup(void *window) {
     content.layer.cornerRadius = 16;
     content.layer.masksToBounds = YES;
 }
-void conch_widget_show(void *window, bool typing) {
+// The side of the screen where the widget opened: 1 at the top, 0 in the middle, -1 at the bottom.
+static int conch_widget_row = -1;
+// Where a widget of `size` opens in `area`, with the column from left to right and the row from
+// bottom to top, each from -1 to 1. Positions count from the bottom left.
+void conch_widget_origin(const double area[4], const double size[2], int column, int row, double origin[2]) {
+    const int place[2] = {column, row};
+    for (int i = 0; i < 2; i++) {
+        double room = (area[i + 2] - size[i]) / 2;
+        origin[i] = area[i] + room + place[i] * (room - 24);
+    }
+}
+// The lower edge of the widget after a change of its height.
+double conch_widget_grown(double y, double before, double after, int row) {
+    return y + (before - after) * (row + 1) / 2;
+}
+void conch_widget_show(void *window, bool typing, int column, int row) {
     NSWindow *panel = (__bridge NSWindow *)window;
     if (!panel.isVisible) {
         NSScreen *screen = NSScreen.mainScreen;
@@ -141,7 +156,10 @@ void conch_widget_show(void *window, bool typing) {
             if (NSMouseInRect(NSEvent.mouseLocation, each.frame, NO)) screen = each;
         }
         NSRect frame = panel.frame, area = screen.visibleFrame;
-        frame.origin = NSMakePoint(NSMaxX(area) - NSWidth(frame) - 24, NSMinY(area) + 24);
+        double origin[2];
+        conch_widget_origin((double[]){NSMinX(area), NSMinY(area), NSWidth(area), NSHeight(area)}, (double[]){NSWidth(frame), NSHeight(frame)}, column, row, origin);
+        frame.origin = NSMakePoint(origin[0], origin[1]);
+        conch_widget_row = row;
         conch_widget_place(panel, frame, screen);
     }
     if (!typing) {
@@ -166,6 +184,7 @@ void conch_widget_fit(void *window, double height) {
     NSWindow *panel = (__bridge NSWindow *)window;
     NSRect frame = panel.frame;
     if (NSHeight(frame) == height) return;
+    frame.origin.y = conch_widget_grown(NSMinY(frame), NSHeight(frame), height, conch_widget_row);
     frame.size.height = height;
     conch_widget_place(panel, frame, panel.screen ?: NSScreen.mainScreen);
     [panel invalidateShadow];

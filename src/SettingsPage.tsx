@@ -2,12 +2,11 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Logs } from "./Logs";
 import { PasteAccess } from "./PasteAccess";
-import { ShortcutRecorder } from "./Setup";
 import { Updates } from "./Updates";
 import { PageHead, Row, Scroll, SubPages, Toggle } from "./ui";
 import type { Settings, View } from "./types";
 
-export const SETTINGS_TABS = ["Recording", "General", "Logs"] as const;
+export const SETTINGS_TABS = ["General", "Logs"] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 export function SettingsPage({
@@ -17,7 +16,6 @@ export function SettingsPage({
   draft,
   onChange,
   command,
-  onCapture,
 }: {
   tab: SettingsTab;
   onTab: (tab: SettingsTab) => void;
@@ -27,8 +25,6 @@ export function SettingsPage({
   onChange: (patch: Partial<Settings>) => void;
   /** Runs a backend command and reports whether it succeeded. */
   command: (name: string, args?: Record<string, unknown>) => Promise<boolean>;
-  /** Pauses the recording shortcut while the user presses a new one. */
-  onCapture: (active: boolean) => Promise<void>;
 }) {
   return (
     <>
@@ -39,25 +35,17 @@ export function SettingsPage({
         value={tab}
         onChange={onTab}
       />
-      {tab === "Recording" && (
+      {tab === "General" && (
         <Scroll>
-          <Recording
+          <Devices
             view={view}
             draft={draft}
             onChange={onChange}
             command={command}
-            onCapture={onCapture}
           />
-        </Scroll>
-      )}
-      {tab === "General" && (
-        <Scroll>
           <h2>Updates</h2>
           <div className="rows">
-            <Row
-              title="Automatic checks"
-              note="Look for a new release shortly after launch and then daily."
-            >
+            <Row title="Automatic checks">
               <Toggle
                 label="Check for updates automatically"
                 checked={draft.check_updates}
@@ -73,9 +61,6 @@ export function SettingsPage({
             />
           </div>
 
-          <p className="note">
-            Core dictation works offline after a model download.
-          </p>
           <details>
             <summary>Licenses and acknowledgments</summary>
             <p className="note">
@@ -92,15 +77,15 @@ export function SettingsPage({
   );
 }
 
-function Recording({
+/** The microphone that all of Conch uses, and what macOS lets Conch do. */
+function Devices({
   view,
   draft,
   onChange,
   command,
-  onCapture,
 }: Pick<
   Parameters<typeof SettingsPage>[0],
-  "view" | "draft" | "onChange" | "command" | "onCapture"
+  "view" | "draft" | "onChange" | "command"
 >) {
   const [microphones, setMicrophones] = useState<string[]>();
   useEffect(() => {
@@ -110,43 +95,16 @@ function Recording({
   }, []);
   return (
     <>
-      <h2>Dictation</h2>
+      <h2>Microphone</h2>
       <div className="rows">
-        <Row
-          title="Shortcut"
-          note="Works in any app. Click Change shortcut, then press a key or a key combination."
-        >
-          <ShortcutRecorder
-            value={view.settings.hotkey}
-            mac={view.platform === "macos"}
-            onCapture={onCapture}
-            onChange={(hotkey) => void command("set_hotkey", { hotkey })}
-          />
-        </Row>
-        {!view.shortcuts_available && (
-          <p className="error">
-            Global shortcuts are unavailable on this desktop. Use the recording
-            controls.
-          </p>
-        )}
-        <Row title="Activation">
-          <select
-            aria-label="Activation"
-            value={draft.activation}
-            onChange={(e) => onChange({ activation: e.target.value })}
-          >
-            <option value="push">Push-to-talk</option>
-            <option value="toggle">Toggle recording</option>
-          </select>
-        </Row>
         <Row
           title="Microphone"
           note={
-            draft.microphone === ""
-              ? "Follows the input your system uses, including when you switch it."
-              : microphones && !microphones.includes(draft.microphone)
-                ? `${draft.microphone} is not connected. Conch uses the system input until it returns.`
-                : "Always uses this device. If it is unplugged, Conch uses the system input."
+            draft.microphone !== "" &&
+            microphones &&
+            !microphones.includes(draft.microphone)
+              ? `${draft.microphone} is not connected. Conch uses the system input until it returns.`
+              : undefined
           }
         >
           <select
@@ -168,30 +126,6 @@ function Recording({
             ))}
           </select>
         </Row>
-        <Row
-          title="Automatic paste"
-          note={
-            draft.auto_paste
-              ? "Conch pastes the result into the focused text field and also copies it."
-              : "Conch only copies the result to the clipboard. Paste it yourself."
-          }
-        >
-          <Toggle
-            label="Automatic paste"
-            checked={draft.auto_paste}
-            onChange={(auto_paste) => onChange({ auto_paste })}
-          />
-        </Row>
-        <Row
-          title="Floating indicator"
-          note="Show a floating recording indicator over other apps."
-        >
-          <Toggle
-            label="Floating indicator"
-            checked={draft.show_overlay}
-            onChange={(show_overlay) => onChange({ show_overlay })}
-          />
-        </Row>
       </div>
 
       <h2>Permissions</h2>
@@ -200,7 +134,7 @@ function Recording({
           title="Microphone"
           note={
             view.microphone === "system"
-              ? "Your system manages microphone access. Check its privacy settings if recording fails."
+              ? "Managed by your system"
               : view.microphone === "granted"
                 ? "Ready to record"
                 : view.microphone === "denied"
@@ -234,11 +168,6 @@ function Recording({
                 : "Windows UI Automation checks eligible editable controls."}
             </p>
           )}
-          <p className="note">
-            {view.platform === "macos"
-              ? "After enabling Conch, return here to check the status. Local app updates can require removing and re-adding Conch in Accessibility settings."
-              : "Windows, X11, and Wayland behavior requires platform validation."}
-          </p>
         </div>
       </div>
     </>

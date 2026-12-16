@@ -33,7 +33,7 @@ use crate::{
     shortcuts::{Escape, NativeRegistry, Registry},
     storage::Settings,
 };
-use agent::{Agent, Control, Host, Said};
+use agent::{Agent, Control, Host, Own, Said};
 use board::{Board, State as Progress};
 use brain::{Brain, Brains, Choice};
 use desktop::{Cua, Desktop};
@@ -54,6 +54,8 @@ use wake::WakeModel;
 
 /// How long the assistant and the driver stay running after a request.
 const REST: Duration = Duration::from_secs(600);
+/// How long an answer can stay in the widget, in seconds. With 0 it stays until the next one.
+const LINGER: [u32; 5] = [15, 30, 60, 300, 0];
 /// The longest request, in bytes.
 const REQUEST_LIMIT: usize = 20_000;
 /// The longest text about the user, in characters. It goes to the assistant with every request.
@@ -111,6 +113,12 @@ pub struct ComputerUse {
     /// The voice of spoken answers, or `system` for the one of macOS.
     pub voice: String,
     pub quality: speech::Quality,
+    /// Where the widget opens.
+    pub position: widget::Position,
+    /// How many seconds an answer stays in the widget, or 0 when it stays until the next one.
+    pub linger: u32,
+    /// What counts as a yes when Conch asks for one.
+    pub approval: voice::Approval,
     /// The access of every application without a rule.
     pub access: safety::Access,
     pub apps: Vec<safety::AppRule>,
@@ -136,6 +144,9 @@ impl Default for ComputerUse {
             speak: false,
             voice: speech::VOICES[0].id.into(),
             quality: speech::Quality::default(),
+            position: widget::Position::default(),
+            linger: 30,
+            approval: voice::Approval::default(),
             access: safety::Access::default(),
             apps: vec![],
         }
@@ -164,6 +175,7 @@ impl ComputerUse {
     pub fn options(&self) -> voice::Options {
         let model = self.wake_models.first().map(|model| &model.name);
         voice::Options {
+            approval: self.approval,
             keep_open: self.keep_open,
             wake: self.wake,
             phrases: self
@@ -201,6 +213,9 @@ impl ComputerUse {
         }
         if !speech::VOICES.iter().any(|voice| voice.id == self.voice) {
             self.voice = default.voice;
+        }
+        if !LINGER.contains(&self.linger) {
+            self.linger = default.linger;
         }
         self.hermes = self.hermes.trim().into();
         let mut seen = vec![];
@@ -581,7 +596,7 @@ pub fn setup(app: &AppHandle) {
     let handle = app.clone();
     std::thread::spawn(move || {
         let (heard, ruled, busy) = (handle.clone(), handle.clone(), handle.clone());
-        let pointed = handle.clone();
+        let (pointed, owned) = (handle.clone(), handle.clone());
         let host = Host {
             report: Box::new(move |event| {
                 let needs_user = event.needs_user();
@@ -597,6 +612,7 @@ pub fn setup(app: &AppHandle) {
                     if ended && !board.early {
                         answer(&heard, &board.reply);
                     } else if asks {
+                        heard.state::<Computer>().note(Note::Asking);
                         answer(&heard, "I need your approval.");
                     }
                 }
@@ -615,6 +631,7 @@ pub fn setup(app: &AppHandle) {
                 }
                 marks::show(&pointed, mark)
             }),
+            own: Box::new(move |own| own_widget(&owned, own)),
         };
         let app = handle.clone();
         let desktop = Cua::new(Box::new(move |lend| widget::lend_keyboard(&app, lend)));
@@ -656,6 +673,7 @@ pub fn key(app: &AppHandle, down: bool) {
 /// Follows the settings about listening. Call it after they changed.
 pub fn configured(app: &AppHandle) {
     let settings = app.state::<AppState>().inner.locked().settings.clone();
+    widget::position(settings.computer_use.position);
     let computer = app.state::<Computer>();
     let options = settings
         .computer_use
@@ -685,6 +703,19 @@ fn hide(app: &AppHandle) {
     computer.control.drafting(false);
     computer.note(Note::Hidden);
     widget::hide(app);
+}
+/// Does what the assistant was asked to do to the widget.
+fn own_widget(app: &AppHandle, own: Own) -> Result<(), String> {
+    let computer = app.state::<Computer>();
+    if own != Own::Close && !computer.sight.locked().open {
+        return Err("the microphone is not open, so nothing is heard".into());
+    }
+    match own {
+        Own::Mute => computer.note(Note::Mute),
+        Own::Off => computer.note(Note::Hidden),
+        Own::Close => hide(app),
+    }
+    Ok(())
 }
 fn enabled(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
@@ -879,6 +910,20 @@ pub fn computer_submit(app: AppHandle, request: String) -> Result<(), String> {
     show(&app, &board);
     Ok(())
 }
+/// How many seconds the widget keeps an answer, or 0 when it keeps it until the next one.
+#[tauri::command]
+pub fn computer_linger(state: State<'_, AppState>) -> u32 {
+    state.inner.locked().settings.computer_use.linger
+}
+/// Empties the widget after a request that has ended. The conversation goes on.
+#[tauri::command]
+pub fn computer_clear(app: AppHandle) {
+    let computer = app.state::<Computer>();
+    let mut board = computer.board.locked();
+    if board.clear() {
+        show(&app, &board);
+    }
+}
 /// The Stop button, which does the same as Escape. A microphone that stays open goes on.
 #[tauri::command]
 pub fn computer_stop(app: AppHandle) {
@@ -1063,6 +1108,7 @@ mod tests {
             rules: Box::new(Default::default),
             dictating: Box::new(|| false),
             point: Box::new(|_| Ok(true)),
+            own: Box::new(|_| Ok(())),
         };
         let heard = Arc::new(Mutex::new(vec![]));
         let brain = Broken(heard.clone());
@@ -1223,11 +1269,13 @@ mod tests {
         };
         let mut settings = ComputerUse {
             model: "gone".into(),
+            linger: 7,
             apps: vec![rule(" Mail "), rule("  ")],
             ..Default::default()
         };
         settings.normalize();
         assert_eq!(settings.model, "claude-opus-5-5");
+        assert_eq!(settings.linger, 30);
         assert_eq!(settings.apps, [rule("Mail")]);
         assert!(settings.rules().blocked("Mail"));
         assert_eq!(settings.key(), None);

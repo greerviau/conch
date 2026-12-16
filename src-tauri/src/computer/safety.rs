@@ -33,7 +33,7 @@ impl Rules {
     /// The strictest of the default, the user's rule, and the limit Conch sets itself, so a
     /// rule can only tighten access.
     pub fn access(&self, app: &str) -> Access {
-        let own = if named(app, &PRIVATE) {
+        let own = if named(app, &PRIVATE) || named(app, &SELF) {
             Access::Blocked
         } else if named(app, &CAREFUL) {
             Access::Every
@@ -140,7 +140,7 @@ const EDITORS: [&str; 6] = [
     "TextEdit", "Notes", "Pages", "Obsidian", "Stickies", "Numbers",
 ];
 /// Applications where any input can run a command, change the system, or drive another agent.
-const CAREFUL: [&str; 34] = [
+const CAREFUL: [&str; 33] = [
     "Terminal",
     "iTerm",
     "iTerm2",
@@ -174,8 +174,9 @@ const CAREFUL: [&str; 34] = [
     "Automator",
     "Shortcuts",
     "Disk Utility",
-    "Conch",
 ];
+/// Conch itself, where the assistant could loosen its own rules.
+const SELF: [&str; 1] = ["Conch"];
 /// Password managers, which are never read and never touched.
 const PRIVATE: [&str; 13] = [
     "1Password",
@@ -193,7 +194,16 @@ const PRIVATE: [&str; 13] = [
     "Secrets",
 ];
 
+/// Why the assistant may not use `app`.
+pub fn off_limits(app: &str) -> String {
+    if named(app, &SELF) {
+        "Conch cannot use itself or change its own settings. Only the user can".into()
+    } else {
+        format!("{app} is blocked in Conch")
+    }
+}
 fn named(app: &str, list: &[&str]) -> bool {
+    let app = app.strip_suffix(".app").unwrap_or(app);
     list.iter().any(|name| {
         let name = name.trim();
         // "1Password 7" and "T3 Code (Beta)" are versions of the named application.
@@ -449,7 +459,7 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
         }
         let name = action["app"].as_str().unwrap_or_default();
         return match rules.access(name) {
-            Access::Blocked => Refuse(format!("{name} is blocked in Conch")),
+            Access::Blocked => Refuse(off_limits(name)),
             Access::Every => Ask(format!("open {name}")),
             Access::Sensitive => risk.map_or(Allow, |risk| Ask(risk.into())),
         };
@@ -465,7 +475,7 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
         };
     }
     if rules.blocked(app) {
-        return Refuse(format!("{app} is blocked in Conch"));
+        return Refuse(off_limits(app));
     }
     if kind == "point" {
         return Allow;
@@ -811,6 +821,19 @@ mod tests {
             plain(hidden, Some(&field), "Safari"),
             Verdict::Refuse(_)
         ));
+    }
+    #[test]
+    fn conch_never_uses_itself() {
+        let loose = rules(Access::Sensitive, &[("Conch", Access::Sensitive)]);
+        for app in ["Conch", "conch", "Conch.app", "Conch 2"] {
+            assert!(loose.blocked(app), "{app}");
+            let open = judge(json!({"do":"open","app":app}), None, "Mail", &loose);
+            let Verdict::Refuse(reason) = open else {
+                panic!("{app}: {open:?}");
+            };
+            assert!(reason.contains("its own settings"), "{reason}");
+        }
+        assert!(!loose.blocked("Conchology"));
     }
     #[test]
     fn password_managers_and_password_fields_are_refused_whatever_the_user_chose() {

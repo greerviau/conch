@@ -45,6 +45,8 @@ struct Session {
     rules: Arc<Mutex<Rules>>,
     dictating: Arc<AtomicBool>,
     marks: Arc<Mutex<Vec<Mark>>>,
+    /// What the assistant did with the widget.
+    own: Arc<Mutex<Vec<Own>>>,
     agent: Option<Agent<Fake, Script>>,
 }
 /// A session with a mail app that has a new message open.
@@ -64,6 +66,7 @@ fn session(turns: Turns) -> Session {
     let rules = Arc::new(Mutex::new(Rules::default()));
     let dictating = Arc::new(AtomicBool::new(false));
     let marks = Arc::new(Mutex::new(vec![]));
+    let own = Arc::new(Mutex::new(vec![]));
     let host = Host {
         report: Box::new(move |event| drop(send.locked().send(event))),
         rules: {
@@ -85,6 +88,13 @@ fn session(turns: Turns) -> Session {
                 Ok(true)
             })
         },
+        own: {
+            let own = own.clone();
+            Box::new(move |what| {
+                own.locked().push(what);
+                Ok(())
+            })
+        },
     };
     let agent = Some(Agent::new(
         fake.clone(),
@@ -100,6 +110,7 @@ fn session(turns: Turns) -> Session {
         rules,
         dictating,
         marks,
+        own,
         agent,
     }
 }
@@ -1340,4 +1351,154 @@ fn nothing_that_needs_a_yes_is_asked_about_before_the_request_is_finished() {
         &[("send the message now", Said::Unfinished)],
         vec![vec![SEND]]
     ));
+}
+#[test]
+fn a_yes_counts_in_a_window_that_counts_time_and_gets_new_lines() {
+    let mut session = session(vec![vec![SEND, DONE]]);
+    *session.fake.clock.locked() = Some(59);
+    let task = session.start("send it");
+    let question = session.question();
+    *session.fake.clock.locked() = Some(60);
+    session.fake.log.locked().push("Read 4 files".into());
+    session.control.answer(question.number, true);
+    task.join().unwrap();
+    assert_eq!(session.sent(), 1);
+}
+#[test]
+fn a_yes_does_not_count_after_another_text_takes_the_place_of_one() {
+    for (before, after) in [
+        ("To Maya", "To Noah"),
+        ("Total $45", "Total $450"),
+        ("Table at 7:00", "Table at 8:00"),
+        ("Booked for 2 hours", "Booked for 3 hours"),
+        ("Starts in 5 min", "Starts in 50 min"),
+        (
+            "The whole price of everything in this order is $45",
+            "The whole price of everything in this order is $450",
+        ),
+    ] {
+        let mut session = session(vec![vec![SEND, DONE], vec![DONE]]);
+        *session.fake.clock.locked() = Some(1);
+        *session.fake.text.locked() = before.into();
+        let task = session.start("send it");
+        let question = session.question();
+        *session.fake.text.locked() = after.into();
+        session.control.answer(question.number, true);
+        task.join().unwrap();
+        assert_eq!(session.sent(), 0, "{before}");
+        assert!(session.heard(1).contains("no longer counts"));
+    }
+}
+#[test]
+fn a_yes_counts_while_a_long_text_is_still_being_written() {
+    let mut session = session(vec![vec![SEND, DONE]]);
+    let text = "I read the four files and the cause is the counter";
+    *session.fake.text.locked() = text.into();
+    let task = session.start("send it");
+    let question = session.question();
+    *session.fake.text.locked() = format!("{text} above the list.");
+    session.control.answer(question.number, true);
+    task.join().unwrap();
+    assert_eq!(session.sent(), 1);
+}
+#[test]
+fn a_yes_for_a_key_without_an_element_needs_the_window_as_it_was() {
+    const KEY: &str = r#"{"do":"key","keys":["cmd","return"],"risk":"send it"}"#;
+    for (line, counts) in [(false, true), (true, false)] {
+        let mut session = session(vec![vec![KEY, DONE], vec![DONE]]);
+        *session.fake.clock.locked() = Some(1);
+        let task = session.start("send it");
+        let question = session.question();
+        *session.fake.clock.locked() = Some(2);
+        if line {
+            session.fake.log.locked().push("Read 4 files".into());
+        }
+        session.control.answer(question.number, true);
+        task.join().unwrap();
+        assert_eq!((session.script.heard.locked().len() == 1), counts, "{line}");
+    }
+}
+#[test]
+fn an_element_is_found_again_after_new_lines_change_its_number() {
+    const WRITE: &str = r#"{"do":"type","id":3,"text":"hi"}"#;
+    let mut session = session(vec![vec![WRITE, DONE], vec![DONE]]);
+    let log = session.fake.log.clone();
+    let host = &mut session.agent.as_mut().unwrap().host;
+    let report = std::mem::replace(&mut host.report, Box::new(|_| ()));
+    host.report = Box::new(move |event| {
+        // The model answers the view from before these lines.
+        if event == Event::Phase(Phase::Thinking) && log.locked().is_empty() {
+            log.locked().extend(["one".into(), "two".into()]);
+        }
+        report(event);
+    });
+    session.start("write hi").join().unwrap();
+    assert_eq!(session.body(), "hi");
+}
+#[test]
+fn a_window_that_the_model_switches_to_comes_to_the_front() {
+    const SWITCH: &str = r#"{"do":"window","id":1}"#;
+    let mut session = session(vec![vec![SWITCH], vec![DONE]]);
+    session.fake.mail.locked().behind = true;
+    session.start("go to Mail").join().unwrap();
+    assert!(!session.fake.mail.locked().behind);
+}
+#[test]
+fn the_assistant_can_mute_turn_off_the_microphone_and_close_the_widget() {
+    for (action, own) in [
+        ("mute", Own::Mute),
+        ("stop_listening", Own::Off),
+        ("close", Own::Close),
+    ] {
+        let line = format!(r#"{{"do":"widget","action":"{action}"}}"#);
+        let mut session = session(vec![vec![line.leak(), DONE], vec![DONE]]);
+        session.start("be quiet for a while").join().unwrap();
+        assert_eq!(*session.own.locked(), [own], "{action}");
+        // An answer would open the widget again.
+        let said = session
+            .events
+            .try_iter()
+            .any(|e| matches!(e, Event::Say(_)));
+        assert_eq!(said, action != "close", "{action}");
+    }
+    let mut session = session(vec![
+        vec![r#"{"do":"widget","action":"unmute"}"#],
+        vec![DONE],
+    ]);
+    session.start("unmute").join().unwrap();
+    assert!(session.heard(1).contains("FAILED"));
+    assert!(session.own.locked().is_empty());
+}
+#[test]
+fn a_text_is_replaced_in_its_place_however_it_is_aligned() {
+    let print = |text: &str, x: f64, width: f64| {
+        let frame = |x, y, width| Frame {
+            x,
+            y,
+            width,
+            height: 20.0,
+        };
+        let row = |id, label: &str, frame| safety::Row {
+            id,
+            label: label.into(),
+            frame,
+            ..Default::default()
+        };
+        let view = View {
+            tree: format!("- [0] AXButton \"Pay\"\n- [1] AXStaticText = \"{text}\""),
+            rows: vec![
+                row(0, "Pay", frame(10.0, 300.0, 60.0)),
+                row(1, "", frame(x, 100.0, width)),
+            ],
+            ..View::default()
+        };
+        Print::of(&Window::default(), &view)
+    };
+    let before = print("$45", 200.0, 30.0);
+    assert!(before.holds(&before, Some(0)));
+    // Aligned at the left, at the right, and in the middle.
+    for x in [200.0, 190.0, 195.0] {
+        assert!(!before.holds(&print("$450", x, 40.0), Some(0)), "{x}");
+    }
+    assert!(before.holds(&print("Delivered", 400.0, 90.0), Some(0)));
 }

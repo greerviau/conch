@@ -196,6 +196,16 @@ export type Access = "sensitive" | "every" | "blocked";
 export type AppRule = { name: string; access: Access };
 /** A wake word that comes from an openWakeWord file. */
 export type WakeModel = { file: string; name: string };
+export type Position =
+  | "top-left"
+  | "top"
+  | "top-right"
+  | "left"
+  | "center"
+  | "right"
+  | "bottom-left"
+  | "bottom"
+  | "bottom-right";
 export type ComputerUse = {
   enabled: boolean;
   shortcut: string;
@@ -223,6 +233,12 @@ export type ComputerUse = {
   /** The voice of spoken answers, or "system". */
   voice: string;
   quality: "fast" | "balanced" | "best";
+  /** Where the widget opens on the screen. */
+  position: Position;
+  /** How many seconds an answer stays in the widget, or 0 when it stays. */
+  linger: number;
+  /** What counts as a yes when Conch asks: only a click, also a whole phrase, or also a yes. */
+  approval: "click" | "phrase" | "yes";
   /** The access of every app without a rule. */
   access: Access;
   apps: AppRule[];
@@ -255,6 +271,8 @@ export type Sight = {
   notice: string;
   /** The wake word that works now, or nothing. */
   wake: string;
+  /** What to say to allow the action that Conch asks about, when that works. */
+  yes: string;
 };
 /** What the widget shows. */
 export type Board = {

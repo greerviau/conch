@@ -200,42 +200,133 @@ pub enum Word {
     /// The user has nothing to add.
     Enough,
     Yes,
+    /// A yes with what to do, such as "yes, send it", which nobody says by accident.
+    Sure,
     No,
 }
-pub fn word(text: &str) -> Option<Word> {
+/// What people put around a word for Conch.
+const BEFORE: [&str; 12] = [
+    "please",
+    "okay",
+    "ok",
+    "hey",
+    "just",
+    "now",
+    "can you",
+    "could you",
+    "would you",
+    "will you",
+    "you can",
+    "go ahead and",
+];
+/// A longer one comes before a shorter one that ends it.
+const AFTER: [&str; 10] = [
+    "right now",
+    "for now",
+    "now",
+    "for a while",
+    "for me",
+    "please",
+    "thanks",
+    "thank you",
+    "yourself",
+    "conch",
+];
+/// `words` without the courtesies at both ends. They mean something only when they are all.
+fn bare(mut words: &str) -> &str {
+    loop {
+        let start = BEFORE
+            .iter()
+            .find_map(|w| words.strip_prefix(w)?.strip_prefix(' '));
+        let end = AFTER
+            .iter()
+            .find_map(|w| words.strip_suffix(w)?.strip_suffix(' '));
+        match start.or(end) {
+            Some(rest) => words = rest,
+            None => return words,
+        }
+    }
+}
+/// The words for Conch that are all of `text`: one, or several for its widget, as in "mute and
+/// stop yourself".
+fn all(text: &str) -> Vec<Word> {
     let said: Vec<_> = text
         .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
         .filter(|word| !word.is_empty())
         .map(|word| word.to_lowercase().replace('\u{2019}', "'"))
-        .filter(|word| word != "please")
         .collect();
     // "Stop. Stop." is one word said twice.
     let said = match &said[..] {
         [first, rest @ ..] if rest.iter().all(|word| word == first) => first.clone(),
         _ => said.join(" "),
     };
-    Some(match said.as_str() {
-        "stop" | "stop it" | "stop that" | "stop now" | "cancel" | "cancel that" | "abort" => {
-            Word::Stop
+    if let Some(word) = single(&said).or_else(|| single(bare(&said))) {
+        return vec![word];
+    }
+    let parts = bare(&said)
+        .replace(" and then ", " and ")
+        .replace(" then ", " and ");
+    let parts: Option<Vec<_>> = parts
+        .split(" and ")
+        .map(|part| single(bare(part)))
+        .collect();
+    let own = |word: &Word| matches!(word, Word::Stop | Word::Mute | Word::Off | Word::Close);
+    parts
+        .filter(|parts| parts.iter().all(own))
+        .unwrap_or_default()
+}
+/// Whether `text` asks Conch to stop what it does, also when it asks for more.
+pub fn stops(text: &str) -> bool {
+    all(text).contains(&Word::Stop)
+}
+/// What `text` asks of Conch itself. Of several it is the one that does most.
+pub fn word(text: &str) -> Option<Word> {
+    let all = all(text);
+    let most = [Word::Close, Word::Off, Word::Mute];
+    let most = most.into_iter().find(|word| all.contains(word));
+    most.or_else(|| all.first().copied())
+}
+/// Whether `said` is a yes and then what to do, such as "yes send it".
+fn sure(said: &str) -> bool {
+    let rest = ["yes ", "yeah ", "yep "]
+        .iter()
+        .find_map(|yes| said.strip_prefix(yes));
+    let Some((verb, what)) = rest.map(|rest| {
+        let rest = bare(rest);
+        rest.split_once(' ').unwrap_or((rest, ""))
+    }) else {
+        return false;
+    };
+    match verb {
+        "allow" | "approve" | "confirm" | "send" | "submit" | "post" | "delete" | "pay" | "buy" => {
+            matches!(what, "" | "it" | "that" | "this" | "once" | "it once")
         }
-        "mute"
-        | "mute yourself"
-        | "mute the microphone"
-        | "mute the mic" => Word::Mute,
-        "stop listening" | "go to sleep" | "turn off the microphone" | "turn off the mic"
-        | "close the microphone" | "close the mic" => Word::Off,
-        "unmute" | "unmute yourself" | "unmute the microphone" | "unmute the mic"
-        | "un mute" | "start listening" | "wake up" => Word::Unmute,
-        "close" | "close yourself" | "close conch" | "close the widget" | "hide"
-        | "hide yourself" | "hide the widget" | "go away" | "dismiss" | "goodbye" | "good bye" => {
-            Word::Close
-        }
+        "do" => matches!(what, "it" | "that" | "this"),
+        "go" => what == "ahead",
+        _ => false,
+    }
+}
+fn single(said: &str) -> Option<Word> {
+    if sure(said) {
+        return Some(Word::Sure);
+    }
+    Some(match said {
+        "stop" | "stop it" | "stop that" | "stop talking" | "stop working" | "stop everything"
+        | "stop what you're doing" | "stop the task" | "be quiet" | "cancel" | "cancel that"
+        | "abort" => Word::Stop,
+        "mute" | "mute the microphone" | "mute the mic" | "go on mute" => Word::Mute,
+        "stop listening" | "stop listening to me" | "go to sleep" | "turn off the microphone"
+        | "turn off the mic" | "close the microphone" | "close the mic" => Word::Off,
+        "unmute" | "unmute the microphone" | "unmute the mic" | "un mute" | "start listening"
+        | "wake up" => Word::Unmute,
+        "close" | "close conch" | "close the widget" | "hide" | "hide the widget" | "go away"
+        | "dismiss" | "goodbye" | "good bye" => Word::Close,
         "thanks" | "thank you" | "ok" | "okay" | "never mind" | "nevermind" | "nothing"
         // Recognizers write this for a noise.
         | "you"
         | "that's all" | "that's it" => Word::Enough,
-        "yes" | "yeah" | "yep" | "yes do it" | "do it" | "allow" | "allow once" | "approve"
-        | "go ahead" | "send it" | "confirm" => Word::Yes,
+        "yes" | "yeah" | "yep" | "do it" | "allow" | "allow it" | "allow once" | "approve"
+        | "approve it" | "go ahead" | "send it" | "confirm" => Word::Yes,
         "no" | "nope" | "don't" | "do not" | "don't allow" | "do not allow" | "don't do it"
         | "don't send it" => Word::No,
         _ => return None,
@@ -352,7 +443,7 @@ mod tests {
             ("Stop listening.", Some(Word::Off)),
             ("Mute Maya in Slack", None),
             ("Unmute.", Some(Word::Unmute)),
-            ("Un-mute yourself", None),
+            ("Un-mute yourself", Some(Word::Unmute)),
             ("Un-mute.", Some(Word::Unmute)),
             ("Close yourself.", Some(Word::Close)),
             ("Close the window", None),
@@ -360,10 +451,48 @@ mod tests {
             ("That\u{2019}s all.", Some(Word::Enough)),
             ("Yes.", Some(Word::Yes)),
             ("Don't send it", Some(Word::No)),
+            ("Yes, send it.", Some(Word::Sure)),
+            ("Yeah, approve it", Some(Word::Sure)),
+            ("Yes please, go ahead!", Some(Word::Sure)),
+            ("Yes, you can delete it now", Some(Word::Sure)),
+            ("Yes, please.", Some(Word::Yes)),
+            ("Yes. Yes.", Some(Word::Yes)),
+            ("Approve it", Some(Word::Yes)),
+            ("Yes, send it to Noah", None),
+            ("Yes, but send it later", None),
+            ("Yes, don't send it", None),
             ("No, reply to Noah", None),
             ("", None),
         ] {
             assert_eq!(word(text), meaning, "{text}");
+        }
+    }
+    #[test]
+    fn a_word_for_conch_can_be_said_politely_and_with_another_one() {
+        for (text, meaning, stop) in [
+            ("Mute and stop yourself.", Some(Word::Mute), true),
+            ("Stop and mute.", Some(Word::Mute), true),
+            (
+                "Can you please mute yourself for now?",
+                Some(Word::Mute),
+                false,
+            ),
+            ("Okay, stop what you're doing.", Some(Word::Stop), true),
+            ("Stop yourself.", Some(Word::Stop), true),
+            ("Stop, then close yourself.", Some(Word::Close), true),
+            (
+                "You can stop listening now, thanks.",
+                Some(Word::Off),
+                false,
+            ),
+            ("Hey Conch, mute", None, false),
+            ("Stop and think about Maya", None, false),
+            ("Mute the video and close the tab", None, false),
+            ("Can you", None, false),
+            ("Okay, thanks.", Some(Word::Enough), false),
+            ("Please.", None, false),
+        ] {
+            assert_eq!((word(text), stops(text)), (meaning, stop), "{text}");
         }
     }
 }

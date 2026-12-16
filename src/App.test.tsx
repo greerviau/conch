@@ -77,6 +77,9 @@ const fixture = () => ({
       speak: false,
       voice: "F1",
       quality: "balanced",
+      position: "bottom-right",
+      linger: 30,
+      approval: "click",
       access: "sensitive",
       apps: [],
     },
@@ -321,12 +324,12 @@ const go = async (...names: string[]) => {
   for (const name of names)
     fireEvent.click(await screen.findByRole("button", { name }));
 };
-const openSettings = () => go("Settings", "Recording");
-const openGeneral = () => go("Settings", "General");
+const openOptions = () => go("Dictation", "Options");
+const openSettings = () => go("Settings", "General");
 const openMappings = () => go("Vocabulary", "Mappings");
 const openRepositories = () => go("Vocabulary", "Repositories");
 const openWords = () => go("Vocabulary", "Cleanup words");
-const openProfiles = () => go("Dictation", "Edit profiles");
+const openProfiles = () => go("Dictation", "Profiles");
 /** Saved settings whose only profile matches `patch`. */
 const profileWith = (patch: Record<string, unknown>) =>
   expect.objectContaining({ profiles: [expect.objectContaining(patch)] });
@@ -449,13 +452,13 @@ it("keeps a saved microphone in the list when it is unplugged", async () => {
 });
 it("pastes automatically by default and saves copy-only when the user turns it off", async () => {
   render(<App />);
-  await openSettings();
+  await openOptions();
   const toggle = (await screen.findByRole("checkbox", {
     name: "Automatic paste",
   })) as HTMLInputElement;
   expect(toggle.checked).toBe(true);
   fireEvent.click(toggle);
-  expect(screen.getByText(/only copies the result/i)).toBeTruthy();
+  expect(screen.getByText(/^Conch only copies/)).toBeTruthy();
   expect((await savedSettings()).auto_paste).toBe(false);
 });
 it("skips the paste permission step in setup when automatic paste is off", async () => {
@@ -482,7 +485,7 @@ it("offers automatic-paste permission from setup", async () => {
 });
 it("pauses the registered shortcut during capture and saves a detected chord", async () => {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await openOptions();
   fireEvent.click(screen.getByRole("button", { name: "Change shortcut" }));
   const capture = await screen.findByRole("button", {
     name: "Press your shortcut",
@@ -538,7 +541,7 @@ it("shows clipboard fallback on Linux settings instead of an unsupported permiss
 
 it("activates a captured shortcut immediately without saving unrelated settings", async () => {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await openOptions();
   fireEvent.change(screen.getByLabelText("Activation"), {
     target: { value: "toggle" },
   });
@@ -567,7 +570,7 @@ it("activates a captured shortcut immediately without saving unrelated settings"
 });
 it("activates a single key as the shortcut", async () => {
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await openOptions();
   fireEvent.click(screen.getByRole("button", { name: "Change shortcut" }));
   const capture = await screen.findByRole("button", {
     name: "Press your shortcut",
@@ -580,7 +583,7 @@ it("activates a single key as the shortcut", async () => {
 });
 it("saves the choice to stop checking for updates automatically", async () => {
   render(<App />);
-  await openGeneral();
+  await openSettings();
   fireEvent.click(
     await screen.findByRole("checkbox", {
       name: "Check for updates automatically",
@@ -697,7 +700,7 @@ it("dismisses an error the app reported until another one arrives", async () => 
 it("dismisses the Settings saved notice", async () => {
   install("tiny.en", "silero-vad");
   render(<App />);
-  await openSettings();
+  await openOptions();
   fireEvent.click(
     await screen.findByRole("checkbox", { name: "Floating indicator" }),
   );
@@ -761,7 +764,7 @@ it("logs a failed refresh once while it keeps failing, and again after it recove
 });
 it("shows the installed version and checks for updates on request", async () => {
   render(<App />);
-  await openGeneral();
+  await openSettings();
   expect(await screen.findByText("Conch 0.2.2")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
   await waitFor(() =>
@@ -771,7 +774,7 @@ it("shows the installed version and checks for updates on request", async () => 
 it("offers an available update and installs it when idle", async () => {
   view.update = { state: "available", detail: "0.3.0" };
   render(<App />);
-  await openGeneral();
+  await openSettings();
   expect(await screen.findByText("Version 0.3.0 is available.")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Install 0.3.0" }));
   await waitFor(() =>
@@ -782,14 +785,14 @@ it("keeps the install button disabled while a recording is in progress", async (
   view.update = { state: "available", detail: "0.3.0" };
   view.phase = "recording";
   render(<App />);
-  await openGeneral();
+  await openSettings();
   const install = await screen.findByRole("button", { name: "Install 0.3.0" });
   expect((install as HTMLButtonElement).disabled).toBe(true);
 });
 it("reports a failed update check", async () => {
   view.update = { state: "failed", detail: "Cannot reach the update server" };
   render(<App />);
-  await openGeneral();
+  await openSettings();
   expect(
     await screen.findByText("Cannot reach the update server"),
   ).toBeTruthy();
@@ -886,7 +889,7 @@ it("offers every page in the sidebar and marks the open one", async () => {
   }
   await openProfiles();
   expect(
-    screen.getByRole("heading", { level: 1, name: "Profiles" }),
+    screen.getByRole("heading", { level: 1, name: "Dictation" }),
   ).toBeTruthy();
   expect(current()).toEqual(["Dictation"]);
 });
@@ -1039,21 +1042,6 @@ it("summarizes each profile where you pick the one to edit", async () => {
     list.getByText("Tiny (English), Claude Code, 1 repository"),
   ).toBeTruthy();
 });
-it("moves focus to the way back when Profiles opens and to the link that opened it when it closes", async () => {
-  render(<App />);
-  await openProfiles();
-  expect(document.activeElement).toBe(
-    screen.getByRole("button", { name: "Back to Dictation" }),
-  );
-  await go("Back to Dictation");
-  expect(document.activeElement).toBe(
-    screen.getByRole("button", { name: "Edit profiles" }),
-  );
-  await go("Vocabulary", "Dictation");
-  expect(document.activeElement).not.toBe(
-    screen.getByRole("button", { name: "Edit profiles" }),
-  );
-});
 it("starts each page at its top", async () => {
   render(<App />);
   const main = (
@@ -1088,24 +1076,34 @@ it("says where the transcript goes only when the assistant is installed", async 
     ),
   ).toBeTruthy();
 });
-it("opens the Profiles page from the menu bar icon and goes back to Dictation", async () => {
+it("opens Profiles from the menu bar icon as a part of Dictation", async () => {
   render(<App />);
   await screen.findByRole("heading", { level: 1, name: "Dictation" });
+  await go("History");
   act(() => events.openTab?.({ payload: "Profiles" }));
-  expect(
-    screen.getByRole("heading", { level: 1, name: "Profiles" }),
-  ).toBeTruthy();
-  await go("Back to Dictation");
   expect(
     screen.getByRole("heading", { level: 1, name: "Dictation" }),
   ).toBeTruthy();
+  expect(screen.getByLabelText("Profile name")).toBeTruthy();
+  await go("Dictate");
+  expect(screen.getByRole("region", { name: "Recorder" })).toBeTruthy();
 });
-it("opens the recording settings from the Dictation page after the logs were open", async () => {
+it("keeps the options of dictation with Dictation and what all of Conch uses in Settings", async () => {
   render(<App />);
-  await go("Settings", "Logs", "Dictation", "Recording settings");
+  await openOptions();
+  for (const name of ["Automatic paste", "Floating indicator"])
+    expect(screen.getByRole("checkbox", { name })).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Activation" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Change shortcut" })).toBeTruthy();
+  expect(screen.queryByRole("combobox", { name: "Microphone" })).toBeNull();
+  await openSettings();
+  expect(screen.getByRole("combobox", { name: "Microphone" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Permissions" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Updates" })).toBeTruthy();
   expect(
-    await screen.findByRole("combobox", { name: "Microphone" }),
-  ).toBeTruthy();
+    screen.queryByRole("checkbox", { name: "Automatic paste" }),
+  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Change shortcut" })).toBeNull();
 });
 it("says where the active profile sends the transcript", async () => {
   ready();
@@ -1219,9 +1217,8 @@ it("has no separate list of local models; every download sits beside its menu", 
   await screen.findByRole("combobox", { name: "Recognition model" });
   expect(models()).toBeNull();
   expect(screen.queryByRole("button", { name: "Download" })).toBeNull();
-  await openGeneral();
+  await openSettings();
   expect(screen.getByText("Licenses and acknowledgments")).toBeTruthy();
-  expect(screen.getByText(/core dictation works offline/i)).toBeTruthy();
 });
 it("builds the recognition model menu from the models the view returns", async () => {
   view.models[0].label = "Tiny (from the catalog)";
@@ -2067,7 +2064,7 @@ it("keeps edits made while a save is running, even when a poll answers first", a
 });
 it("ignores a view asked for before a save when it answers after it", async () => {
   render(<App />);
-  await openSettings();
+  await openOptions();
   const reply = ipc.getMockImplementation()!;
   let answer = () => {};
   let hold = true;
@@ -2164,7 +2161,7 @@ const stored = () => view.settings;
 const toggleOf = (name: string) =>
   screen.getByRole("checkbox", { name }) as HTMLInputElement;
 const turnOffPaste = async () => {
-  await openSettings();
+  await openOptions();
   fireEvent.click(
     await screen.findByRole("checkbox", { name: "Automatic paste" }),
   );
@@ -2372,7 +2369,7 @@ it("saves the draft as it was at the click while a chip is being saved", async (
   fireEvent.click(await screen.findByRole("checkbox", { name: "homelab" }));
   await chip.reached();
   save();
-  await openSettings();
+  await openOptions();
   fireEvent.click(toggleOf("Floating indicator"));
   await chip.answer();
   await settled();

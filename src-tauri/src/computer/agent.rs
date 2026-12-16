@@ -195,6 +195,18 @@ pub struct Host {
     /// Draws a mark on the screen, or removes all of them. Returns whether it could: another
     /// window can cover the place.
     pub point: Box<dyn Fn(Option<Mark>) -> Result<bool, String> + Send + Sync>,
+    /// Does something to the widget itself, or tells why it cannot.
+    pub own: Box<dyn Fn(Own) -> Result<(), String> + Send + Sync>,
+}
+/// What the assistant can do to the widget when the user asks for it in words of their own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Own {
+    /// Sends nothing more of what the open microphone hears until the user unmutes it.
+    Mute,
+    /// Turns off a microphone that stays open.
+    Off,
+    /// Hides the widget, which turns off that microphone too.
+    Close,
 }
 
 pub struct Agent<D: Desktop, B: Brain> {
@@ -645,7 +657,7 @@ impl<D: Desktop> Follow for Reader<'_, D> {
             return false;
         }
         let reason = "act outside of this Mac or of Conch";
-        let answer = self.hands.confirm(step, reason, false);
+        let answer = self.hands.confirm(step, reason, None);
         let yes = answer == Ok(true);
         let state = if yes {
             StepState::Done
@@ -777,6 +789,9 @@ impl<D: Desktop> Hands<'_, D> {
             result("NOT DONE", LATER);
             return Next::Done;
         }
+        if kind == "widget" {
+            return self.widget(&text("action"), results);
+        }
         let rules = (self.host.rules)();
         let elsewhere = matches!(kind.as_str(), "open" | "window" | "media");
         if self.stale
@@ -789,14 +804,9 @@ impl<D: Desktop> Hands<'_, D> {
         let row = match id.filter(|_| !elsewhere) {
             None => None,
             Some(id) => {
-                let find = |view: &View| {
-                    let row = view.rows.iter().find(|row| u64::from(row.id) == id);
-                    row.cloned()
-                };
-                let (shown, now) = (find(self.shown), find(&self.view));
-                let same =
-                    |a: &safety::Row, b: &safety::Row| a.role == b.role && a.label == b.label;
-                match shown.zip(now).filter(|(shown, now)| same(shown, now)) {
+                let shown = self.shown.rows.iter().find(|row| u64::from(row.id) == id);
+                let now = shown.and_then(|shown| again(shown, self.shown, &self.view));
+                match shown.zip(now) {
                     // An edit replaces the whole text, so the model must have seen it.
                     Some((shown, now))
                         if kind == "set" && !self.acted && shown.value != now.value =>
@@ -804,7 +814,7 @@ impl<D: Desktop> Hands<'_, D> {
                         result("NOT DONE", "its text changed after you saw it");
                         return Next::Look { image: false };
                     }
-                    Some((_, now)) => Some(now),
+                    Some((_, now)) => Some(now.clone()),
                     None => {
                         result(
                             "NOT DONE",
@@ -851,7 +861,11 @@ impl<D: Desktop> Hands<'_, D> {
                 result("NOT DONE", LATER);
                 return Next::Done;
             }
-            Verdict::Ask(reason) => match self.confirm(&step, &reason, !elsewhere) {
+            Verdict::Ask(reason) => match self.confirm(
+                &step,
+                &reason,
+                (!elsewhere).then(|| row.as_ref().map(|row| row.id)),
+            ) {
                 Ok(true) => {}
                 Ok(false) if !self.refused() => return Next::Stopped,
                 Ok(false) => {
@@ -891,6 +905,32 @@ impl<D: Desktop> Hands<'_, D> {
         }
     }
 
+    /// Does what the user wants of Conch itself.
+    fn widget(&mut self, action: &str, results: &mut Vec<String>) -> Next {
+        let own = match action {
+            "mute" => Own::Mute,
+            "stop_listening" => Own::Off,
+            "close" => Own::Close,
+            _ => {
+                results.push(
+                    "FAILED widget: the action is mute, stop_listening, or close. Only the user can unmute"
+                        .into(),
+                );
+                return Next::Look { image: false };
+            }
+        };
+        if let Err(problem) = (self.host.own)(own) {
+            results.push(format!("NOT DONE widget: {problem}"));
+            return Next::Look { image: false };
+        }
+        results.push(format!("DONE widget {action}"));
+        // An answer would open the widget again.
+        if own == Own::Close {
+            Next::Done
+        } else {
+            Next::Continue
+        }
+    }
     /// Reads the window again, so an id means what is there now.
     fn refresh(&mut self, rules: &Rules) -> Result<(), String> {
         let window = self.same_window(rules)?;
@@ -911,25 +951,35 @@ impl<D: Desktop> Hands<'_, D> {
         Ok(window)
     }
 
-    /// Asks for a yes and waits for it without a time limit. An action in the target is judged
-    /// in `self.view`, so the target must look like that when the question appears and when
-    /// the yes comes.
-    fn confirm(&mut self, step: &str, reason: &str, in_target: bool) -> Result<bool, String> {
-        let judged = self.target.as_ref().filter(|_| in_target);
+    /// Asks for a yes and waits for it without a time limit. `aim` is there for an action in the
+    /// target and has its element, if any. Such an action is judged in `self.view`, so the target
+    /// must still mean the same when the question appears and when the yes comes.
+    fn confirm(
+        &mut self,
+        step: &str,
+        reason: &str,
+        aim: Option<Option<u32>>,
+    ) -> Result<bool, String> {
+        let judged = self.target.as_ref().filter(|_| aim.is_some());
         let judged = judged.map(|window| Print::of(window, &self.view));
-        if self.fingerprint(in_target)? != judged {
+        if !self.holds(judged.as_ref(), aim.flatten())? {
             return Err("the window changed just now".into());
         }
-        let shown = judged.clone().unwrap_or_default();
         let number = self.control.ask();
         self.tell(Event::Ask(Question {
             number,
             step: step.into(),
             reason: reason.into(),
-            app: shown.app,
-            window: shown.title,
-            fields: shown.fields,
-            partial: shown.partial,
+            app: judged.as_ref().map(|it| it.app.clone()).unwrap_or_default(),
+            window: judged
+                .as_ref()
+                .map(|it| it.title.clone())
+                .unwrap_or_default(),
+            fields: judged
+                .as_ref()
+                .map(|it| it.fields.clone())
+                .unwrap_or_default(),
+            partial: judged.as_ref().is_some_and(|it| it.partial),
         }));
         let answer = loop {
             if !self.alive() {
@@ -960,7 +1010,7 @@ impl<D: Desktop> Hands<'_, D> {
         }
         // The comparison comes last, so nothing slow lies between it and the action.
         self.step(step, StepState::Running);
-        if self.fingerprint(in_target)? != judged {
+        if !self.holds(judged.as_ref(), aim.flatten())? {
             return Err(
                 "the window changed while the user was deciding, so their yes no longer counts"
                     .into(),
@@ -970,14 +1020,14 @@ impl<D: Desktop> Hands<'_, D> {
         Ok(self.alive())
     }
 
-    /// What the target shows now, or nothing for an action elsewhere.
-    fn fingerprint(&mut self, in_target: bool) -> Result<Option<Print>, String> {
-        if !in_target {
-            return Ok(None);
-        }
+    /// Whether the target still means what it did in `judged`.
+    fn holds(&mut self, judged: Option<&Print>, element: Option<u32>) -> Result<bool, String> {
+        let Some(judged) = judged else {
+            return Ok(true);
+        };
         let window = self.same_window(&(self.host.rules)())?;
         let view = self.desktop.view(&window, false, "conch-check")?;
-        Ok(Some(Print::of(&window, &view)))
+        Ok(judged.holds(&Print::of(&window, &view), element))
     }
 
     fn act(
@@ -1001,6 +1051,9 @@ impl<D: Desktop> Hands<'_, D> {
                 .find(|window| window.id == id)
                 .filter(|window| !rules.blocked(&window.app))
                 .ok_or("no such window")?;
+            self.ready(rules)?;
+            // Some windows refuse, and the app works behind the others too.
+            let _ = self.desktop.raise(&window);
             *self.target = Some(window);
             return Ok("ok".into());
         }
@@ -1132,7 +1185,7 @@ impl<D: Desktop> Hands<'_, D> {
             {
                 // The name in the request can differ from the one macOS shows.
                 if (self.host.rules)().blocked(&window.app) {
-                    return Err(format!("{} is blocked in Conch", window.app));
+                    return Err(safety::off_limits(&window.app));
                 }
                 self.ready(rules)?;
                 // Some windows refuse, and the app works behind the others too.
@@ -1199,30 +1252,176 @@ fn still(text: &str) -> String {
     still.collect::<Vec<_>>().join("\n")
 }
 
+/// The element `shown` of the view `from` in the view `to`. An app that adds or removes others
+/// gives it another number.
+fn again<'a>(shown: &safety::Row, from: &View, to: &'a View) -> Option<&'a safety::Row> {
+    let same = |row: &&safety::Row| row.role == shown.role && row.label == shown.label;
+    let all: Vec<_> = to.rows.iter().filter(same).collect();
+    let here = all.iter().find(|row| row.frame == shown.frame);
+    let numbered = all.iter().find(|row| row.id == shown.id);
+    let only = || (all.len() == 1 && from.rows.iter().filter(same).count() == 1).then(|| &all[0]);
+    here.or(numbered).or_else(only).copied()
+}
+/// How far apart two elements can be in the same place, in points.
+const PLACE: f64 = 3.0;
+/// The shortest text that counts as the same one when words were added to its end.
+const GROWS: usize = 40;
+
+/// The seconds that the durations in `text` have together, the size of their smallest unit, and
+/// `text` without them.
+fn durations(text: &str) -> (f64, f64, String) {
+    static RUN: LazyLock<Regex> = LazyLock::new(|| {
+        let unit = r"\d+(?:\.\d+)? ?(?:h|hours?|m|min|mins|minutes?|s|secs?|seconds?)\b";
+        Regex::new(&format!(r"\b{unit}(?: ?{unit})*")).unwrap()
+    });
+    static PART: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?) ?([hms])").unwrap());
+    let (mut sum, mut step) = (0.0, f64::MAX);
+    for run in RUN.find_iter(text) {
+        for part in PART.captures_iter(run.as_str()) {
+            let size = match &part[2] {
+                "h" => 3600.0,
+                "m" => 60.0,
+                _ => 1.0,
+            };
+            sum += part[1].parse::<f64>().unwrap_or_default() * size;
+            step = size.min(step);
+        }
+    }
+    (sum, step, RUN.replace_all(text, "#").into_owned())
+}
+/// Whether `old` can have become `new` by itself within `passed` seconds: a duration went on, or
+/// a long text is still being written.
+fn went_on(old: &str, new: &str, passed: f64) -> bool {
+    let (before, small, rest) = durations(old);
+    let (after, smaller, other) = durations(new);
+    // Hours do not tick while somebody reads a question. They are a choice.
+    let step = small.min(smaller);
+    if rest == other && rest != old && step <= 60.0 && (after - before).abs() <= passed + step {
+        return true;
+    }
+    let (Some(start), true) = (old.strip_suffix('"'), old.starts_with("AXStaticText")) else {
+        return false;
+    };
+    start.chars().count() >= GROWS
+        && new.starts_with(start)
+        // More digits would make it another number.
+        && !start.ends_with(|last: char| last.is_ascii_digit())
+}
+
+/// One line of a window, with its element if it has one.
+#[derive(Clone)]
+struct Line {
+    id: Option<u32>,
+    text: String,
+    frame: Option<Frame>,
+}
 /// What a window shows, without the parts that differ between two readings of the same thing.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone)]
 struct Print {
     app: String,
     title: String,
-    contents: String,
+    lines: Vec<Line>,
     fields: Vec<String>,
     partial: bool,
+    read: Instant,
 }
 impl Print {
     fn of(window: &Window, view: &View) -> Self {
-        let rows = view.rows.iter();
-        let contents = view.tree.lines();
-        let contents = contents.map(|line| line.split_once("] ").map_or(line, |(_, rest)| rest));
+        let parts = view.tree.lines().map(|line| {
+            line.split_once("] ").map_or((None, line), |(start, text)| {
+                (
+                    start.rsplit('[').next().and_then(|id| id.parse().ok()),
+                    text,
+                )
+            })
+        });
+        let (ids, texts): (Vec<Option<u32>>, Vec<_>) = parts.unzip();
+        let frame = |id: u32| view.rows.iter().find(|row| row.id == id).map(|r| r.frame);
+        let texts = still(&texts.join("\n"));
+        let lines = ids.into_iter().zip(texts.split('\n'));
         Self {
             app: window.app.clone(),
             title: still(&window.title),
-            contents: still(&contents.collect::<Vec<_>>().join("\n")),
-            fields: rows
+            lines: lines
+                .map(|(id, text)| Line {
+                    id,
+                    text: text.into(),
+                    frame: id.and_then(frame),
+                })
+                .collect(),
+            fields: view
+                .rows
+                .iter()
                 .filter(|row| safety::text_field(&row.role) && !row.value.is_empty())
                 .map(|row| format!("{}: {}", row.name(), row.value))
                 .collect(),
             partial: view.partial,
+            read: Instant::now(),
         }
+    }
+    /// Whether a yes to this still counts for `now`. A window can go on by itself: a duration
+    /// counts up, and a conversation gets new lines, which move the others. What the question
+    /// showed, the `element` that the action uses, and everything that still has its place must
+    /// be the same. An action without an element goes wherever the keyboard is, so nothing may
+    /// be added or gone for it.
+    fn holds(&self, now: &Self, element: Option<u32>) -> bool {
+        if (&self.app, &self.title, &self.fields, self.partial)
+            != (&now.app, &now.title, &now.fields, now.partial)
+        {
+            return false;
+        }
+        let passed = now.read.saturating_duration_since(self.read).as_secs_f64();
+        let without = |lines: &'_ [Line], others: &[Line]| {
+            let mut left: Vec<&str> = others.iter().map(|line| &*line.text).collect();
+            let mut rest = vec![];
+            for line in lines {
+                match left.iter().position(|text| *text == line.text) {
+                    Some(at) => drop(left.swap_remove(at)),
+                    None => rest.push(line.clone()),
+                }
+            }
+            rest
+        };
+        let (gone, new) = (
+            without(&self.lines, &now.lines),
+            without(&now.lines, &self.lines),
+        );
+        if element.is_none() && self.lines.len() != now.lines.len() {
+            return false;
+        }
+        if element.is_some() && gone.iter().any(|line| line.id == element) {
+            return false;
+        }
+        // A dialog takes over the window. What has no place cannot be told from a replacement.
+        let dialog = |line: &Line| {
+            ["AXSheet", "AXDialog"]
+                .iter()
+                .any(|d| line.text.starts_with(d))
+        };
+        let loose = |lines: &[Line]| lines.iter().any(|line| line.frame.is_none());
+        if new.iter().any(dialog) || loose(&gone) && loose(&new) {
+            return false;
+        }
+        // A text of another length keeps its left end, its right one, or its middle.
+        let near = |a: &Frame, b: &Frame| {
+            let ends = [
+                a.x - b.x,
+                a.x + a.width - b.x - b.width,
+                a.x + a.width / 2.0 - b.x - b.width / 2.0,
+            ];
+            (a.y - b.y).abs() <= PLACE && ends.iter().any(|end| end.abs() <= PLACE)
+        };
+        gone.iter().all(|old| {
+            let mut here = new.iter().filter(|new| {
+                let places = old.frame.as_ref().zip(new.frame.as_ref());
+                places.is_some_and(|(a, b)| near(a, b))
+            });
+            if element.is_none() {
+                return here.any(|new| went_on(&old.text, &new.text, passed));
+            }
+            here.all(|new| went_on(&old.text, &new.text, passed))
+        })
     }
 }
 fn list(action: &Value, name: &str) -> Vec<String> {

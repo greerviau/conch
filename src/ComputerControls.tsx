@@ -4,20 +4,31 @@ import { listen } from "@tauri-apps/api/event";
 import { ShortcutRecorder } from "./Setup";
 import { Check, Close, Plus } from "./icons";
 import { Row, Toggle } from "./ui";
-import type { Choices, ComputerUse, WakeModel } from "./types";
+import type { Choices, ComputerUse, Position, WakeModel } from "./types";
 
-const EARLY: [ComputerUse["early"], string, string][] = [
-  ["nothing", "Wait", "Conch begins when you have finished."],
+const EARLY: [ComputerUse["early"], string, string?][] = [
+  ["nothing", "Wait"],
   [
     "prepare",
     "Get ready",
-    "Conch starts the assistant, reads the window, and opens an app you name. Everything else waits until you have finished.",
+    "Opens the app you name. The rest waits until you finish.",
   ],
   [
     "act",
     "Start working",
-    "The assistant gets your words as you say them and begins to open and find things. It types, sends, and asks only when you have finished. This uses more of your assistant's limits.",
+    "Opens and finds things as you talk. Uses more of your assistant's limits.",
   ],
+];
+const POSITIONS: [Position, string][] = [
+  ["top-left", "Top left"],
+  ["top", "Top center"],
+  ["top-right", "Top right"],
+  ["left", "Left center"],
+  ["center", "Center"],
+  ["right", "Right center"],
+  ["bottom-left", "Bottom left"],
+  ["bottom", "Bottom center"],
+  ["bottom-right", "Bottom right"],
 ];
 const SENSITIVITY: [ComputerUse["sensitivity"], string][] = [
   ["low", "Low"],
@@ -28,6 +39,14 @@ const QUALITY: [ComputerUse["quality"], string][] = [
   ["fast", "Fast"],
   ["balanced", "Balanced"],
   ["best", "Best"],
+];
+/** How long an answer stays in the widget, in seconds. */
+const LINGER: [string, string][] = [
+  ["15", "After 15 seconds"],
+  ["30", "After 30 seconds"],
+  ["60", "After 1 minute"],
+  ["300", "After 5 minutes"],
+  ["0", "Never"],
 ];
 /** The longest wake word, and the most of them, that Conch keeps. */
 const LONGEST = 40;
@@ -41,7 +60,7 @@ function Select<T extends string>({
 }: {
   label: string;
   value: T;
-  options: readonly (readonly [T, string, ...string[]])[];
+  options: readonly (readonly [T, string, string?])[];
   onChange: (value: T) => void;
 }) {
   return (
@@ -91,7 +110,7 @@ export function Controls({
 }) {
   const early =
     draft.assistant === "hermes" && draft.early === "act"
-      ? "Hermes gets only whole requests, because Conch cannot stop the tools it has of its own. Until you have finished, Conch only gets ready."
+      ? "Hermes waits for the whole request. Until then, Conch only gets ready."
       : EARLY.find(([id]) => id === draft.early)?.[2];
   return (
     <>
@@ -99,7 +118,7 @@ export function Controls({
       <div className="rows">
         <Row
           title="Shortcut"
-          note="Opens the widget in any app and listens. Conch sends your request when you stop speaking, or when you let go if you hold it."
+          note="Press and talk, or hold and let go to send."
         >
           <ShortcutRecorder
             value={shortcut}
@@ -112,9 +131,7 @@ export function Controls({
         </Row>
         <Row
           title="Keep mic open"
-          note={
-            'After a request Conch goes on listening, until you click Stop listening, close the widget, or say "stop listening". Say "mute" to pause it.'
-          }
+          note="The mic stays on until you stop it or close the widget."
         >
           <Toggle
             label="Keep mic open"
@@ -137,7 +154,7 @@ export function Controls({
       <div className="rows">
         <Row
           title="Point at things"
-          note="Conch circles what it talks about on your screen."
+          note="Circles what it talks about on your screen."
         >
           <Toggle
             label="Point at things"
@@ -145,10 +162,7 @@ export function Controls({
             onChange={(point) => onChange({ point })}
           />
         </Row>
-        <Row
-          title="Speak answers"
-          note="Answers always show in the widget. The voice is made on this Mac."
-        >
+        <Row title="Speak answers">
           <Toggle
             label="Speak answers"
             checked={draft.speak}
@@ -165,17 +179,49 @@ export function Controls({
           />
         )}
       </div>
-      <h2>Interrupt a task</h2>
-      <p className="note">
-        Speak or start typing to pause it, and send a new request to redirect
-        it. Press Esc in any app, or click Stop, to end it.
-        {(draft.keep_open || draft.wake) && ' You can also say "stop".'}
-      </p>
-      <h2>Dictation comes first</h2>
-      <p className="note">
-        A task waits while you dictate, and Conch listens to nothing else.
-      </p>
+      <h2>Widget</h2>
+      <div className="rows">
+        <Row title="Position">
+          <Places
+            value={draft.position}
+            onChange={(position) => onChange({ position })}
+          />
+        </Row>
+        <Row title="Clear answers">
+          <Select
+            label="Clear answers"
+            value={String(draft.linger)}
+            options={LINGER}
+            onChange={(linger) => onChange({ linger: Number(linger) })}
+          />
+        </Row>
+      </div>
     </>
+  );
+}
+
+/** A small screen with the places where the widget can open. */
+function Places({
+  value,
+  onChange,
+}: {
+  value: Position;
+  onChange: (position: Position) => void;
+}) {
+  return (
+    <div className="places" role="radiogroup" aria-label="Position">
+      {POSITIONS.map(([id, name]) => (
+        <input
+          key={id}
+          type="radio"
+          name="position"
+          aria-label={name}
+          title={name}
+          checked={id === value}
+          onChange={() => onChange(id)}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -203,10 +249,8 @@ function Judge({
       title="Judge speech with Jev"
       note={
         <>
-          Jev, a model of TypeSafe, decides which words are meant for Conch and
-          when you have finished. It gets what you say to Conch and what the
-          open mic hears. Set JEV_API_KEY in your shell profile. Conch never
-          saves it.
+          Decides which words are meant for Conch. Sends what the mic hears to
+          TypeSafe. Set JEV_API_KEY in your shell profile.
           {draft.judge && problem && (
             <span className="error" role="alert">
               {" "}
@@ -272,7 +316,7 @@ function WakeWords({
       <div className="rows">
         <Row
           title="Listen for a wake word"
-          note="Say it to open the widget and speak. The microphone stays on while Conch runs, and what it hears before a wake word never leaves this Mac."
+          note="The mic stays on. What it hears before a wake word never leaves this Mac."
         >
           <Toggle
             label="Listen for a wake word"
@@ -287,16 +331,9 @@ function WakeWords({
             })}
           </Row>
         ))}
-        {models.map((model) => (
-          <Row key={model.file} title={model.name} note="openWakeWord file">
-            {remove(`the file ${model.name}`, {
-              wake_models: models.filter((other) => other !== model),
-            })}
-          </Row>
-        ))}
       </div>
       <form
-        className="manual"
+        className="manual wake-word"
         onSubmit={(e) => {
           e.preventDefault();
           onChange({ wake_words: [...words, wanted] });
@@ -305,7 +342,7 @@ function WakeWords({
       >
         <input
           aria-label="Wake word"
-          placeholder="Wake word, such as Hey Conch"
+          placeholder="New wake word, such as Hey Conch"
           maxLength={LONGEST}
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -318,28 +355,9 @@ function WakeWords({
           <Plus />
           Add wake word
         </button>
-        <button
-          type="button"
-          disabled={busy || models.length >= MOST}
-          onClick={() => void add()}
-        >
-          {busy ? "Adding" : "Add .onnx file"}
-        </button>
       </form>
-      {problem && (
-        <p className="error" role="alert">
-          {problem}
-        </p>
-      )}
-      <p className="note">
-        Type any phrase of two or more words, or add a model that you trained
-        with openWakeWord.
-      </p>
       <div className="rows">
-        <Row
-          title="Sensitivity"
-          note="Higher hears a wake word that you mumble, and is set off by mistake more often."
-        >
+        <Row title="Sensitivity">
           <Select
             label="Sensitivity"
             value={draft.sensitivity}
@@ -347,6 +365,34 @@ function WakeWords({
             onChange={(sensitivity) => onChange({ sensitivity })}
           />
         </Row>
+      </div>
+      <div role="group" aria-labelledby="wake-files">
+        <h3 id="wake-files">openWakeWord files</h3>
+        {models.length > 0 && (
+          <div className="rows">
+            {models.map((model) => (
+              <Row key={model.file} title={model.name}>
+                {remove(`the file ${model.name}`, {
+                  wake_models: models.filter((other) => other !== model),
+                })}
+              </Row>
+            ))}
+          </div>
+        )}
+        <p className="manual">
+          <button
+            disabled={busy || models.length >= MOST}
+            onClick={() => void add()}
+          >
+            <Plus />
+            {busy ? "Adding" : "Add .onnx file"}
+          </button>
+        </p>
+        {problem && (
+          <p className="error" role="alert">
+            {problem}
+          </p>
+        )}
       </div>
     </>
   );
@@ -381,7 +427,7 @@ function Voice({
         note={
           choices.speech || system
             ? undefined
-            : "Until the voice is downloaded, Conch speaks with the macOS voice."
+            : "Uses the macOS voice until the download is done."
         }
       >
         <select
@@ -412,7 +458,7 @@ function Voice({
             title="Supertonic 3"
             note={
               percent === undefined
-                ? "The model behind these voices. It uses about 500 MB of memory while it speaks."
+                ? "Uses about 500 MB of memory while it speaks."
                 : `Downloading, ${percent}%`
             }
           >
@@ -435,10 +481,7 @@ function Voice({
               </button>
             )}
           </Row>
-          <Row
-            title="Quality"
-            note="Better quality takes longer to start speaking."
-          >
+          <Row title="Quality">
             <Select
               label="Voice quality"
               value={draft.quality}

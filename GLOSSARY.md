@@ -17,7 +17,7 @@
 - Push-to-talk: recording activation mode that starts on hotkey press and finishes on release.
 - Toggle recording: recording activation mode that starts on one hotkey press and finishes on the next.
 - Eligible focused input: the currently focused text-editable element that the app can identify with sufficient certainty and that is not a secure/password field.
-- Automatic paste: the Settings choice, on by default, to paste the delivered result into an eligible focused input. Off copies the result only and needs no paste permission.
+- Automatic paste: the choice under Options on the Dictation page, on by default, to paste the delivered result into an eligible focused input. Off copies the result only and needs no paste permission.
 - Clipboard fallback: delivery that retains the result on the clipboard when automatic paste cannot be performed.
 - Keep history: the opt-in choice on the History page, off by default, that saves each delivered result and its raw transcript to the local database. Turning it off stops saving and keeps existing entries.
 - History: the saved entries that Keep history produces, newest first, on the History page. Each entry holds the result text, the raw transcript, and the delivery time, and Conch keeps the newest 500. Copying an entry never pastes it.
@@ -28,9 +28,11 @@
 - Enhanced cleanup: optional model-assisted transcript cleanup using managed local S1-mini, an Assistant, or a Local endpoint, with Basic fallback on failure. Each profile chooses it, disabled by default; the endpoint, its model, and the Claude model are shared by every profile.
 - Assistant: a command-line program, Claude Code or Codex, that the user installed and signed in to. Enhanced cleanup and Computer use can run either, and Computer use can use Hermes instead. It sends what Conch gives it to its provider under the user's account, and Conch holds none of its credentials.
 - Computer use: the optional Mac feature, off by default, in which an assistant works in other apps at the user's spoken or typed request. It is separate from dictation, and dictation runs first.
-- Widget: the small floating window where the user types a request for Computer use, sees the words of a spoken one, and sees its steps, questions, and answer. It takes typing while the app in front stays in front. The Widget shortcut and a Wake word open it and listen at once.
+- Widget: the small floating window where the user types a request for Computer use, sees the words of a spoken one, and sees its steps, questions, and answer. It takes typing while the app in front stays in front. The Widget shortcut and a Wake word open it and listen at once. It opens at the chosen Position, and the user can drag it.
+- Position: where the widget opens: a corner, the middle of an edge, or the center of the screen. Bottom right by default.
+- Clear answers: the choice of how long an answer stays in the widget, 30 seconds by default.
 - Hermes: an agent server that the user runs, which Computer use can use as its assistant. It keeps tools of its own, which run on its server and pass none of Conch's checks. Conch reads its key from `HERMES_API_KEY` and never saves it.
-- Keep mic open: the choice, off by default, that leaves the microphone on after a request until the user clicks Stop listening, closes the widget, or says so. What it hears without a wake word is Overheard.
+- Keep mic open: the choice, off by default, that leaves the microphone on after a request until the user clicks the stop button, closes the widget, or says so. What it hears without a wake word is Overheard.
 - Overheard: words that reach the assistant without a wake word or the shortcut, so they can be meant for someone else. The assistant ignores them then.
 - Muted: the state in which nothing that is said reaches the assistant or Jev, until the user says "unmute" or a wake word, or uses the shortcut or the microphone button. The microphone stays on to hear that.
 - Wake word: a phrase that opens the widget and begins a request, "Hey Jarvis" unless the user adds others. Conch compares a typed phrase by sound with what the smallest installed recognition model wrote, and runs an openWakeWord model from a file on the sound itself.
@@ -41,7 +43,7 @@
 - Circle: a mark that Conch draws around something on the screen that an answer is about. Clicks go through it.
 - Spoken answer: the answer read aloud, off by default, by the Supertonic 3 voice model in a process of its own or by the macOS voice.
 - Request: one task the user speaks or types in the widget. A new request replaces the one that runs.
-- Approval: the user's click on Allow once for one action of a request. A spoken yes is not an approval. It counts only for the window as it was when Conch asked.
+- Approval: the user's click on Allow once for one action of a request, or a spoken yes when Approve with allows that. It counts only while nothing that matters changed in the window since Conch asked. A running clock and new lines in a chat do not matter.
 - App access: how much Computer use may do in an app: Sensitive actions (asks before those), Every action (asks before each), or Blocked. An app rule can only make the access stricter than the choice for all apps.
 - Cua Driver: the separate app that reads windows and sends clicks and keys for Computer use. It holds the Accessibility and Screen Recording permissions that Computer use needs.
 - Microphone: the input device Conch records from. System default follows the system input, and a chosen device that is not connected falls back to it.

@@ -198,7 +198,7 @@ textarea {
   border-radius: 8px;
   padding: 4px 12px;
 }
-input:not([type="checkbox"]),
+input:not([type="checkbox"], [type="radio"]),
 select {
   height: 36px;
 }
@@ -521,7 +521,7 @@ h2 + .rows {
   flex: none;
   max-width: 50%;
 }
-.row-control input:not([type="checkbox"]) {
+.row-control input:not([type="checkbox"], [type="radio"]) {
   width: 280px;
 }
 .row.stack {
@@ -1328,48 +1328,13 @@ details.log[open] > summary .msg::after {
   font-weight: 550;
 }
 
-/* Computer use: the settings beside a sample of the widget */
-.computer {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
-  gap: 40px;
-  min-height: 0;
-}
-.page > .computer {
-  flex: 0 1 auto;
-}
-.computer-settings {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-.computer-settings > .subpages {
-  flex: none;
-}
-.computer .scroll {
-  margin-right: -20px;
-  margin-left: -4px;
-  padding-right: 20px;
-  padding-left: 4px;
-}
-.computer .scroll > div {
-  width: auto;
-}
-.computer .scroll h2:not(:first-child) {
-  margin-top: 32px;
-}
-.computer .scroll h2 + .note {
-  margin-top: 4px;
-}
-.computer .shortcut-control small {
-  text-align: right;
-}
+/* Computer use */
 .with-icon {
   display: inline-flex;
   align-items: center;
   gap: 8px;
 }
-.computer .scroll textarea {
+.context {
   display: block;
   width: 100%;
   min-height: 96px;
@@ -1378,34 +1343,43 @@ details.log[open] > summary .msg::after {
 .setup-end {
   margin: 24px 0 12px;
 }
-.sample {
-  display: flex;
+.manual.wake-word {
   flex-direction: column;
-  gap: 12px;
+  align-items: flex-start;
 }
-.sample > h2 {
-  line-height: 40px;
+.manual.wake-word input {
+  width: 100%;
 }
-.stage {
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  min-height: 360px;
-  padding: 12px;
-  border-radius: 12px;
-  background: linear-gradient(var(--tint), var(--soft));
+/* A small screen. Each place is as large as a pointer needs. */
+.places {
+  display: grid;
+  grid-template-columns: repeat(3, 40px);
+  padding: 4px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
 }
-.stage .widget {
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  box-shadow: var(--shadow);
+.places input {
+  border: 0;
+  width: 40px;
+  height: 26px;
+  margin: 0;
+  background: var(--edge);
+  background-clip: content-box;
+  padding: 8px 10px;
+  border-radius: 6px;
+  appearance: none;
+  opacity: 0.45;
+  cursor: pointer;
 }
-.sample .segmented button {
-  flex: 1;
-  padding: 0 4px;
+.places input:hover {
+  opacity: 0.8;
+}
+.places input:checked {
+  background-color: var(--accent);
+  opacity: 1;
 }
 
-/* The widget: the whole page in its own window, or a sample on the Computer use page */
+/* The widget: the whole page in its own window */
 html.widget-surface,
 html.widget-surface body {
   min-height: 0;
@@ -1495,9 +1469,6 @@ html.widget-surface body {
   border-radius: 8px;
   background: var(--soft);
 }
-.widget form:has(input:focus-visible) {
-  box-shadow: inset 0 2px 0 var(--accent);
-}
 .widget form {
   display: flex;
   align-items: center;
@@ -1528,11 +1499,11 @@ html.widget-surface body {
 .widget .microphone.muted {
   color: var(--danger);
 }
-.widget .stop kbd {
-  padding: 0 4px;
-  background: none;
-  border-color: currentColor;
-  font-size: 11px;
+.widget .stop {
+  color: var(--danger);
+}
+.widget .stop.live {
+  background: var(--danger-soft);
 }
 .spinner {
   animation: turn 0.9s linear infinite;
@@ -1547,15 +1518,6 @@ html.widget-surface body {
     animation: none;
   }
 }
-@media (max-width: 1000px) {
-  .computer {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .computer > .sample {
-    display: none;
-  }
-}
-
 /* Recording indicator: always dark, because it floats over other apps. */
 .sr-only {
   position: absolute;
@@ -1841,7 +1803,7 @@ body.overlay-surface {
   .row-control {
     max-width: 100%;
   }
-  .row-control input:not([type="checkbox"]) {
+  .row-control input:not([type="checkbox"], [type="radio"]) {
     width: 100%;
   }
   .row-control:has(> input) {

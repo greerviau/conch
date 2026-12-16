@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-Setup (the assistant and its model, your context, Cua Driver, its two permissions, the switch), Controls (the widget shortcut, Keep mic open, while you speak, Jev, wake words and their files, pointing, spoken answers), Permissions (access for all apps and rules for one), the widget preview, and the widget.
+Setup (the assistant and its model, your context, Cua Driver, its two permissions, the switch), Controls (the widget shortcut, Keep mic open, while you speak, Jev, wake words and their files, pointing, spoken answers, the widget's position, Clear answers), Permissions (access for all apps and rules for one), and the widget.
 
 ## How to reach it
 
@@ -19,6 +19,8 @@ While the mic is kept open, say something for another person: the widget shows t
 Choose other settings in the database of the stopped copy (`computer_use`), because the driver cannot open a pop-up list of the page.
 To add a wake word file, click `Add .onnx file`, press Command + Shift + G, and type its path. It downloads two models the first time.
 To test an approval while something plays, open a page with a playing `audio` element, ask for a press of the space bar, and click `Allow once` with the mouse. "Pause the video" needs no approval.
+To test a spoken approval, set `approval` to `phrase` or `yes` in the database. The widget then says "Or say ..." under the question, and the microphone is on only while it asks.
+To test sending in a chat, use a window of your own with a ticking time and lines that keep arriving, and wait some seconds before `Allow once`.
 Ask it to circle something, and list the windows of the copy: each circle is a window of its own.
 
 ## Gotchas

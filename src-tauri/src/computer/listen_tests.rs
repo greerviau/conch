@@ -343,3 +343,27 @@ fn a_wake_word_that_was_nearly_heard_gets_a_second_look_with_its_spelling() {
         ("Hey, Joggy.".into(), 2)
     );
 }
+
+#[test]
+fn the_microphone_opens_when_conch_asks_and_hears_the_yes() {
+    let options = Options {
+        approval: super::super::voice::Approval::Yes,
+        ..Options::default()
+    };
+    let fake = room(options, "Yes.", false);
+    *fake.now.locked() = Situation {
+        busy: true,
+        asking: Some(3),
+        dictating: false,
+    };
+    fake.send(Note::Asking);
+    // It hears while Conch speaks, so it needs the echo cancellation.
+    fake.wait(&microphone(1, true, true));
+    fake.speak(1);
+    for _ in 0..15 {
+        fake.send(Note::Audio(1, vec![0.0; 1600]));
+    }
+    fake.wait(&Seen::Act(Act::Answer(3, true)));
+    fake.now.locked().asking = None;
+    fake.wait(&microphone(1, false, false));
+}

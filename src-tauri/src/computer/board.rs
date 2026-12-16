@@ -57,6 +57,14 @@ impl Board {
     pub fn back(&mut self) {
         *self = self.before.take().map_or_else(Self::default, |b| *b);
     }
+    /// Forgets a request that has ended, unless another one began. Returns whether it did.
+    pub fn clear(&mut self) -> bool {
+        let ended = matches!(self.state, State::Done | State::Stopped | State::Failed);
+        if ended {
+            *self = Self::default();
+        }
+        ended
+    }
     pub fn stop(&mut self) {
         self.settle(State::Stopped);
         for step in &mut self.steps {
@@ -167,6 +175,17 @@ mod tests {
         ]);
         assert_eq!(failed.state, State::Failed);
         assert_eq!(failed.reply, "Sign in to Claude Code to use it here");
+    }
+    #[test]
+    fn only_a_request_that_has_ended_is_cleared() {
+        let ended = Event::Idle { latest: true };
+        let mut done = board([Event::Say("Opened Mail.".into()), ended]);
+        assert!(done.clear());
+        assert_eq!(done, Board::default());
+        assert!(!done.clear());
+        let mut working = board([Event::Say("Opening Mail.".into())]);
+        assert!(!working.clear());
+        assert_eq!(working.reply, "Opening Mail.");
     }
     #[test]
     fn a_stop_marks_the_running_step() {

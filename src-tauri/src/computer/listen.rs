@@ -33,6 +33,8 @@ pub enum Note {
     Key(bool),
     /// The microphone button of the widget.
     Button,
+    /// The assistant was asked to mute a microphone that stays open.
+    Mute,
     /// The user stopped everything or began to type.
     Cancel,
     /// The widget was closed.
@@ -48,6 +50,8 @@ pub enum Note {
     Closed(u64, Option<String>),
     Recognized(u64, Result<Text, String>),
     Judged(u64, Option<Verdict>),
+    /// Conch asks for an approval, which the microphone can have to open for.
+    Asking,
 }
 #[derive(Clone, Copy, Default)]
 pub struct Situation {
@@ -95,8 +99,7 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
             room.silent();
         }
         let now = room.situation();
-        voice.situation(now.busy, now.asking);
-        let mut acts = vec![];
+        let mut acts = voice.situation(now.busy, now.asking);
         // Dictation comes first: Conch listens to nothing else meanwhile.
         if now.dictating && !dictated {
             acts.extend(voice.cancel());
@@ -109,6 +112,7 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
             Some(Note::Key(down)) => voice.key(down, Instant::now()),
             Some(Note::Button) if now.dictating && !voice.live() => vec![],
             Some(Note::Button) => voice.button(),
+            Some(Note::Mute) => voice.mute(),
             Some(Note::Cancel) => voice.cancel(),
             Some(Note::Hidden) => voice.hidden(),
             Some(Note::Device) => voice.reopen(),
@@ -130,10 +134,10 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
             Some(Note::Closed(number, error)) if number == capture => voice.closed(error),
             Some(Note::Recognized(number, text)) => voice.recognized(number, text),
             Some(Note::Judged(number, verdict)) => voice.judged(number, verdict),
-            Some(Note::Audio(..) | Note::Closed(..)) => vec![],
+            Some(Note::Audio(..) | Note::Closed(..) | Note::Asking) => vec![],
         });
         for act in acts {
-            perform(act, room, &mut capture, open);
+            perform(act, room, &mut capture, open || voice.answering());
         }
         room.judging(voice.judging());
         let sight = voice.sight();
@@ -551,7 +555,12 @@ impl Room for Conch {
                 self.submit(&words, said);
             }
             Act::Stop => super::stop(&self.app),
-            Act::Refuse(question) => computer.control.answer(question, false),
+            Act::Answer(question, yes) => {
+                // A yes that the user called off is none.
+                if !yes || computer.control.withdrawals() == self.withdrawals {
+                    computer.control.answer(question, yes);
+                }
+            }
             Act::Reveal => widget::reveal(&self.app),
             Act::Focus => widget::open(&self.app),
             Act::Hide => super::hide(&self.app),

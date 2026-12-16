@@ -204,7 +204,7 @@ export function Setup({
           ) : (
             <p>
               {!autoPaste
-                ? "Automatic paste is off in Settings. Conch copies your text; paste it manually into the receiving app."
+                ? "Automatic paste is off. Conch copies your text; paste it yourself."
                 : clipboardOnly
                   ? "This desktop copies your text. Paste it manually into the receiving app."
                   : accessibility

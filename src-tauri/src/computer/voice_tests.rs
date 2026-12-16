@@ -536,6 +536,25 @@ fn mute_sends_nothing_until_unmute_the_wake_word_or_the_shortcut() {
     assert_eq!(room.acts(), [Act::Microphone(false), Act::Hide]);
 }
 #[test]
+fn mute_and_stop_in_one_breath_does_both() {
+    let mut room = live(&["Mute and stop yourself."]);
+    room.voice.situation(true, None);
+    room.hear([speech_for(1.2), quiet(1.0)].concat());
+    let acts = room.acts();
+    assert!(acts.contains(&Act::Stop), "{acts:?}");
+    assert!(!acts.iter().any(|act| matches!(act, Act::Submit { .. })));
+    assert_eq!(room.state(), State::Muted);
+}
+#[test]
+fn the_assistant_can_mute_an_open_microphone_and_never_unmutes_it() {
+    let mut room = live(&[]);
+    for _ in 0..2 {
+        let acts = room.voice.mute();
+        room.take(acts);
+        assert_eq!(room.state(), State::Muted);
+    }
+}
+#[test]
 fn stop_ends_the_request_sooner_than_other_words() {
     let mut room = live(&["Stop."]);
     room.voice.situation(true, None);
@@ -762,7 +781,7 @@ fn a_spoken_yes_never_answers_a_question_and_a_spoken_no_does() {
     assert!(room.voice.sight().notice.contains("Allow once"));
     assert_eq!(ask(&mut room, None), sent("Yes."));
     room.texts = vec!["No."];
-    assert_eq!(ask(&mut room, Some(7)), [Act::Refuse(7), released]);
+    assert_eq!(ask(&mut room, Some(7)), [Act::Answer(7, false), released]);
 }
 #[test]
 fn a_no_needs_no_wake_word_and_answers_only_the_question_it_followed() {
@@ -778,7 +797,7 @@ fn a_no_needs_no_wake_word_and_answers_only_the_question_it_followed() {
             room.voice.situation(true, after);
             room.hear(quiet(1.0));
             let refuses = |act: Act| match act {
-                Act::Refuse(question) => Some(question),
+                Act::Answer(question, false) => Some(question),
                 _ => None,
             };
             room.acts().into_iter().find_map(refuses)
@@ -787,6 +806,153 @@ fn a_no_needs_no_wake_word_and_answers_only_the_question_it_followed() {
         assert_eq!(say_no(Some(7), Some(8)), Some(7));
         assert_eq!(say_no(None, Some(8)), None);
     }
+}
+/// A room where a spoken yes can count, and a request runs.
+fn approving(approval: Approval, (keep_open, wake): (bool, bool), text: &'static str) -> Room {
+    let mut room = if keep_open {
+        live(&[text])
+    } else {
+        room((keep_open, wake), &[text])
+    };
+    let acts = room.voice.configure(Options {
+        approval,
+        ..options(keep_open, wake)
+    });
+    room.take(acts);
+    room.ask(None);
+    room.acts();
+    room
+}
+impl Room {
+    fn ask(&mut self, question: Option<u64>) {
+        let acts = self.voice.situation(true, question);
+        self.take(acts);
+    }
+    fn answers(&mut self) -> Vec<Act> {
+        let mut acts = self.acts();
+        acts.retain(|act| matches!(act, Act::Answer(..) | Act::Submit { .. }));
+        acts
+    }
+}
+#[test]
+fn the_setting_decides_which_spoken_yes_allows_an_action() {
+    for (approval, words, counts) in [
+        (Approval::Click, "Yes.", false),
+        (Approval::Click, "Yes, send it.", false),
+        (Approval::Phrase, "Yes.", false),
+        (Approval::Phrase, "Send it.", false),
+        (Approval::Phrase, "Yes, send it.", true),
+        (Approval::Yes, "Yes.", true),
+        (Approval::Yes, "Yes, send it.", true),
+    ] {
+        for mode in [HAND, WAKE, OPEN] {
+            let mut room = approving(approval, mode, words);
+            room.ask(Some(7));
+            if mode == HAND && approval == Approval::Click {
+                room.key(true);
+            }
+            room.hear([quiet(0.5), speech_for(0.8), quiet(1.5)].concat());
+            let expected = if counts {
+                vec![Act::Answer(7, true)]
+            } else {
+                vec![]
+            };
+            assert_eq!(room.answers(), expected, "{approval:?} {mode:?} {words}");
+        }
+    }
+}
+#[test]
+fn a_short_pause_inside_a_yes_does_not_split_it() {
+    let mut room = approving(Approval::Phrase, WAKE, "Yes, send it.");
+    room.ask(Some(7));
+    room.hear([quiet(0.5), speech_for(0.4), quiet(0.5)].concat());
+    assert_eq!(room.jobs.len(), 0);
+    room.hear([speech_for(0.5), quiet(1.0)].concat());
+    assert_eq!(room.answers(), [Act::Answer(7, true)]);
+    assert!(room.length() > 1.3, "{}", room.length());
+}
+#[test]
+fn the_microphone_opens_for_the_answer_and_closes_after_the_question() {
+    let mut room = approving(Approval::Yes, HAND, "So I said to him.");
+    assert_eq!(room.voice.sight().yes, "");
+    room.ask(Some(7));
+    assert_eq!(room.acts(), [Act::Microphone(true)]);
+    assert_eq!(room.voice.sight().yes, "yes");
+    // Other talk is no answer and no request.
+    room.hear([quiet(0.5), speech_for(1.0), quiet(1.5)].concat());
+    assert_eq!(room.acts(), []);
+    room.ask(None);
+    assert_eq!(room.acts(), [Act::Microphone(false)]);
+    assert_eq!(room.state(), State::Off);
+    assert_eq!(room.voice.sight().yes, "");
+
+    let mut room = approving(Approval::Click, HAND, "Yes.");
+    room.ask(Some(7));
+    assert_eq!(room.acts(), []);
+}
+#[test]
+fn the_microphone_stays_off_for_a_question_once_the_widget_was_closed() {
+    let mut room = approving(Approval::Yes, HAND, "Yes.");
+    room.ask(Some(7));
+    room.acts();
+    let acts = room.voice.hidden();
+    room.take(acts);
+    assert_eq!(room.acts(), [Act::Microphone(false)]);
+    room.ask(Some(7));
+    assert_eq!(room.acts(), []);
+    room.ask(Some(8));
+    assert_eq!(room.acts(), [Act::Microphone(true)]);
+
+    let mut room = approving(Approval::Yes, WAKE, "Yes.");
+    room.ask(Some(7));
+    let acts = room.voice.hidden();
+    room.take(acts);
+    room.hear([quiet(0.5), speech_for(0.5), quiet(1.5)].concat());
+    assert_eq!(room.answers(), []);
+}
+#[test]
+fn a_yes_counts_only_for_the_question_it_followed() {
+    for mode in [HAND, WAKE, OPEN] {
+        let mut room = approving(Approval::Yes, mode, "Yes.");
+        if mode != HAND {
+            room.hear([quiet(0.5), speech_for(0.4)].concat());
+            room.ask(Some(7));
+            room.hear(quiet(1.5));
+            assert_eq!(
+                room.answers()
+                    .iter()
+                    .filter(|a| matches!(a, Act::Answer(..)))
+                    .count(),
+                0,
+                "{mode:?}"
+            );
+        }
+        room.ask(Some(7));
+        room.hear([quiet(0.5), speech_for(0.4)].concat());
+        room.ask(Some(8));
+        room.hear(quiet(1.5));
+        assert_eq!(room.answers(), [Act::Answer(7, true)], "{mode:?}");
+    }
+}
+#[test]
+fn a_muted_microphone_hears_no_yes() {
+    let mut room = approving(Approval::Yes, OPEN, "Yes.");
+    let acts = room.voice.mute();
+    room.take(acts);
+    room.ask(Some(7));
+    assert_eq!(room.voice.sight().yes, "");
+    room.hear([quiet(0.5), speech_for(0.5), quiet(1.5)].concat());
+    assert_eq!(room.answers(), []);
+}
+#[test]
+fn a_yes_that_is_not_enough_tells_what_is() {
+    let mut room = approving(Approval::Phrase, WAKE, "Yes.");
+    room.ask(Some(7));
+    assert_eq!(room.voice.sight().yes, "yes, approve it");
+    room.hear([quiet(0.5), speech_for(0.5), quiet(1.5)].concat());
+    assert!(room.voice.sight().notice.contains("yes, approve it"));
+    room.ask(None);
+    assert_eq!(room.voice.sight().notice, "");
 }
 #[test]
 fn a_slow_recognizer_adds_nothing_that_was_said_after_the_request() {

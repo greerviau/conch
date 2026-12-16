@@ -22,6 +22,7 @@ export const SILENT: Sight = {
   words: "",
   notice: "",
   wake: "",
+  yes: "",
 };
 
 function status({ state, phase, app, question }: Board, sight: Sight) {
@@ -48,22 +49,14 @@ function status({ state, phase, app, question }: Board, sight: Sight) {
 function hint({ state, wake }: Sight) {
   switch (state) {
     case "live":
-      return "The mic is open. Say what you want done, or type it.";
+      return "The mic is open. Say what you want done.";
     case "muted":
-      return 'Muted. Conch sends nothing until you say "unmute" or press the shortcut.';
+      return 'Muted. Say "unmute" or press the shortcut.';
     case "waiting":
       return `Say "${wake}" and your request, or type it.`;
     default:
-      return "Press the shortcut and speak, or type what you want done.";
+      return "Press the shortcut to talk, or type.";
   }
-}
-/** What the microphone button does. */
-function microphone({ state, open }: Sight) {
-  if (state === "muted") return "Unmute";
-  if (open) return "Mute";
-  return state === "listening" || state === "finishing"
-    ? "Finish speaking"
-    : "Speak";
 }
 const MARKS = {
   running: <Spinner />,
@@ -79,12 +72,12 @@ const SPOKEN = {
 };
 
 /** The widget as it looks for one state of the request. */
-export function WidgetView({
+function WidgetView({
   board,
-  sight = SILENT,
-  talking = false,
-  draft = "",
-  problem = "",
+  sight,
+  talking,
+  draft,
+  problem,
   entry,
   onDraft,
   onSubmit,
@@ -94,27 +87,30 @@ export function WidgetView({
   onListen,
 }: {
   board: Board;
-  sight?: Sight;
+  sight: Sight;
   /** Whether Conch speaks an answer. */
-  talking?: boolean;
+  talking: boolean;
   /** The text in the entry. */
-  draft?: string;
+  draft: string;
   /** Why the last submit was refused. */
-  problem?: string;
-  entry?: Ref<HTMLInputElement>;
-  onDraft?: (text: string) => void;
-  onSubmit?: () => void;
-  onStop?: () => void;
-  onHide?: () => void;
-  onAnswer?: (question: number, yes: boolean) => void;
+  problem: string;
+  entry: Ref<HTMLInputElement>;
+  onDraft: (text: string) => void;
+  onSubmit: () => void;
+  onStop: () => void;
+  onHide: () => void;
+  onAnswer: (question: number, yes: boolean) => void;
   /** The microphone button. */
-  onListen?: () => void;
+  onListen: () => void;
 }) {
   const { state, question, reply } = board;
   const working = state === "working";
   const hearing = sight.state === "listening" || sight.state === "finishing";
   const busy = working || talking || hearing;
-  const button = microphone(sight);
+  const muted = sight.state === "muted" && !busy;
+  const stops = busy || (sight.open && !muted);
+  const stop = busy ? "Stop" : "Stop listening";
+  const speak = muted ? "Unmute" : "Speak";
   // A finished request shows its answer. What it did matters only when it did not finish.
   const steps = state === "done" ? [] : board.steps.slice(-STEPS);
   return (
@@ -176,17 +172,20 @@ export function WidgetView({
             <div className="actions">
               <button
                 className="primary"
-                onClick={() => onAnswer?.(question.number, true)}
+                onClick={() => onAnswer(question.number, true)}
               >
                 Allow once
               </button>
               <button
                 className="ghost"
-                onClick={() => onAnswer?.(question.number, false)}
+                onClick={() => onAnswer(question.number, false)}
               >
                 Do not allow
               </button>
             </div>
+            {sight.yes && !sight.notice && (
+              <p className="note">Or say "{sight.yes}".</p>
+            )}
           </div>
         ) : (
           steps.length > 0 && (
@@ -208,9 +207,6 @@ export function WidgetView({
             {reply}
           </p>
         )}
-        {state === "stopped" && (
-          <p className="note">What Conch did before the stop stays.</p>
-        )}
         {problem && (
           <p className="error" role="alert">
             {problem}
@@ -220,7 +216,7 @@ export function WidgetView({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          onSubmit?.();
+          onSubmit();
         }}
       >
         <input
@@ -236,18 +232,30 @@ export function WidgetView({
                 : "Ask a follow-up"
           }
           value={draft}
-          onChange={(e) => onDraft?.(e.target.value)}
+          onChange={(e) => onDraft(e.target.value)}
         />
-        {!draft && (
+        {stops ? (
           <button
             type="button"
-            className={`icon microphone ${sight.state}`}
-            aria-label={button}
-            title={button}
-            onClick={onListen}
+            className={`icon stop ${sight.open ? "live" : ""}`}
+            aria-label={stop}
+            title={stop}
+            onClick={onStop}
           >
-            {sight.state === "muted" ? <MicOff /> : <Mic size={18} />}
+            <Stop size={18} />
           </button>
+        ) : (
+          !draft && (
+            <button
+              type="button"
+              className={`icon microphone ${sight.state}`}
+              aria-label={speak}
+              title={speak}
+              onClick={onListen}
+            >
+              {muted ? <MicOff /> : <Mic size={18} />}
+            </button>
+          )
         )}
         {draft && (
           <button
@@ -257,18 +265,6 @@ export function WidgetView({
             disabled={!draft.trim()}
           >
             <Up />
-          </button>
-        )}
-        {(busy || sight.open) && (
-          <button type="button" className="stop" onClick={onStop}>
-            <Stop size={14} />
-            {busy ? (
-              <>
-                Stop <kbd>Esc</kbd>
-              </>
-            ) : (
-              "Stop listening"
-            )}
           </button>
         )}
       </form>
@@ -286,11 +282,11 @@ export function Widget() {
   const root = useRef<HTMLDivElement>(null);
   const entry = useRef<HTMLInputElement>(null);
   const height = useRef(0);
-  const stops =
-    board.state === "working" ||
-    talking ||
-    sight.state === "listening" ||
-    sight.state === "finishing";
+  const [over, setOver] = useState(false);
+  const hearing = sight.state === "listening" || sight.state === "finishing";
+  const stops = board.state === "working" || talking || hearing;
+  const ended = board.state !== "idle" && board.state !== "working";
+  const unread = ended && !talking && !hearing && !over && !draft;
   const run = (name: string, args?: Record<string, unknown>) =>
     invoke(name, args).then(
       () => {
@@ -343,6 +339,26 @@ export function Widget() {
     window.addEventListener("focus", tell);
     return () => window.removeEventListener("focus", tell);
   }, [draft]);
+  // An answer leaves by itself, but not while the user does something with it.
+  useEffect(() => {
+    if (!unread) return;
+    let timer: number | undefined;
+    let current = true;
+    void invoke<number>("computer_linger").then(
+      (seconds) => {
+        if (!current || !seconds) return;
+        timer = window.setTimeout(
+          () => void invoke("computer_clear").catch(() => undefined),
+          seconds * 1000,
+        );
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [unread, board]);
   // The window has no size of its own; it takes the height of the page.
   useLayoutEffect(() => {
     const next = root.current?.offsetHeight ?? 0;
@@ -360,7 +376,11 @@ export function Widget() {
     return () => window.removeEventListener("keydown", key);
   }, [stops]);
   return (
-    <div ref={root}>
+    <div
+      ref={root}
+      onPointerEnter={() => setOver(true)}
+      onPointerLeave={() => setOver(false)}
+    >
       <WidgetView
         board={board}
         sight={sight}

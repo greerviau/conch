@@ -3,7 +3,7 @@
 
 use super::phrase::{self, Phrase, Sensitivity, Word};
 use crate::chunk::{Chunker, FRAME, RATE, frame_energy, settle_threshold};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::time::{Duration, Instant};
@@ -19,6 +19,8 @@ const LONG_END: usize = samples(2500);
 /// Silence that ends a stretch of speech while Conch waits for a wake word, and a word that
 /// is for Conch itself.
 const BREAK: usize = samples(350);
+/// Silence that ends an answer that can have two parts, as in "yes, send it".
+const ANSWER: usize = samples(700);
 /// Silence after which the words so far are recognized at once.
 const PAUSE: usize = samples(300);
 /// The least new speech between two recognitions of an unfinished request.
@@ -50,9 +52,14 @@ const CERTAIN: f32 = 0.8;
 const FINISHED: f32 = 0.5;
 const UNFINISHED: f32 = 0.1;
 const UNHEARD: &str = "Conch heard no words. Try again.";
+/// Why a spoken yes did not count.
+const CLICK: &str = "Conch takes a yes only as a click. Click Allow once.";
+const MORE: &str = "Say \"yes, approve it\" or click Allow once.";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
+    /// What counts as a yes to a question.
+    pub approval: Approval,
     /// Whether the microphone stays on for more requests until the widget closes.
     pub keep_open: bool,
     /// Whether a wake word starts a request.
@@ -65,6 +72,18 @@ pub struct Options {
     pub name: String,
     /// Whether someone judges what is meant for Conch and when a request is finished.
     pub judge: bool,
+}
+/// What the user has to do to allow an action.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Approval {
+    /// Only a click counts, because anyone in the room can say yes, and a recording can too.
+    #[default]
+    Click,
+    /// A click, or a yes with what to do, such as "yes, send it".
+    Phrase,
+    /// A click, or a yes.
+    Yes,
 }
 /// How likely it is that words are meant for Conch, and that they are a whole request.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,8 +107,8 @@ pub enum Act {
     },
     /// Ends the request that runs.
     Stop,
-    /// Says no to the question with this number.
-    Refuse(u64),
+    /// Says yes or no to the question with this number.
+    Answer(u64, bool),
     /// Shows the widget.
     Reveal,
     /// Shows the widget with the cursor in it.
@@ -134,6 +153,8 @@ pub struct Sight {
     pub notice: String,
     /// The wake word to say, when one works.
     pub wake: String,
+    /// What to say to allow the action that Conch asks about, when that works.
+    pub yes: String,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -307,7 +328,7 @@ impl Talk {
     }
     /// The word for Conch itself that `words` are. A yes or no is one only as an answer.
     fn own(&self, words: &str) -> Option<Word> {
-        let answers = |word: &Word| matches!(word, Word::Yes | Word::No);
+        let answers = |word: &Word| matches!(word, Word::Yes | Word::Sure | Word::No);
         phrase::word(words).filter(|word| self.asking.is_some() || !answers(word))
     }
     /// Whether anything was said that can be a request.
@@ -389,6 +410,9 @@ pub struct Voice {
     busy: bool,
     /// The number of the question that waits for an answer.
     asking: Option<u64>,
+    /// The question at which the user turned the microphone off or closed the widget. Nothing that
+    /// is said allows it until they come back.
+    shut: Option<u64>,
 }
 
 impl Voice {
@@ -400,7 +424,8 @@ impl Voice {
         {
             (talk.judging, talk.judged) = (None, None);
         }
-        if (before.keep_open, before.wake) == (self.options.keep_open, self.options.wake) {
+        let modes = |options: &Options| (options.keep_open, options.wake, options.approval);
+        if modes(&before) == modes(&self.options) {
             return vec![];
         }
         self.live &= self.options.keep_open;
@@ -417,9 +442,55 @@ impl Voice {
         };
         acts
     }
-    /// Tells whether a request runs or Conch speaks, and which question is open.
-    pub fn situation(&mut self, busy: bool, asking: Option<u64>) {
+    /// Whether a spoken yes can allow the action that Conch asks about. The microphone is on then.
+    pub fn answering(&self) -> bool {
+        self.options.approval != Approval::Click
+            && !self.muted
+            && self.asking.is_some()
+            && self.asking != self.shut
+    }
+    /// Whether the microphone stays on between requests for a word that Conch waits for.
+    fn waits(&self) -> bool {
+        self.options.wake || self.muted || self.answering()
+    }
+    /// What a spoken yes does to `question`.
+    fn agree(&mut self, word: Word, question: u64) -> Option<Act> {
+        let enough = match self.options.approval {
+            Approval::Click => false,
+            Approval::Phrase => word == Word::Sure,
+            Approval::Yes => true,
+        };
+        if enough && self.shut != Some(question) {
+            return Some(Act::Answer(question, true));
+        }
+        self.notice = match self.options.approval {
+            Approval::Click => CLICK,
+            _ => MORE,
+        }
+        .into();
+        None
+    }
+    /// Turns off a microphone that stays open, and one that waits for an answer.
+    fn shut(&mut self) {
+        (self.live, self.muted, self.shut) = (false, false, self.asking);
+    }
+    /// Tells whether a request runs or Conch speaks, and which question is open. Returns what that
+    /// changes about the microphone.
+    pub fn situation(&mut self, busy: bool, asking: Option<u64>) -> Vec<Act> {
+        if asking != self.asking && [CLICK, MORE].contains(&&*self.notice) {
+            self.notice.clear();
+        }
         (self.busy, self.asking) = (busy, asking);
+        let mut acts = vec![];
+        let changes = match self.mind {
+            Mind::Off => self.answering(),
+            Mind::Waiting(_) => !self.waits(),
+            Mind::Talking(_) => false,
+        };
+        if changes {
+            self.rest(&mut acts);
+        }
+        acts
     }
     /// Whether the microphone stays open, also while it is muted.
     pub fn live(&self) -> bool {
@@ -473,6 +544,12 @@ impl Voice {
             early,
             notice: self.notice.clone(),
             wake,
+            yes: match self.options.approval {
+                _ if !self.answering() || !self.microphone => "",
+                Approval::Phrase => "yes, approve it",
+                _ => "yes",
+            }
+            .into(),
         }
     }
     /// The words of `talk` without the wake word that began it, and whether one did.
@@ -521,7 +598,7 @@ impl Voice {
     fn rest(&mut self, acts: &mut Vec<Act>) {
         self.mind = if self.live && !self.muted {
             Mind::Talking(Box::new(Talk::new(By::Live, self.asking, &[])))
-        } else if self.options.wake || self.muted {
+        } else if self.waits() {
             Mind::Waiting(Air::default())
         } else {
             Mind::Off
@@ -535,7 +612,7 @@ impl Voice {
         acts
     }
     fn talk(&mut self, by: By, asking: Option<u64>, audio: &[f32]) {
-        self.muted = false;
+        (self.muted, self.shut) = (false, None);
         self.live = self.options.keep_open;
         self.notice.clear();
         self.mind = Mind::Talking(Box::new(Talk::new(by, asking, audio)));
@@ -599,6 +676,14 @@ impl Voice {
             self.begin()
         }
     }
+    /// Mutes a microphone that stays open.
+    pub fn mute(&mut self) -> Vec<Act> {
+        if self.live && !self.muted {
+            self.button()
+        } else {
+            vec![]
+        }
+    }
     /// Whether nothing happens until the next key, button, or change of the options.
     pub fn idle(&self) -> bool {
         matches!(self.mind, Mind::Off)
@@ -613,12 +698,12 @@ impl Voice {
     /// The widget was closed. What was said until then is dropped, and only a wake word is still
     /// listened for.
     pub fn hidden(&mut self) -> Vec<Act> {
-        (self.live, self.muted) = (false, false);
+        self.shut();
         self.cancel()
     }
     /// Another microphone was chosen. One that stays on starts again with it.
     pub fn reopen(&mut self) -> Vec<Act> {
-        if !self.microphone || !(self.live || self.options.wake) {
+        if !self.microphone || !(self.live || self.waits()) {
             return vec![];
         }
         let mut acts = self.leave();
@@ -628,7 +713,7 @@ impl Voice {
     }
     /// The user is done speaking, and the last audio is on its way.
     fn finish(&mut self) -> Vec<Act> {
-        let stays = self.live || self.options.wake;
+        let stays = self.live || self.waits();
         let mut acts = vec![];
         if let Mind::Talking(talk) = &mut self.mind
             && talk.stage == Stage::Open
@@ -647,7 +732,8 @@ impl Voice {
     pub fn closed(&mut self, error: Option<String>) -> Vec<Act> {
         if let Some(error) = error {
             let mut acts = self.leave();
-            (self.microphone, self.live, self.muted) = (false, false, false);
+            self.shut();
+            self.microphone = false;
             self.notice = error;
             acts.push(Act::Reveal);
             return acts;
@@ -703,7 +789,11 @@ impl Voice {
                 }
                 continue;
             };
-            let ended = air.heard.speech(0, seen).1 >= BREAK;
+            let end = match self.options.approval {
+                Approval::Phrase if air.asking.is_some() => ANSWER,
+                _ => BREAK,
+            };
+            let ended = air.heard.speech(0, seen).1 >= end;
             let Some(check) = CHECKS.get(air.checks) else {
                 // This stretch is no request. It can go on for hours.
                 if ended {
@@ -985,13 +1075,17 @@ impl Voice {
         }
         let asking = air.asking;
         air.next();
+        let stops = self.busy && phrase::stops(&text.words);
         let mut acts = match (phrase::word(&text.words), asking) {
             (Some(Word::Stop), _) if self.busy => vec![Act::Stop],
-            (Some(Word::No), Some(question)) => vec![Act::Refuse(question)],
-            (Some(Word::Off), _) if self.live => return self.hidden(),
-            (Some(Word::Close), _) if self.live => {
+            (Some(Word::No), Some(question)) => vec![Act::Answer(question, false)],
+            (Some(word @ (Word::Yes | Word::Sure)), Some(question)) if self.answering() => {
+                self.agree(word, question).into_iter().collect()
+            }
+            (Some(word @ (Word::Off | Word::Close)), _) if self.live => {
                 let mut acts = self.hidden();
-                acts.push(Act::Hide);
+                acts.extend(stops.then_some(Act::Stop));
+                acts.extend((word == Word::Close).then_some(Act::Hide));
                 return acts;
             }
             (Some(Word::Unmute), _) if self.muted => {
@@ -1017,19 +1111,21 @@ impl Voice {
         let later = talk.heard.audio[talk.end()..].to_vec();
         // What the user asks for replaces the request that runs before that one may go on.
         let mut acts = vec![];
+        if phrase::stops(&words) {
+            acts.push(Act::Stop);
+        }
         match (talk.own(&words), asking) {
             (Some(Word::Mute), _) => self.muted = self.live,
-            (Some(Word::Stop), _) => acts.push(Act::Stop),
-            (Some(Word::Off), _) => (self.live, self.muted) = (false, false),
+            (Some(Word::Stop), _) => {}
+            (Some(Word::Off), _) => self.shut(),
             (Some(Word::Close), _) => {
-                (self.live, self.muted) = (false, false);
+                self.shut();
                 acts.push(Act::Hide);
             }
             (Some(Word::Enough | Word::Unmute), _) => {}
-            (Some(Word::No), Some(question)) => acts.push(Act::Refuse(question)),
-            // Anyone in the room can say yes, and a recording can too.
-            (Some(Word::Yes), Some(_)) => {
-                self.notice = "Conch takes a yes only as a click. Click Allow once.".into();
+            (Some(Word::No), Some(question)) => acts.push(Act::Answer(question, false)),
+            (Some(word @ (Word::Yes | Word::Sure)), Some(question)) => {
+                acts.extend(self.agree(word, question));
             }
             _ if words.is_empty() => {
                 if by == By::Hand {

@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { EMPTY, SILENT, Widget } from "./Widget";
 import type { Board, Sight } from "./types";
@@ -24,14 +25,23 @@ vi.mock("@tauri-apps/api/event", () => ({
   ),
 }));
 let board: Board = EMPTY;
+let linger = 0;
 beforeEach(() => {
   board = EMPTY;
+  linger = 0;
   ipc.mockReset();
   ipc.mockImplementation(async (name: string) =>
-    name === "computer_state" ? board : undefined,
+    name === "computer_state"
+      ? board
+      : name === "computer_linger"
+        ? linger
+        : undefined,
   );
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 const working: Board = {
   ...EMPTY,
   state: "working",
@@ -174,11 +184,11 @@ it("stops with Escape or the button while it works, and hides otherwise", async 
   await start(working);
   expect(screen.queryByRole("button", { name: "Hide widget" })).toBeNull();
   fireEvent.keyDown(window, { key: "Escape" });
-  fireEvent.click(screen.getByRole("button", { name: "Stop Esc" }));
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   expect(calls("computer_stop")).toHaveLength(2);
   expect(calls("computer_hide")).toHaveLength(0);
   tell({ ...working, state: "stopped" });
-  expect(screen.queryByRole("button", { name: "Stop Esc" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   fireEvent.keyDown(window, { key: "Escape" });
   fireEvent.click(screen.getByRole("button", { name: "Hide widget" }));
   expect(calls("computer_stop")).toHaveLength(2);
@@ -215,17 +225,14 @@ it("gives the window the height of the page once for each height", async () => {
 });
 it("shows the words while the user speaks, and why nothing came of them", async () => {
   await start(EMPTY);
-  expect(screen.getByText(/^Press the shortcut and speak/)).toBeTruthy();
+  expect(screen.getByText(/^Press the shortcut to talk/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Speak" }));
   expect(calls("computer_listen")).toHaveLength(1);
   see({ state: "listening", words: "Open Mail and" });
   expect(status()).toBe("Listening");
   expect(screen.getByText("Open Mail and")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Finish speaking" }));
-  expect(calls("computer_listen")).toHaveLength(2);
-  expect(calls("computer_stop")).toHaveLength(0);
   fireEvent.keyDown(window, { key: "Escape" });
-  fireEvent.click(screen.getByRole("button", { name: "Stop Esc" }));
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   expect(calls("computer_stop")).toHaveLength(2);
   expect(calls("computer_hide")).toHaveLength(0);
   fireEvent.click(screen.getByRole("button", { name: "Hide widget" }));
@@ -234,29 +241,53 @@ it("shows the words while the user speaks, and why nothing came of them", async 
   expect(status()).toBe("Ask Conch");
   expect(screen.getByText("Conch heard no words. Try again.")).toBeTruthy();
 });
-it("offers mute and stop while the mic is open, and keeps the answer", async () => {
+it("has one button, which is the microphone or stops what goes on", async () => {
   await start({ ...EMPTY, state: "done", reply: "Tuesday at 3." });
-  expect(screen.queryByRole("button", { name: "Stop listening" })).toBeNull();
+  const only = () => {
+    const form = within(entry().form!);
+    expect(form.getAllByRole("button")).toHaveLength(1);
+    const button = form.getByRole("button");
+    expect(button.textContent).toBe("");
+    return button;
+  };
+  expect(only().getAttribute("aria-label")).toBe("Speak");
   see({ open: true, state: "live" });
   expect(screen.getByText("Tuesday at 3.")).toBeTruthy();
   expect(status()).toBe("Done");
-  fireEvent.click(screen.getByRole("button", { name: "Mute" }));
-  expect(calls("computer_listen")).toHaveLength(1);
-  see({ open: true, state: "muted" });
-  expect(screen.getByText(/^Muted\. Conch sends nothing/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Unmute" }));
-  expect(calls("computer_listen")).toHaveLength(2);
-  fireEvent.click(screen.getByRole("button", { name: "Stop listening" }));
+  expect(only().getAttribute("aria-label")).toBe("Stop listening");
+  fireEvent.click(only());
   expect(calls("computer_mic_off")).toHaveLength(1);
-  // While the user speaks, Stop does what Escape does, and the mic stays open.
+  // While the user speaks or Conch works, it does what Escape does, and the mic stays open.
   see({ open: true, state: "listening" });
-  fireEvent.click(screen.getByRole("button", { name: "Stop Esc" }));
-  expect(calls("computer_stop")).toHaveLength(1);
-  expect(calls("computer_mic_off")).toHaveLength(1);
+  fireEvent.click(only());
   see({ open: true, state: "live" });
+  tell(working);
+  expect(only().getAttribute("aria-label")).toBe("Stop");
+  fireEvent.click(only());
+  expect(calls("computer_stop")).toHaveLength(2);
+  expect(calls("computer_mic_off")).toHaveLength(1);
+  tell({ ...EMPTY, state: "done" });
   // With nothing to stop, Escape closes the widget.
   fireEvent.keyDown(window, { key: "Escape" });
   expect(calls("computer_hide")).toHaveLength(1);
+});
+it("turns a muted microphone on again with its button", async () => {
+  await start(EMPTY);
+  see({ open: true, state: "muted" });
+  expect(screen.getByText(/^Muted\./)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Unmute" }));
+  expect(calls("computer_listen")).toHaveLength(1);
+  expect(calls("computer_mic_off")).toHaveLength(0);
+});
+it("keeps stop beside send while the user types to interrupt", async () => {
+  await start(working);
+  type("no, to Robin");
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(calls("computer_stop")).toHaveLength(1);
+  expect(entry().value).toBe("no, to Robin");
+  fireEvent.click(screen.getByRole("button", { name: "Send request" }));
+  fireEvent.submit(entry().form!);
+  expect(calls("computer_submit")).toContainEqual({ request: "no, to Robin" });
 });
 it("says how to begin: with the wake word, by speaking, or by the shortcut", async () => {
   await start(EMPTY);
@@ -272,6 +303,18 @@ it("leaves the keyboard to the app that an answer is about", async () => {
   fireEvent.click(allow);
   expect(document.activeElement).not.toBe(entry());
 });
+it("tells what to say only while a spoken yes counts", async () => {
+  await start(asking);
+  expect(screen.queryByText(/Or say/)).toBeNull();
+  see({ state: "waiting", yes: "yes, approve it" });
+  expect(screen.getByText('Or say "yes, approve it".')).toBeTruthy();
+  // A yes that was not enough brings a note that says the same.
+  see({ state: "waiting", yes: "yes, approve it", notice: "Say more." });
+  expect(screen.queryByText(/Or say/)).toBeNull();
+  see({ state: "waiting", yes: "yes, approve it" });
+  tell(working);
+  expect(screen.queryByText(/Or say/)).toBeNull();
+});
 it("keeps a question on screen with its buttons while the user speaks", async () => {
   await start(asking);
   see({ state: "listening", words: "no" });
@@ -280,9 +323,60 @@ it("keeps a question on screen with its buttons while the user speaks", async ()
 it("stops a spoken answer with Escape or the button", async () => {
   await start({ ...EMPTY, state: "done", reply: "Maya asked to meet." });
   act(() => heard.get("computer-talking")!({ payload: true }));
-  fireEvent.click(screen.getByRole("button", { name: "Stop Esc" }));
+  fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   fireEvent.keyDown(window, { key: "Escape" });
   expect(calls("computer_stop")).toHaveLength(2);
   act(() => heard.get("computer-talking")!({ payload: false }));
-  expect(screen.queryByRole("button", { name: "Stop Esc" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+});
+/** Lets time pass, with what it sets off. */
+const pass = (seconds: number) =>
+  act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
+it("clears an answer after the time in the settings", async () => {
+  await start(working);
+  vi.useFakeTimers();
+  linger = 30;
+  tell({ ...EMPTY, state: "done", reply: "Tuesday." });
+  await pass(29);
+  expect(calls("computer_clear")).toHaveLength(0);
+  await pass(2);
+  expect(calls("computer_clear")).toHaveLength(1);
+  // Each answer has its own time, and a task has none.
+  tell({ ...EMPTY, state: "done", reply: "Wednesday." });
+  await pass(20);
+  tell(working);
+  await pass(60);
+  expect(calls("computer_clear")).toHaveLength(1);
+  linger = 0;
+  tell({ ...EMPTY, state: "failed", reply: "No network" });
+  await pass(3600);
+  expect(calls("computer_clear")).toHaveLength(1);
+});
+it("keeps an answer while the user reads, types, or hears it", async () => {
+  await start(working);
+  vi.useFakeTimers();
+  linger = 15;
+  tell({ ...EMPTY, state: "done", reply: "Tuesday." });
+  const widget = screen.getByRole("region", { name: "Conch computer use" });
+  const holds: [() => void, () => void][] = [
+    [
+      () => fireEvent.pointerEnter(widget),
+      () => fireEvent.pointerLeave(widget),
+    ],
+    [() => type("and"), () => type("")],
+    [
+      () => act(() => heard.get("computer-talking")!({ payload: true })),
+      () => act(() => heard.get("computer-talking")!({ payload: false })),
+    ],
+    [() => see({ open: true, state: "listening" }), () => see({})],
+  ];
+  for (const [hold, release] of holds) {
+    hold();
+    await pass(60);
+    expect(calls("computer_clear")).toHaveLength(0);
+    release();
+    await pass(5);
+  }
+  await pass(11);
+  expect(calls("computer_clear")).toHaveLength(1);
 });

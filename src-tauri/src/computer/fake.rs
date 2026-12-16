@@ -36,11 +36,23 @@ pub struct Fake {
     pub media: Arc<Mutex<Vec<String>>>,
     /// How many the user chose with a slider in the mail window.
     pub quantity: Arc<Mutex<Option<u32>>>,
+    /// How long the app has worked, in seconds, which it shows.
+    pub clock: Arc<Mutex<Option<u32>>>,
+    /// The lines of a log above everything else. A new one moves the others up.
+    pub log: Arc<Mutex<Vec<String>>>,
+    /// A plain text in the mail window, such as a price.
+    pub text: Arc<Mutex<String>>,
     /// The apps that play sound.
     pub players: Arc<Mutex<Vec<String>>>,
     reads: u32,
 }
 
+/// The number of the element without the lines of the log before it.
+fn place(token: &str) -> Option<String> {
+    let (snapshot, id) = token.split_once(':')?;
+    let first: u32 = snapshot.split_once('+')?.1.parse().ok()?;
+    Some((id.parse::<u32>().ok()?.checked_sub(first)?).to_string())
+}
 impl Desktop for Fake {
     fn windows(&mut self) -> Result<Vec<Window>, String> {
         *self.looks.lock().unwrap() += 1;
@@ -129,6 +141,23 @@ impl Desktop for Fake {
         if let Some(quantity) = &quantity {
             elements.push(("AXSlider", "Quantity", quantity));
         }
+        let worked;
+        let clock = *self.clock.lock().unwrap();
+        if let Some(seconds) = clock {
+            worked = format!("Working for {}m {}s", seconds / 60, seconds % 60);
+            elements.push(("AXStaticText", "", &worked));
+        }
+        let text = self.text.lock().unwrap().clone();
+        if !text.is_empty() {
+            elements.push(("AXStaticText", "", &text));
+        }
+        let log = self.log.lock().unwrap().clone();
+        for line in &log {
+            elements.insert(0, ("AXStaticText", "", line));
+        }
+        // The other elements keep their places and get other numbers.
+        let first = log.len();
+        view.snapshot = format!("{}+{first}", view.snapshot);
         for (id, (role, label, value)) in elements.into_iter().enumerate() {
             view.tree
                 .push_str(&format!("- [{id}] {role} \"{label}\" = \"{value}\"\n"));
@@ -140,7 +169,11 @@ impl Desktop for Fake {
                 // The fourth element is below the visible part of the window.
                 frame: Frame {
                     x: 120.0 + mail.moved,
-                    y: 60.0 + 250.0 * id as f64,
+                    y: if id < first {
+                        40.0 - 20.0 * id as f64
+                    } else {
+                        60.0 + 250.0 * (id - first) as f64
+                    },
                     width: 100.0,
                     height: 20.0,
                 },
@@ -174,7 +207,7 @@ impl Desktop for Fake {
         if !mail.broken.is_empty() {
             return Err(mail.broken.clone());
         }
-        match (mail.composing, token.split(':').nth(1)) {
+        match (mail.composing, place(token).as_deref()) {
             (false, Some("1")) => mail.composing = true,
             (true, Some("1")) => {
                 let message = format!("{}: {}", mail.recipient, mail.body);
@@ -195,7 +228,7 @@ impl Desktop for Fake {
     ) -> Result<String, String> {
         std::thread::sleep(Duration::from_millis(20));
         let mut mail = self.mail.lock().unwrap();
-        match token.split(':').nth(1) {
+        match place(token).as_deref() {
             Some("2") => mail.recipient.push_str(text),
             Some("3") => mail.body.push_str(text),
             _ => return Err("no text field has focus".into()),
@@ -204,7 +237,7 @@ impl Desktop for Fake {
     }
     fn set(&mut self, token: &str, text: &str) -> Result<String, String> {
         let mut mail = self.mail.lock().unwrap();
-        if token.ends_with(":2") {
+        if place(token).as_deref() == Some("2") {
             mail.recipient = text.into()
         } else {
             mail.body = text.into()

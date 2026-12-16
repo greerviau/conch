@@ -2,10 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Controls, useChoices } from "./ComputerControls";
-import { EMPTY, WidgetView } from "./Widget";
 import { Check, Close, Lock, Plus } from "./icons";
 import { PageHead, Row, Scroll, SubPages, Toggle } from "./ui";
-import type { Access, Board, Choices, ComputerUse, Needs, View } from "./types";
+import type { Access, Choices, ComputerUse, Needs, View } from "./types";
 
 const TABS = ["Setup", "Controls", "Permissions"] as const;
 /** How often the page looks for a permission that is still missing, in milliseconds. */
@@ -17,46 +16,10 @@ const ACCESS: [Access, string][] = [
   ["every", "Every action"],
   ["blocked", "Blocked"],
 ];
-
-const mail = { app: "Mail", window: "Saturday sail" };
-const SAMPLES: [string, Board][] = [
-  ["Ready", EMPTY],
-  [
-    "Working",
-    {
-      ...EMPTY,
-      state: "working",
-      app: "Mail",
-      steps: [
-        { text: "Open Mail", state: "done" },
-        { text: "Press Reply", state: "done" },
-        { text: 'Type "7:30 works. See you there."', state: "running" },
-      ],
-    },
-  ],
-  [
-    "Asking",
-    {
-      ...EMPTY,
-      state: "working",
-      app: "Mail",
-      question: {
-        number: 1,
-        step: "Press Send",
-        reason: "send",
-        ...mail,
-        fields: [
-          "To: robin@example.test",
-          "Message: 7:30 works. See you there.",
-        ],
-        partial: false,
-      },
-    },
-  ],
-  [
-    "Answer",
-    { ...EMPTY, state: "done", reply: "Robin asked to meet at 7:30." },
-  ],
+const APPROVAL: [ComputerUse["approval"], string][] = [
+  ["click", "Click only"],
+  ["phrase", 'Click or "yes, approve it"'],
+  ["yes", 'Click or "yes"'],
 ];
 
 /** One check of a choice at a time, also when the page closes and opens: a slow driver would
@@ -74,18 +37,15 @@ function readNeeds(key: string, assistant: string, hermes: string) {
 const ASSISTANTS = {
   claude: {
     name: "Claude Code",
-    sends:
-      "Sends your request, window text, and sometimes a picture of the window to Anthropic, under your account.",
+    sends: "Sends window text and pictures to Anthropic.",
   },
   codex: {
     name: "Codex",
-    sends:
-      "Sends your request, window text, and sometimes a picture of the window to OpenAI, under your account.",
+    sends: "Sends window text and pictures to OpenAI.",
   },
   hermes: {
     name: "Hermes",
-    sends:
-      "Sends your request, window text, and sometimes a picture of the window to your Hermes server. If Hermes uses a local model, they go no further.",
+    sends: "Sends window text and pictures to your Hermes server.",
   },
 };
 
@@ -186,50 +146,45 @@ export function ComputerUsePage({
           />
         </div>
       </PageHead>
-      <div className="computer">
-        <div className="computer-settings">
-          <SubPages
-            label="Computer use pages"
-            names={TABS}
-            value={tab}
-            onChange={setTab}
+      <SubPages
+        label="Computer use pages"
+        names={TABS}
+        value={tab}
+        onChange={setTab}
+      />
+      <Scroll key={tab}>
+        {tab === "Setup" && (
+          <Setup
+            view={view}
+            draft={draft}
+            choices={choices}
+            unsaved={unsaved}
+            onChange={onChange}
+            needs={needs}
+            unknown={unknown}
+            check={check}
+            command={command}
+            enabled={enabled}
+            ready={ready}
+            busy={busy}
+            onEnable={() => void enable(true)}
           />
-          <Scroll key={tab}>
-            {tab === "Setup" && (
-              <Setup
-                view={view}
-                draft={draft}
-                choices={choices}
-                unsaved={unsaved}
-                onChange={onChange}
-                needs={needs}
-                unknown={unknown}
-                check={check}
-                command={command}
-                enabled={enabled}
-                ready={ready}
-                busy={busy}
-                onEnable={() => void enable(true)}
-              />
-            )}
-            {tab === "Controls" && (
-              <Controls
-                shortcut={shortcut}
-                draft={draft}
-                choices={choices}
-                onChoices={readChoices}
-                onChange={onChange}
-                command={command}
-                onCapture={onCapture}
-              />
-            )}
-            {tab === "Permissions" && (
-              <Permissions draft={draft} onChange={onChange} />
-            )}
-          </Scroll>
-        </div>
-        <Sample />
-      </div>
+        )}
+        {tab === "Controls" && (
+          <Controls
+            shortcut={shortcut}
+            draft={draft}
+            choices={choices}
+            onChoices={readChoices}
+            onChange={onChange}
+            command={command}
+            onCapture={onCapture}
+          />
+        )}
+        {tab === "Permissions" && (
+          <Permissions draft={draft} onChange={onChange} />
+        )}
+      </Scroll>
     </>
   );
 }
@@ -306,10 +261,11 @@ function Setup({
     );
   return (
     <>
-      <p className="intro">
-        Ask Conch to work in your apps. It asks you before it sends, deletes, or
-        pays.
-      </p>
+      {!enabled && (
+        <p className="intro">
+          Conch works in your apps, and asks before it sends, deletes, or pays.
+        </p>
+      )}
       {unknown && (
         <p className="actions" role="alert">
           <span className="error">Conch could not check what is missing.</span>
@@ -318,7 +274,7 @@ function Setup({
       )}
       <h2>Assistant</h2>
       <div className="rows">
-        <Row title="Who does the work" note={ASSISTANTS[draft.assistant].sends}>
+        <Row title="App" note={ASSISTANTS[draft.assistant].sends}>
           <select
             aria-label="Assistant"
             value={draft.assistant}
@@ -338,7 +294,7 @@ function Setup({
         {draft.assistant === "hermes" && (
           <Row
             title="Server address"
-            note="Conch reads the key from HERMES_API_KEY in your shell profile and never saves it. What Hermes does on its own server, such as controlling your home, does not pass the checks of Conch. Hermes asks for those itself."
+            note="Set HERMES_API_KEY in your shell profile. Conch cannot check what Hermes does on its own server."
           >
             <input
               type="text"
@@ -350,7 +306,7 @@ function Setup({
           </Row>
         )}
         {models && (
-          <Row title="Model" note="A larger model makes fewer mistakes.">
+          <Row title="Model">
             <select
               aria-label="Computer use model"
               value={draft[models.field]}
@@ -378,11 +334,8 @@ function Setup({
         </Row>
       </div>
       <h2>Your context</h2>
-      <p className="note">
-        Tell the assistant about yourself and how you work. It gets this with
-        every request.
-      </p>
       <textarea
+        className="context"
         aria-label="Your context"
         placeholder="I read mail in Gmail in Brave. My calendar is Google Calendar. Sam is my sister."
         maxLength={CONTEXT}
@@ -395,7 +348,7 @@ function Setup({
           title="Cua Driver"
           note={
             percent === undefined
-              ? "The free app that reads windows and clicks for Conch. It has its own permissions."
+              ? "The separate app that reads windows and clicks for Conch."
               : percent < 100
                 ? `Downloading, ${percent}%`
                 : "Checking and installing"
@@ -412,13 +365,10 @@ function Setup({
             </button>
           )}
         </Row>
-        <Row title="Accessibility" note="Lets Cua Driver click and type.">
+        <Row title="Accessibility">
           {access(needs?.accessibility, "Accessibility")}
         </Row>
-        <Row
-          title="Screen Recording"
-          note="Lets Cua Driver see the windows of your apps."
-        >
+        <Row title="Screen Recording">
           {access(needs?.screen, "Screen Recording")}
         </Row>
       </div>
@@ -433,11 +383,7 @@ function Setup({
               Turn on computer use
             </button>
           </p>
-          <p className="note">
-            {unsaved
-              ? "Save your changes before you turn computer use on."
-              : "Computer use is off. Nothing reads your windows until you turn it on and send a request."}
-          </p>
+          {unsaved && <p className="note">Save your changes first.</p>}
         </>
       )}
     </>
@@ -466,23 +412,38 @@ function Permissions({
   return (
     <>
       <h2>Always ask first</h2>
-      <p className="note">
-        Conch asks before it sends, deletes, or pays, and before it opens a web
-        address that could carry what it read to a site you do not know. If the
-        window changes before you answer, it asks again.
-      </p>
+      <div className="rows">
+        <Row title="Sending, deleting, and paying">{locked("Every time")}</Row>
+        <Row title="Password managers and Conch">{locked("Blocked")}</Row>
+        <Row title="Terminal, editors, and System Settings">
+          {locked("Every action")}
+        </Row>
+      </div>
+      <h2>Approvals</h2>
       <div className="rows">
         <Row
-          title="Password managers"
-          note="Conch never reads them, and never types in a password field."
+          title="Approve with"
+          note={
+            draft.approval === "click"
+              ? undefined
+              : "The mic turns on when Conch asks. Anyone it hears can approve."
+          }
         >
-          {locked("Blocked")}
-        </Row>
-        <Row
-          title="Terminal, editors, and System Settings"
-          note="They can run commands or change your Mac."
-        >
-          {locked("Every action")}
+          <select
+            aria-label="Approve with"
+            value={draft.approval}
+            onChange={(e) =>
+              onChange({
+                approval: e.target.value as ComputerUse["approval"],
+              })
+            }
+          >
+            {APPROVAL.map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
         </Row>
       </div>
       <h2>Other apps</h2>
@@ -558,34 +519,6 @@ function Permissions({
           Restrict app
         </button>
       </form>
-      <p className="note">A rule can only make access stricter.</p>
     </>
-  );
-}
-
-/** Shows what the widget looks like, with made-up requests and no effect. */
-function Sample() {
-  const [name, setName] = useState(SAMPLES[1][0]);
-  const board = SAMPLES.find(([sample]) => sample === name)![1];
-  return (
-    <section className="sample" aria-label="Widget preview">
-      <h2>Widget preview</h2>
-      <div className="stage" inert>
-        <WidgetView board={board} />
-      </div>
-      <div className="segmented" role="group" aria-label="Preview">
-        {SAMPLES.map(([sample]) => (
-          <button
-            key={sample}
-            className={sample === name ? "on" : ""}
-            aria-pressed={sample === name}
-            onClick={() => setName(sample)}
-          >
-            {sample}
-          </button>
-        ))}
-      </div>
-      <p className="note">A sample. No apps are connected.</p>
-    </section>
   );
 }

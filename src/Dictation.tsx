@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { profileSummary } from "./Profiles";
 import { shortcutLabel } from "./Setup";
-import { Mic, Sliders, Stop } from "./icons";
-import { PageHead, Scroll } from "./ui";
+import { Mic, Stop } from "./icons";
+import { Scroll } from "./ui";
 import {
   activeProfile,
   folderName,
@@ -33,9 +33,6 @@ export function Dictation({
   command,
   onProfile,
   onContext,
-  onEditProfiles,
-  returned,
-  onSettings,
   onLogs,
 }: {
   view: View;
@@ -54,10 +51,6 @@ export function Dictation({
   onProfile: (id: string) => void;
   /** Adds a repository to the context of the active profile, or removes it, and saves that. */
   onContext: (repository: string, on: boolean) => void;
-  onEditProfiles: () => void;
-  /** Whether the page opened from Back to Dictation, so Edit profiles takes focus. */
-  returned: boolean;
-  onSettings: () => void;
   onLogs: () => void;
 }) {
   const profile = activeProfile(view.settings);
@@ -112,12 +105,6 @@ export function Dictation({
   );
   return (
     <>
-      <PageHead title="Dictation">
-        <button className="ghost" onClick={onSettings}>
-          <Sliders size={16} />
-          Recording settings
-        </button>
-      </PageHead>
       <section className="recorder" aria-label="Recorder">
         <div>
           <h2>{title}</h2>
@@ -166,9 +153,6 @@ export function Dictation({
           <b>{profileSummary(profile, view.models)}</b>
           <p className="note">{destination(profile, view.assistants)}</p>
         </div>
-        <button className="link" autoFocus={returned} onClick={onEditProfiles}>
-          Edit profiles
-        </button>
         {repositories.length > 0 && (
           <div className="chips" role="group" aria-label="Repository context">
             <span className="note">Context</span>
