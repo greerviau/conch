@@ -335,6 +335,13 @@ pub fn answer(
         onscreen: true,
     }
 }
+/// The drawings over a window, with their notes.
+pub fn over(app: &AppHandle, window: i64) -> Vec<u64> {
+    let state = app.state::<Marks>();
+    let shown = state.0.locked();
+    let over = |sheet: &&Sheet| sheet.over.is_some_and(|(it, _)| it == window);
+    shown.sheets.iter().filter(over).map(|it| it.id).collect()
+}
 pub fn clear(app: &AppHandle) {
     let state = app.state::<Marks>();
     let any = state.0.locked().remove(|_| true);

@@ -332,6 +332,12 @@ Clicks go through everything that Conch shows on the screen. A click or a scroll
 Speak answers is off by default. Conch then also says what it shows. The voices come from Supertonic 3, which runs on this Mac after a download of about 400 MB. It uses about 500 MB of memory while it speaks and for two minutes afterwards. Quality trades the wait before the first word for a better voice. The macOS voice needs no download, and Conch uses it until the other one is there.
 Conch speaks the first 1,200 characters of an answer.
 
+### Screenshots
+
+Say "screenshot this window" or "screenshot the whole screen", and Conch copies the picture to the clipboard. Ask for a file too, and it goes where macOS puts your screenshots, which is the desktop unless you chose another folder.
+The widget and answers are never in it. Drawings and their notes are there when you ask for them, such as "circle the Export button and screenshot it with the circle".
+The whole screen means the main one. Conch takes no picture of a blocked app, and none of the whole screen while a blocked app shows on it. It asks first only where every action does.
+
 ### Memory
 
 With Remember things, off by default, Conch keeps what you ask it to remember, such as "remember that I take the 9:10", and the assistant gets it with every later request. The widget shows what it remembered, with Undo.

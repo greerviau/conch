@@ -555,6 +555,14 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
             }
         };
     }
+    if kind == "screenshot" {
+        // The whole screen belongs to no app, so the rule for all of them counts.
+        return match rules.access(app) {
+            Access::Blocked => Refuse(off_limits(app)),
+            Access::Every => Ask("take a screenshot".into()),
+            Access::Sensitive | Access::Free => Allow,
+        };
+    }
     if rules.blocked(app) {
         return Refuse(off_limits(app));
     }

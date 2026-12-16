@@ -31,7 +31,8 @@ While the mic is kept open, the text of everything that it hears goes to the ass
 Judge speech with Jev is off by default. It sends the text of what you say to Conch, of what a kept-open mic hears, and of your last request to TypeSafe. What Jev judges as not meant for Conch does not reach the assistant. Your last request is forgotten with the conversation, after 10 minutes or when you turn computer use off.
 Conch downloads two models of openWakeWord from GitHub when you add your first `.onnx` file. The file stays on this Mac.
 Spoken answers are made on this Mac. Conch downloads the voice from Hugging Face only when you click Download.
-Conch saves no request, window text, picture, or answer, and its log holds only how a request ended, its number of steps, and its duration.
+A screenshot that you ask for goes to the clipboard, and into a file only when you ask for one. The assistant does not get that picture.
+Conch saves no request, window text, or answer, no other picture, and its log holds only how a request ended, its number of steps, and its duration.
 Cua Driver runs on this Mac. Conch starts it with its usage reports turned off and downloads it from GitHub only when you click Download.
 
 Conch asks GitHub for the newest release's manifest shortly after launch and then every 24 hours.

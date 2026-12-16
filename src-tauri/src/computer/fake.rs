@@ -2,6 +2,7 @@
 
 use super::desktop::{Desktop, View, Window};
 use super::safety::{Frame, Row};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -312,6 +313,11 @@ impl Desktop for Fake {
         let drag = format!("drag {},{} to {},{}", from.0, from.1, to.0, to.1);
         self.acts.lock().unwrap().push(drag);
         Ok("ok".into())
+    }
+    fn picture(&mut self, window: Option<&Window>, _: &Path) -> Result<(), String> {
+        let what = window.map_or("the screen".into(), |window| window.id.to_string());
+        self.acts.lock().unwrap().push(format!("picture of {what}"));
+        Ok(())
     }
     fn place(&mut self, window: &Window, to: &Frame) -> Result<String, String> {
         let place = format!(

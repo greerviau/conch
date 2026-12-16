@@ -7,6 +7,7 @@ use super::{
     ink::{self, Stroke},
     memory,
     safety::{self, Frame, Rules, Scene, Verdict},
+    shot,
 };
 use crate::lock::Locked;
 use crate::log;
@@ -15,6 +16,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -243,6 +245,24 @@ type Keep = dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync;
 type Draw = dyn Fn(Option<Mark>, &dyn Fn() -> bool) -> Result<bool, String> + Send + Sync;
 /// Shows the last words of a request over the window that they are about, while it still runs.
 type Tell = dyn Fn(Option<&Window>, &str, &dyn Fn() -> bool) -> Answer + Send + Sync;
+/// A picture that the user asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shot {
+    /// The window that it shows, or nothing for the whole main screen.
+    pub window: Option<Window>,
+    /// Whether the drawings of Conch stay in it.
+    pub marks: bool,
+    /// Whether it also goes into a file.
+    pub file: bool,
+}
+/// Takes a picture with the function that writes it into a file, and returns where it went.
+type Shoot = dyn Fn(
+        &Shot,
+        &mut dyn FnMut(&Path) -> Result<(), String>,
+        &dyn Fn() -> bool,
+    ) -> Result<String, String>
+    + Send
+    + Sync;
 /// What the agent needs from the rest of Conch.
 pub struct Host {
     pub report: Box<dyn Fn(Event) + Send + Sync>,
@@ -256,6 +276,8 @@ pub struct Host {
     /// Shows the last words of a request on the screen, over the window they are about. Without
     /// words, what the notes say is the answer.
     pub answer: Box<Tell>,
+    /// Puts a picture on the clipboard, and into a file when the user wants one.
+    pub shoot: Box<Shoot>,
     /// What the user asked Conch to remember, or nothing while that is off.
     pub memory: Box<dyn Fn() -> Vec<String> + Send + Sync>,
     /// Remembers one more thing, or tells why it cannot.
@@ -311,8 +333,12 @@ const INTERRUPTION: &str = "The user interrupted the previous task. It stopped a
 const ENDED: &str = "The user stopped the previous task or said no to it. Do not go on with it unless they ask for that. It stopped after:\n";
 
 /// The local day and time, such as "Tuesday, December 15 2026, 19:08".
-#[cfg(unix)]
 fn now() -> Option<String> {
+    time(c"%A, %B %d %Y, %H:%M")
+}
+/// The local time in a form of `strftime`.
+#[cfg(unix)]
+pub fn time(form: &std::ffi::CStr) -> Option<String> {
     let mut text = [0u8; 80];
     let length = unsafe {
         let seconds = libc::time(std::ptr::null_mut());
@@ -320,13 +346,12 @@ fn now() -> Option<String> {
         if libc::localtime_r(&seconds, &mut parts).is_null() {
             return None;
         }
-        let form = c"%A, %B %d %Y, %H:%M";
         libc::strftime(text.as_mut_ptr().cast(), text.len(), form.as_ptr(), &parts)
     };
     Some(String::from_utf8_lossy(&text[..length]).into_owned())
 }
 #[cfg(not(unix))]
-fn now() -> Option<String> {
+pub fn time(_: &std::ffi::CStr) -> Option<String> {
     None
 }
 
@@ -460,8 +485,9 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             self.idle(epoch);
             return;
         }
-        // Words for someone else leave the drawings alone.
-        if said != Said::Overheard {
+        // Words for someone else leave the drawings alone, and a screenshot can be of them.
+        let old = said != Said::Overheard && shot::wanted(request);
+        if said != Said::Overheard && !old {
             let _ = (self.host.draw)(None, &|| true);
         }
         let mut note = String::new();
@@ -550,6 +576,8 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         task: bool,
     ) -> Result<Next, String> {
         let mut image = false;
+        // Whether the drawings of an earlier request are still there.
+        let mut old = said != Said::Overheard && shot::wanted(request);
         for _ in 0..ROUNDS {
             // Nothing is read or sent while the user types or dictates.
             if clear(&self.control, &self.host, epoch).is_none() {
@@ -593,6 +621,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     players: None,
                     opener: None,
                     acted: false,
+                    old: &mut old,
                     request,
                     epoch,
                     said,
@@ -780,6 +809,8 @@ struct Hands<'a, D: Desktop> {
     opener: Option<String>,
     /// Whether an action ran since `shown`, which can explain a difference from it.
     acted: bool,
+    /// Whether the drawings of an earlier request are still there for a screenshot.
+    old: &'a mut bool,
     request: &'a str,
     epoch: u64,
     said: Said,
@@ -911,7 +942,10 @@ impl<D: Desktop> Hands<'_, D> {
             };
         }
         let rules = (self.host.rules)();
-        let elsewhere = matches!(kind.as_str(), "open" | "window" | "media" | "arrange");
+        let elsewhere = matches!(
+            kind.as_str(),
+            "open" | "window" | "media" | "arrange" | "screenshot"
+        );
         if self.stale
             && !elsewhere
             && let Err(error) = self.refresh(&rules)
@@ -969,10 +1003,26 @@ impl<D: Desktop> Hands<'_, D> {
         } else {
             None
         };
+        let shot = if kind == "screenshot" {
+            match self.shot(&action, &rules) {
+                Ok(shot) => Some(shot),
+                Err(problem) => {
+                    result("NOT DONE", &problem);
+                    return Next::Look { image: false };
+                }
+            }
+        } else {
+            None
+        };
         let onto = ends.as_ref().and_then(|ends| ends.onto.as_ref());
-        let step = match &moves {
-            Some(moves) => moves.name(),
-            None => describe(
+        let step = match (&moves, &shot) {
+            (Some(moves), _) => moves.name(),
+            (_, Some(shot)) => {
+                let window = shot.window.as_ref();
+                let what = window.map_or("the screen", |window| &window.app);
+                format!("Take a screenshot of {what}")
+            }
+            _ => describe(
                 &action,
                 row.as_ref().map(safety::Row::name),
                 onto.map(safety::Row::name),
@@ -983,10 +1033,14 @@ impl<D: Desktop> Hands<'_, D> {
             // The marks show how things are, and this can change them.
             let _ = (self.host.draw)(None, &|| true);
         }
-        let (app, title) = moves
-            .as_ref()
-            .map(|moves| &moves.window)
-            .or(self.target.as_ref())
+        // The window that the action is for as a whole.
+        let whole = match (&moves, &shot) {
+            (Some(moves), _) => Some(&moves.window),
+            (_, Some(shot)) => shot.window.as_ref(),
+            _ => None,
+        };
+        let (app, title) = whole
+            .or(self.target.as_ref().filter(|_| shot.is_none()))
             .map(|window| (window.app.clone(), window.title.clone()))
             .unwrap_or_default();
         self.players = if kind == "media" {
@@ -1024,8 +1078,8 @@ impl<D: Desktop> Hands<'_, D> {
                 return Next::Done;
             }
             Verdict::Ask(reason) => {
-                let aim = match &moves {
-                    Some(moves) => Aim::Window(&moves.window),
+                let aim = match whole {
+                    Some(window) => Aim::Window(window),
                     None if elsewhere => Aim::Elsewhere,
                     None => Aim::Target(row.as_ref().map(|row| row.id)),
                 };
@@ -1034,13 +1088,14 @@ impl<D: Desktop> Hands<'_, D> {
                 }
             }
         }
-        if !draws {
+        if !draws && shot.is_none() {
             (self.stale, self.acted) = (true, true);
         }
         self.tell(Event::App(if elsewhere { String::new() } else { app }));
-        let outcome = match (moves, ends) {
-            (Some(moves), _) => self.arrange(&moves, &rules),
-            (_, Some(ends)) => self.drag(&action, &ends, &rules),
+        let outcome = match (moves, ends, shot) {
+            (_, _, Some(shot)) => self.shoot(&shot, &rules),
+            (Some(moves), ..) => self.arrange(&moves, &rules),
+            (_, Some(ends), _) => self.drag(&action, &ends, &rules),
             _ => self.act(&kind, &action, row.as_ref().map(|row| row.id), &rules),
         };
         match outcome {
@@ -1087,6 +1142,43 @@ impl<D: Desktop> Hands<'_, D> {
             }
         }
     }
+    /// The picture that a `screenshot` asks for.
+    fn shot(&mut self, action: &Value, rules: &Rules) -> Result<Shot, String> {
+        let window = match (action["of"].as_str(), action["window"].as_i64()) {
+            (Some("screen"), _) => None,
+            (_, Some(id)) => Some(id),
+            _ => Some(self.target.as_ref().ok_or("no window is open")?.id),
+        };
+        Ok(Shot {
+            window: window.map(|id| self.open_window(id, rules)).transpose()?,
+            marks: action["drawings"] == true,
+            file: action["file"] == true,
+        })
+    }
+    fn shoot(&mut self, shot: &Shot, rules: &Rules) -> Result<String, String> {
+        if shot.window.is_none() {
+            let screens = self.desktop.screens();
+            let main = screens.first().ok_or("there is no screen")?;
+            let shows = |window: &&Window| ink::shared(&window.bounds, main) > 0.0;
+            let windows = self.desktop.windows()?;
+            let mut shown = windows.iter().filter(shows);
+            if let Some(window) = shown.find(|window| rules.blocked(&window.app)) {
+                return Err(shot::in_view(&window.app));
+            }
+        }
+        self.ready(rules)?;
+        let (control, host, epoch) = (self.control, self.host, self.epoch);
+        let desktop = &mut *self.desktop;
+        let mut take = |file: &Path| desktop.picture(shot.window.as_ref(), file);
+        (host.shoot)(shot, &mut take, &|| control.current(epoch))
+    }
+    /// A window that is open and not blocked.
+    fn open_window(&mut self, id: i64, rules: &Rules) -> Result<Window, String> {
+        let windows = self.desktop.windows()?.into_iter();
+        let mut windows = windows.filter(|window| !rules.blocked(&window.app));
+        let found = windows.find(|window| window.id == id);
+        found.ok_or("no such window".into())
+    }
     /// Puts the window where `moves` says, unless the user uses the mouse in it.
     fn arrange(&mut self, moves: &Moves, rules: &Rules) -> Result<String, String> {
         let pid = moves.window.pid;
@@ -1107,11 +1199,7 @@ impl<D: Desktop> Hands<'_, D> {
             Some(id) => id,
             None => self.target.as_ref().ok_or("no window is open")?.id,
         };
-        let window = self.desktop.windows()?.into_iter();
-        let window = window
-            .filter(|window| !rules.blocked(&window.app))
-            .find(|window| window.id == id)
-            .ok_or("no such window")?;
+        let window = self.open_window(id, rules)?;
         let screens = self.desktop.screens();
         let now = on(&window.bounds, &screens).ok_or("no such screen")?;
         let screen = match action["screen"].as_u64() {
@@ -1414,12 +1502,7 @@ impl<D: Desktop> Hands<'_, D> {
             return self.open(action, rules);
         }
         if kind == "window" {
-            let id = action["id"].as_i64().unwrap_or_default();
-            let mut windows = self.desktop.windows()?.into_iter();
-            let window = windows
-                .find(|window| window.id == id)
-                .filter(|window| !rules.blocked(&window.app))
-                .ok_or("no such window")?;
+            let window = self.open_window(action["id"].as_i64().unwrap_or_default(), rules)?;
             self.ready(rules)?;
             // Some windows refuse, and the app works behind the others too.
             let _ = self.desktop.raise(&window);
@@ -1573,6 +1656,9 @@ impl<D: Desktop> Hands<'_, D> {
                 .map(|r| r.frame)
                 .collect(),
         };
+        if std::mem::take(self.old) {
+            let _ = (self.host.draw)(None, &|| true);
+        }
         if !(self.host.draw)(Some(mark.clone()), &|| self.alive())? {
             self.ready(rules)?;
             self.desktop.raise(window)?;

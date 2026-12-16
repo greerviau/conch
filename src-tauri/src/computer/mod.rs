@@ -22,6 +22,7 @@ pub mod marks;
 mod memory;
 pub mod phrase;
 pub mod safety;
+mod shot;
 pub mod speech;
 pub mod voice;
 pub mod wake;
@@ -696,7 +697,7 @@ pub fn setup(app: &AppHandle) {
     std::thread::spawn(move || {
         let (heard, ruled, busy) = (handle.clone(), handle.clone(), handle.clone());
         let (drawn, answered, owned) = (handle.clone(), handle.clone(), handle.clone());
-        let (known, remembered) = (handle.clone(), handle.clone());
+        let (known, remembered, shooting) = (handle.clone(), handle.clone(), handle.clone());
         let host = Host {
             report: Box::new(move |event| {
                 let needs_user = heard.state::<Computer>().shows(&event);
@@ -744,6 +745,7 @@ pub fn setup(app: &AppHandle) {
                 let memories = settings.remember.then(|| settings.memories.clone());
                 memories.unwrap_or_default()
             }),
+            shoot: Box::new(move |shot, capture, go| shot::take(&shooting, shot, capture, go)),
             remember: Box::new(move |text| {
                 change(&remembered, |settings| {
                     if settings.remember {
@@ -1311,6 +1313,7 @@ mod tests {
             own: Box::new(|_| Ok(())),
             memory: Box::new(Vec::new),
             remember: Box::new(|text| Ok(Some(text.into()))),
+            shoot: Box::new(|_, _, _| Ok(String::new())),
         };
         let heard = Arc::new(Mutex::new(vec![]));
         let brain = Broken(heard.clone());

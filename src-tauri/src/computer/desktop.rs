@@ -6,6 +6,7 @@ use super::{
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -66,6 +67,8 @@ pub trait Desktop: Send {
         to: (f64, f64),
         go: &dyn Fn() -> bool,
     ) -> Result<String, String>;
+    /// Writes a picture of a window, or of the whole main screen, into a file.
+    fn picture(&mut self, window: Option<&Window>, file: &Path) -> Result<(), String>;
     /// Moves a window and gives it another size.
     fn place(&mut self, window: &Window, to: &Frame) -> Result<String, String>;
     /// The part of each screen that windows can use, the main one first.
@@ -487,6 +490,26 @@ impl Desktop for Cua {
             }),
         )
     }
+    fn picture(&mut self, window: Option<&Window>, file: &Path) -> Result<(), String> {
+        // The picture that the model saw keeps its own reader, so its places stay right.
+        let (tool, arguments) = match window {
+            Some(window) => (
+                "get_window_state",
+                json!({
+                    "pid": window.pid, "window_id": window.id, "session": "conch-shot",
+                    "include_accessibility_tree": false, "display_only": true,
+                    "max_image_dimension": 0, "screenshot_out_file": file,
+                }),
+            ),
+            None => (
+                "get_desktop_state",
+                json!({"session":"conch-shot","max_image_dimension":0,"screenshot_out_file":file}),
+            ),
+        };
+        self.call(tool, arguments)?;
+        let written = std::fs::metadata(file).is_ok_and(|file| file.len() > 0);
+        written.then_some(()).ok_or("there is no picture".into())
+    }
     fn place(&mut self, window: &Window, to: &Frame) -> Result<String, String> {
         let [x, y, width, height] = [to.x, to.y, to.width, to.height].map(f64::round);
         self.act(
@@ -797,6 +820,40 @@ echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
         );
         let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
         assert_eq!(calls.matches("\"drag\"").count(), 1);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_is_of_one_window_or_the_screen_in_full_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("picture.png");
+        let body = r#"echo "{\"id\":$n,\"result\":{}}""#;
+        let mut cua = made_up(dir.path(), body);
+        let window = Window {
+            id: 7,
+            pid: 1,
+            ..Window::default()
+        };
+        // The driver can answer without a picture.
+        assert!(cua.picture(Some(&window), &file).is_err());
+        std::fs::write(&file, "picture").unwrap();
+        cua.picture(Some(&window), &file).unwrap();
+        cua.picture(None, &file).unwrap();
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        let sent = calls.lines().rev().take(2).map(|line| {
+            let call: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(call["params"]["arguments"]["max_image_dimension"], 0);
+            let place = &call["params"]["arguments"]["screenshot_out_file"];
+            assert_eq!(place.as_str(), file.to_str());
+            let window = call["params"]["arguments"]["window_id"].clone();
+            (call["params"]["name"].as_str().unwrap().to_string(), window)
+        });
+        assert_eq!(
+            sent.collect::<Vec<_>>(),
+            [
+                ("get_desktop_state".into(), Value::Null),
+                ("get_window_state".into(), json!(7))
+            ]
+        );
     }
     #[cfg(unix)]
     #[test]

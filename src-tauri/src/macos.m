@@ -529,6 +529,7 @@ size_t conch_ears_read(float *samples, size_t most) {
 
 // Drawings, notes, and answers on the screen.
 static NSMutableDictionary<NSNumber *, NSPanel *> *conch_sheets;
+static char conch_sheet_answer;
 static id conch_touch_monitor;
 static _Atomic uint64_t conch_touch_count;
 // How often the user clicked or scrolled in another app while something was on the screen.
@@ -659,6 +660,7 @@ void conch_sheet_draw(uint64_t number, const double *points, const int *counts, 
         note.text = conch_card_text(text, answer);
         [content addSubview:note];
     }
+    if (answer) objc_setAssociatedObject(panel, &conch_sheet_answer, @YES, OBJC_ASSOCIATION_RETAIN);
     conch_sheets[@(number)] = panel;
     conch_fade(panel, true);
 }
@@ -743,6 +745,114 @@ bool conch_window_bounds(int64_t number, double *values) {
         if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) return false;
         double found[] = {bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height};
         memcpy(values, found, sizeof(found));
+        return true;
+    }
+}
+
+// Screenshots.
+static char conch_veiled;
+// Hides what Conch shows over other windows, or brings it back. With `marks`, drawings stay.
+void conch_veil(bool on, bool marks) {
+    for (NSWindow *window in NSApp.windows) {
+        NSNumber *before = objc_getAssociatedObject(window, &conch_veiled);
+        if (!on) {
+            if (before) window.alphaValue = before.doubleValue;
+            objc_setAssociatedObject(window, &conch_veiled, nil, OBJC_ASSOCIATION_RETAIN);
+            continue;
+        }
+        if (before || !window.isVisible || window.level != NSFloatingWindowLevel) continue;
+        if (marks && [conch_sheets.allValues containsObject:(NSPanel *)window] && !objc_getAssociatedObject(window, &conch_sheet_answer)) continue;
+        // One that is still fading in has to come back whole.
+        objc_setAssociatedObject(window, &conch_veiled, @(objc_getAssociatedObject(window, &conch_fade_out) ? 0 : 1), OBJC_ASSOCIATION_RETAIN);
+        window.alphaValue = 0;
+    }
+}
+// The names of the apps that show anything on the main screen, one on each line.
+void conch_seen(char *names, size_t size) {
+    @autoreleasepool {
+        names[0] = 0;
+        CGRect main = CGDisplayBounds(CGMainDisplayID());
+        NSMutableOrderedSet<NSString *> *found = [NSMutableOrderedSet new];
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        for (NSDictionary *window in windows) {
+            CGRect bounds;
+            if ([window[(id)kCGWindowOwnerPID] intValue] == getpid()) continue;
+            // An icon in the menu bar shows nothing of its app.
+            if ([window[(id)kCGWindowLayer] intValue] == CGWindowLevelForKey(kCGStatusWindowLevelKey)) continue;
+            if ([window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
+            if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
+            if (!CGRectIntersectsRect(bounds, main)) continue;
+            pid_t pid = [window[(id)kCGWindowOwnerPID] intValue];
+            NSString *name = window[(id)kCGWindowOwnerName];
+            NSString *shown = [NSRunningApplication runningApplicationWithProcessIdentifier:pid].localizedName;
+            if (name) [found addObject:name];
+            if (shown) [found addObject:shown];
+        }
+        strlcpy(names, [found.array componentsJoinedByString:@"\n"].UTF8String ?: "", size);
+    }
+}
+// Draws sheets into the picture of a window, whose place counts from the top left of the main
+// display. What lies beyond the window makes the picture larger.
+bool conch_shot_add(const char *file, const double *bounds, const uint64_t *sheets, int count) {
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithPath:@(file)];
+        CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+        CGImageRef picture = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+        if (source) CFRelease(source);
+        if (!picture) return false;
+        double top = NSMaxY(NSScreen.screens.firstObject.frame);
+        NSRect window = NSMakeRect(bounds[0], top - bounds[1] - bounds[3], bounds[2], bounds[3]);
+        NSRect whole = window;
+        double scale = CGImageGetWidth(picture) / NSWidth(window);
+        for (int i = 0; i < count; i++) {
+            NSPanel *panel = conch_sheets[@(sheets[i])];
+            if (panel) whole = NSUnionRect(whole, panel.frame);
+        }
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef context = CGBitmapContextCreate(NULL, ceil(NSWidth(whole) * scale), ceil(NSHeight(whole) * scale), 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(space);
+        if (!context) {
+            CGImageRelease(picture);
+            return false;
+        }
+        CGContextScaleCTM(context, scale, scale);
+        CGContextTranslateCTM(context, -NSMinX(whole), -NSMinY(whole));
+        CGContextDrawImage(context, window, picture);
+        CGImageRelease(picture);
+        for (int i = 0; i < count; i++) {
+            NSPanel *panel = conch_sheets[@(sheets[i])];
+            if (!panel) continue;
+            CGContextSaveGState(context);
+            CGContextTranslateCTM(context, NSMinX(panel.frame), NSMinY(panel.frame));
+            [panel.contentView.layer renderInContext:context];
+            CGContextRestoreGState(context);
+        }
+        CGImageRef result = CGBitmapContextCreateImage(context);
+        CGContextRelease(context);
+        CGImageDestinationRef target = CGImageDestinationCreateWithURL((__bridge CFURLRef)url, CFSTR("public.png"), 1, NULL);
+        if (target) CGImageDestinationAddImage(target, result, NULL);
+        bool done = target && CGImageDestinationFinalize(target);
+        if (target) CFRelease(target);
+        CGImageRelease(result);
+        return done;
+    }
+}
+bool conch_shot_copy(const char *file) {
+    @autoreleasepool {
+        NSData *picture = [NSData dataWithContentsOfFile:@(file)];
+        if (!picture.length) return false;
+        NSPasteboard *board = NSPasteboard.generalPasteboard;
+        [board clearContents];
+        return [board setData:picture forType:NSPasteboardTypePNG];
+    }
+}
+// The folder that the user chose for the screenshots of macOS. Returns false without a choice.
+bool conch_shot_folder(char *path, size_t size) {
+    @autoreleasepool {
+        path[0] = 0;
+        NSString *chosen = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("location"), CFSTR("com.apple.screencapture")));
+        if (![chosen isKindOfClass:NSString.class] || !chosen.length) return false;
+        strlcpy(path, chosen.stringByExpandingTildeInPath.fileSystemRepresentation, size);
         return true;
     }
 }

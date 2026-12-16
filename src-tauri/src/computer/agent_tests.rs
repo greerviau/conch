@@ -47,6 +47,8 @@ struct Session {
     marks: Arc<Mutex<Vec<Mark>>>,
     /// The answers, with the window that each is about.
     answers: Arc<Mutex<Vec<(i64, String)>>>,
+    /// The pictures that were taken.
+    shots: Arc<Mutex<Vec<Shot>>>,
     /// What Conch remembers.
     memory: Arc<Mutex<Vec<String>>>,
     /// What the assistant did with the widget.
@@ -73,6 +75,7 @@ fn session(turns: Turns) -> Session {
     let answers = Arc::new(Mutex::new(vec![]));
     let own = Arc::new(Mutex::new(vec![]));
     let memory = Arc::new(Mutex::new(vec![]));
+    let shots = Arc::new(Mutex::new(vec![]));
     let host = Host {
         report: Box::new(move |event| drop(send.locked().send(event))),
         rules: {
@@ -110,6 +113,17 @@ fn session(turns: Turns) -> Session {
                 }
             })
         },
+        shoot: {
+            let shots = shots.clone();
+            Box::new(move |shot, take, go| {
+                take(Path::new("picture.png"))?;
+                if !go() {
+                    return Err("the user stopped it".into());
+                }
+                shots.locked().push(shot.clone());
+                Ok("copied to the clipboard".into())
+            })
+        },
         memory: {
             let memory = memory.clone();
             Box::new(move || memory.locked().clone())
@@ -141,6 +155,7 @@ fn session(turns: Turns) -> Session {
         dictating,
         marks,
         answers,
+        shots,
         memory,
         own,
         agent,
@@ -829,6 +844,112 @@ fn a_loop_is_around_the_element_that_the_model_saw() {
     session.start("where is send").join().unwrap();
     let ring = ink::ring(&frame(120.0, 310.0, 100.0, 20.0));
     assert_eq!(session.marks.locked()[0].ink, [ring]);
+}
+
+const SHOT: &str = r#"{"do":"screenshot"}"#;
+const SCREEN: &str = r#"{"do":"screenshot","of":"screen"}"#;
+#[test]
+fn a_screenshot_is_of_the_window_or_the_whole_screen() {
+    const BOTH: &str = r#"{"do":"screenshot","window":2,"drawings":true,"file":true}"#;
+    let mut session = session(vec![vec![SHOT, BOTH, SCREEN, DONE]]);
+    session.start("screenshot all of it").join().unwrap();
+    assert_eq!(
+        *session.fake.acts.locked(),
+        ["picture of 1", "picture of 2", "picture of the screen"]
+    );
+    let shots = session.shots.locked().clone();
+    let told = |shot: &Shot| {
+        let window = shot.window.as_ref().map(|window| window.id);
+        (window, shot.marks, shot.file)
+    };
+    assert_eq!(
+        shots.iter().map(told).collect::<Vec<_>>(),
+        [
+            (Some(1), false, false),
+            (Some(2), true, true),
+            (None, false, false)
+        ]
+    );
+    let steps = session.events.try_iter().filter_map(|event| match event {
+        Event::Step(step) if step.state == StepState::Done => Some(step.text),
+        Event::Ask(question) => panic!("{question:?}"),
+        _ => None,
+    });
+    assert_eq!(
+        steps.collect::<Vec<_>>(),
+        [
+            "Take a screenshot of Mail",
+            "Take a screenshot of Safari",
+            "Take a screenshot of the screen"
+        ]
+    );
+}
+#[test]
+fn a_screenshot_changes_nothing_so_the_drawings_and_the_picture_stay_right() {
+    const DRAW: &str = r#"{"do":"draw","strokes":[{"path":[[1,1],[50,2]]}]}"#;
+    let mut session = session(vec![vec![LOOK_AT], vec![POINT, SHOT, DRAW, DONE]]);
+    session.start("show me and copy it").join().unwrap();
+    assert_eq!(session.marks.locked().len(), 2);
+    assert_eq!(session.shots.locked().len(), 1);
+}
+#[test]
+fn a_later_screenshot_still_has_the_drawings() {
+    let mut session = session(vec![
+        vec![POINT, DONE],
+        vec![SHOT, DONE],
+        vec![POINT, SHOT, DONE],
+        vec![DONE],
+    ]);
+    let (marks, control) = (session.marks.clone(), session.control.clone());
+    let mut agent = session.start("where is send").join().unwrap();
+    agent.run("now screenshot that", control.interrupt(), Said::Whole);
+    assert_eq!(marks.locked().len(), 1);
+    // A new drawing takes the place of the old ones.
+    agent.run(
+        "circle it and take a screen shot",
+        control.interrupt(),
+        Said::Whole,
+    );
+    assert_eq!(marks.locked().len(), 1);
+    agent.run("thanks", control.interrupt(), Said::Whole);
+    assert_eq!(marks.locked().len(), 0);
+}
+#[test]
+fn a_blocked_app_is_in_no_screenshot() {
+    const OTHER: &str = r#"{"do":"screenshot","window":2}"#;
+    let mut session = session(vec![vec![OTHER], vec![SCREEN], vec![SHOT, DONE]]);
+    session.rules.locked().apps = vec![AppRule {
+        name: "Safari".into(),
+        access: Access::Blocked,
+    }];
+    session.start("screenshot").join().unwrap();
+    assert_eq!(*session.fake.acts.locked(), ["picture of 1"]);
+    assert!(session.heard(1).contains("no such window"));
+    assert!(
+        session
+            .heard(2)
+            .contains("Safari is on the screen, and the user blocked it")
+    );
+}
+#[test]
+fn a_screenshot_asks_where_every_action_does_and_waits_for_the_whole_request() {
+    for (line, window) in [(SHOT, "New Message"), (SCREEN, "")] {
+        let mut session = session(vec![vec![line, DONE]]);
+        session.rules.locked().access = Access::Every;
+        let task = session.start("screenshot");
+        let question = session.question();
+        assert_eq!(question.reason, "take a screenshot");
+        assert_eq!(question.window, window);
+        assert_eq!(session.shots.locked().len(), 0);
+        session.control.answer(question.number, true);
+        task.join().unwrap();
+        assert_eq!(session.shots.locked().len(), 1);
+    }
+    let mut session = session(vec![vec![SHOT]]);
+    let epoch = session.control.interrupt();
+    let mut agent = session.agent.take().unwrap();
+    agent.run("screenshot the", epoch, Said::Unfinished);
+    assert_eq!(*session.fake.acts.locked(), [""; 0]);
 }
 
 #[test]
