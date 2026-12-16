@@ -1439,18 +1439,6 @@ details.log[open] > summary .msg::after {
   flex-direction: column;
   align-items: flex-start;
 }
-.wake-files {
-  padding-block: 12px;
-}
-.wake-files .manual {
-  padding: 8px 0 0;
-}
-.wake-files .row {
-  border-bottom: 1px solid var(--line);
-}
-.wake-files .error {
-  margin-top: 8px;
-}
 
 /* A small screen. Each place is as large as a pointer needs. */
 .places {

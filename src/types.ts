@@ -222,7 +222,10 @@ export type ComputerUse = {
   keep_open: boolean;
   /** Whether a wake word starts a request. */
   wake: boolean;
+  /** Which of the two lists below Conch listens for. */
+  wake_by: "phrase" | "file";
   wake_words: string[];
+  /** Wake words that come from openWakeWord files. */
   wake_models: WakeModel[];
   sensitivity: "low" | "balanced" | "high";
   /** Whether Jev judges what is meant for Conch and when a request is finished. */

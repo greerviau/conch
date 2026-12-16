@@ -79,6 +79,17 @@ pub enum Early {
     Act,
 }
 
+/// What Conch listens for as a wake word. Only one of the two runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeBy {
+    /// The typed phrases, in what a recognizer wrote.
+    #[default]
+    Phrase,
+    /// The openWakeWord files, in the sound itself.
+    File,
+}
+
 /// The settings of computer use. Only its own commands change `enabled` and `shortcut`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -99,6 +110,7 @@ pub struct ComputerUse {
     pub keep_open: bool,
     /// Whether a wake word starts a request.
     pub wake: bool,
+    pub wake_by: WakeBy,
     pub wake_words: Vec<String>,
     /// Wake words that come from openWakeWord files.
     pub wake_models: Vec<WakeModel>,
@@ -137,6 +149,7 @@ impl Default for ComputerUse {
             context: String::new(),
             keep_open: false,
             wake: false,
+            wake_by: WakeBy::default(),
             wake_words: vec![WAKE_WORD.into()],
             wake_models: vec![],
             sensitivity: phrase::Sensitivity::default(),
@@ -175,30 +188,29 @@ impl ComputerUse {
             _ => self.early,
         }
     }
+    /// The phrases and the files to listen for. One of the two is always empty.
+    pub fn wake_sources(&self) -> (&[String], &[WakeModel]) {
+        match self.wake_by {
+            WakeBy::Phrase => (&self.wake_words, &[]),
+            WakeBy::File => (&[], &self.wake_models),
+        }
+    }
     /// How Conch listens.
     pub fn options(&self) -> voice::Options {
-        let model = self.wake_models.first().map(|model| &model.name);
+        let (words, models) = self.wake_sources();
+        let mut names = words.iter().chain(models.iter().map(|model| &model.name));
+        let name = names.next().cloned().unwrap_or_default();
         voice::Options {
             approval: self.approval,
             keep_open: self.keep_open,
-            wake: self.wake,
-            phrases: self
-                .wake_words
-                .iter()
-                .filter_map(|w| Phrase::new(w))
-                .collect(),
-            named: self
-                .wake_models
+            wake: self.wake && !name.is_empty(),
+            phrases: words.iter().filter_map(|w| Phrase::new(w)).collect(),
+            named: models
                 .iter()
                 .filter_map(|model| Phrase::new(&model.name))
                 .collect(),
             sensitivity: self.sensitivity,
-            name: self
-                .wake_words
-                .first()
-                .or(model)
-                .cloned()
-                .unwrap_or_default(),
+            name,
             judge: self.judge,
         }
     }
@@ -247,7 +259,7 @@ impl ComputerUse {
         }
         self.wake_models.retain(WakeModel::usable);
         self.wake_models.truncate(WAKE_WORDS);
-        if self.wake_words.is_empty() && self.wake_models.is_empty() {
+        if self.wake_words.is_empty() {
             self.wake_words = default.wake_words;
         }
         self.context = self.context.trim().chars().take(CONTEXT).collect();
@@ -1263,18 +1275,41 @@ mod tests {
         let file = format!("{}.onnx", uuid::Uuid::new_v4());
         let mut settings = ComputerUse {
             context: format!("  {}", "\u{e9}".repeat(CONTEXT + 1)),
-            wake_words: vec![],
             wake_models: vec![model(&file, " Hey Conch "), model("../a.onnx", "No")],
             ..Default::default()
         };
         settings.normalize();
         assert_eq!(settings.context.chars().count(), CONTEXT);
         assert_eq!(settings.wake_models, [model(&file, "Hey Conch")]);
-        // The file is a wake word, so no other one is added.
-        assert_eq!(settings.wake_words, [""; 0]);
-        assert_eq!(settings.options().name, "Hey Conch");
+    }
+    #[test]
+    fn only_the_chosen_kind_of_wake_word_is_listened_for() {
+        let model = WakeModel {
+            file: format!("{}.onnx", uuid::Uuid::new_v4()),
+            name: "Hey Conch".into(),
+        };
+        let mut settings = ComputerUse {
+            wake: true,
+            wake_models: vec![model.clone()],
+            ..Default::default()
+        };
+        let conch = Phrase::new("Hey Conch").unwrap();
+        let typed = settings.options();
+        assert_eq!(typed.phrases, [Phrase::new(WAKE_WORD).unwrap()]);
+        assert_eq!((typed.named.len(), &*typed.name), (0, WAKE_WORD));
+        assert_eq!(settings.wake_sources(), (&[WAKE_WORD.into()][..], &[][..]));
+
+        settings.wake_by = WakeBy::File;
+        let file = settings.options();
+        assert_eq!((file.phrases.len(), &*file.name), (0, "Hey Conch"));
+        assert_eq!(file.named, [conch]);
+        assert_eq!(settings.wake_sources(), (&[][..], &[model][..]));
+
+        // Without a file there is nothing to hear, and no phrase takes its place.
         settings.wake_models.clear();
         settings.normalize();
+        let none = settings.options();
+        assert!(!none.wake && none.phrases.is_empty() && none.name.is_empty());
         assert_eq!(settings.wake_words, [WAKE_WORD]);
     }
     #[test]

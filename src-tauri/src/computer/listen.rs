@@ -353,18 +353,19 @@ fn recognize(app: &AppHandle, work: &Receiver<Work>, notes: &Sender<Note>) {
         let text = audio::wav(&job.audio).and_then(|wav| {
             if job.wake {
                 let chosen = state.inner.locked().settings.computer_use.clone();
+                let (words, models) = chosen.wake_sources();
                 let woken = detect(
                     &mut detector,
                     &state.data,
                     &job.audio,
-                    &chosen.wake_models,
+                    models,
                     chosen.sensitivity,
                 );
                 if woken.is_some() || !job.words {
                     let words = String::new();
                     return Ok(Text { words, woken });
                 }
-                let heard = hear_wake(&chosen.wake_words, chosen.sensitivity, |hint| {
+                let heard = hear_wake(words, chosen.sensitivity, |hint| {
                     app::wake_recognizer(&state, hint)?(wav.clone(), true)
                 });
                 return heard.map(Text::from);

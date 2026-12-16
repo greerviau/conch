@@ -275,10 +275,12 @@ Judge speech with Jev adds a second model that answers in about a tenth of a sec
 With Listen for a wake word, the microphone stays on while Conch runs, and the wake word opens the widget from anywhere. It is off by default.
 Say the wake word and the request in one breath, or pause after the wake word.
 
-There are two kinds, and you can have up to eight of each:
+Wake with chooses between two kinds, and only the chosen one runs. You can have up to eight of each:
 
 - A phrase that you type, such as the default "Hey Jarvis". Conch compares what the smallest recognition model you installed for your language wrote with how the phrase sounds. Two or more words work best, and names that a recognizer knows work better than invented ones.
 - An [openWakeWord](https://github.com/dscripka/openWakeWord#training-new-models) model in an `.onnx` file. Its project has a notebook that trains one for your own phrase. Add .onnx file copies it, after Conch downloaded the two models that every such file needs (2.4 MB). The name of the file becomes the name of the wake word. The ready-made models of that project do not allow commercial use.
+
+With a file, no recognition model runs while Conch only waits for the wake word. One still runs while a task runs, while Conch asks for an approval, and while it is muted, so it can hear "stop", "no", and "unmute".
 
 Sensitivity sets how closely what you say must match. Higher also reacts to other phrases more often.
 Conch checks the start of each stretch of speech on this Mac and discards everything without a wake word. With an `.onnx` file it also discards what was said right before the wake word.

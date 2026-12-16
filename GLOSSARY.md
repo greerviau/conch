@@ -35,7 +35,7 @@
 - Keep mic open: the choice, off by default, that leaves the microphone on after a request until the user clicks the stop button, closes the widget, or says so. What it hears without a wake word is Overheard.
 - Overheard: words that reach the assistant without a wake word or the shortcut, so they can be meant for someone else. The assistant ignores them then.
 - Muted: the state in which nothing that is said reaches the assistant or Jev, until the user says "unmute" or a wake word, or uses the shortcut or the microphone button. The microphone stays on to hear that.
-- Wake word: a phrase that opens the widget and begins a request, "Hey Jarvis" unless the user adds others. Conch compares a typed phrase by sound with what the smallest installed recognition model wrote, and runs an openWakeWord model from a file on the sound itself.
+- Wake word: a phrase that opens the widget and begins a request, "Hey Jarvis" unless the user adds others. Wake with chooses typed phrases or openWakeWord files, and only the chosen kind runs. Conch compares a typed phrase by sound with what the smallest installed recognition model wrote, and runs an openWakeWord model from a file on the sound itself.
 - Sensitivity: how far what was heard may be from a wake word: Low, Balanced, or High.
 - Jev: a model of TypeSafe that answers questions with probabilities. With Judge speech with Jev, it decides what is meant for Conch and when a request is finished. Conch reads its key from `JEV_API_KEY` and never saves it.
 - Unfinished request: the words of a request that the user still speaks. With Start working, Claude Code or Codex gets those that are surely meant for Conch and may only open, switch, follow links, select, and scroll, and nothing that needs an Approval.

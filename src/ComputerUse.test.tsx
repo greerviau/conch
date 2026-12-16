@@ -56,6 +56,7 @@ const saved: ComputerUse = {
   context: "",
   keep_open: false,
   wake: false,
+  wake_by: "phrase",
   wake_words: ["Hey Jarvis"],
   wake_models: [],
   sensitivity: "balanced",
@@ -382,8 +383,8 @@ it("offers the wake words before they are on, and keeps at least one", async () 
   choose("Sensitivity", "high");
   expect(changed).toHaveBeenLastCalledWith({ sensitivity: "high" });
 });
-it("adds a wake word file, which can replace the phrases", async () => {
-  await open();
+it("adds and removes wake word files", async () => {
+  await open({ wake_by: "file" });
   fireEvent.click(button("Controls"));
   const model = { file: "1.onnx", name: "Hey Conch" };
   const answers: (() => Promise<unknown>)[] = [
@@ -404,9 +405,8 @@ it("adds a wake word file, which can replace the phrases", async () => {
   await add();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(changed).toHaveBeenLastCalledWith({ wake_models: [model] });
-  fireEvent.click(button("Remove Hey Jarvis"));
-  expect(changed).toHaveBeenLastCalledWith({ wake_words: [] });
-  expect(button("Remove the file Hey Conch").disabled).toBe(true);
+  fireEvent.click(button("Remove Hey Conch"));
+  expect(changed).toHaveBeenLastCalledWith({ wake_models: [] });
 });
 it("turns each way to listen and to answer on and off", async () => {
   await open();
@@ -501,16 +501,29 @@ it("opens the widget at one of nine places", async () => {
   expect(changed).toHaveBeenLastCalledWith({ position: "top" });
   expect(place("Bottom right").checked).toBe(false);
 });
-it("lists wake word files apart from the phrases", async () => {
+it("wakes with typed phrases or with files, and shows only the chosen kind", async () => {
   await open({ wake_models: [{ file: "1.onnx", name: "Hey Conch" }] });
   fireEvent.click(button("Controls"));
-  const files = within(
-    screen.getByRole("group", { name: "openWakeWord files" }),
-  );
-  expect(files.getByText("Hey Conch")).toBeTruthy();
-  expect(files.getByRole("button", { name: "Add .onnx file" })).toBeTruthy();
-  expect(files.queryByText("Hey Jarvis")).toBeNull();
-  expect(files.queryByLabelText("Wake word")).toBeNull();
+  const words = within(screen.getByRole("group", { name: "Wake words" }));
+  const shown = () =>
+    ["Hey Jarvis", "Add wake word", "Hey Conch", "Add .onnx file"].filter(
+      (text) => words.queryByText(text),
+    );
+  expect(shown()).toEqual(["Hey Jarvis", "Add wake word"]);
+  choose("Wake with", "file");
+  expect(changed).toHaveBeenLastCalledWith({ wake_by: "file" });
+  expect(shown()).toEqual(["Hey Conch", "Add .onnx file"]);
+  expect(words.getByRole("combobox", { name: "Sensitivity" })).toBeTruthy();
+  choose("Wake with", "phrase");
+  expect(shown()).toEqual(["Hey Jarvis", "Add wake word"]);
+});
+it("says that a wake word file is missing while it should listen for one", async () => {
+  await open({ wake: true, wake_by: "file" });
+  fireEvent.click(button("Controls"));
+  const missing = () => screen.queryByText("Add a file to use a wake word.");
+  expect(missing()).toBeTruthy();
+  choose("Wake with", "phrase");
+  expect(missing()).toBeNull();
 });
 it("keeps an answer in the widget for a while or until the next one", async () => {
   await open();
@@ -537,12 +550,11 @@ it("leaves no choice about password managers and Conch itself", async () => {
   expect(fixed.getByText("Blocked")).toBeTruthy();
   expect(fixed.queryByRole("combobox")).toBeNull();
 });
-it("keeps the wake word editor and files in their own group while listening is off", async () => {
+it("keeps the wake word editor in its own group while listening is off", async () => {
   await open();
   fireEvent.click(button("Controls"));
   const words = within(screen.getByRole("group", { name: "Wake words" }));
   expect(words.getByRole("textbox", { name: "Wake word" })).toBeTruthy();
   expect(words.getByRole("combobox", { name: "Sensitivity" })).toBeTruthy();
-  expect(words.getByRole("group", { name: "openWakeWord files" })).toBeTruthy();
   expect(words.queryByRole("checkbox", { name: "Speak answers" })).toBeNull();
 });

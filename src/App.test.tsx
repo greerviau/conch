@@ -68,6 +68,7 @@ const fixture = () => ({
       context: "",
       keep_open: false,
       wake: false,
+      wake_by: "phrase",
       wake_words: ["Hey Jarvis"],
       wake_models: [] as { file: string; name: string }[],
       sensitivity: "balanced",

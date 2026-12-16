@@ -30,6 +30,10 @@ const POSITIONS: [Position, string][] = [
   ["bottom", "Bottom center"],
   ["bottom-right", "Bottom right"],
 ];
+const WAKE_BY: [ComputerUse["wake_by"], string][] = [
+  ["phrase", "Typed phrase"],
+  ["file", "openWakeWord file"],
+];
 const SENSITIVITY: [ComputerUse["sensitivity"], string][] = [
   ["low", "Low"],
   ["balanced", "Balanced"],
@@ -274,7 +278,7 @@ function WakeWords({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const { wake_words: words, wake_models: models } = draft;
-  const last = words.length + models.length === 1;
+  const files = draft.wake_by === "file";
   const wanted = text.trim().split(/\s+/).join(" ");
   const taken = words.some(
     (word) => word.toLowerCase() === wanted.toLowerCase(),
@@ -290,7 +294,7 @@ function WakeWords({
     }
     setBusy(false);
   };
-  const remove = (name: string, patch: Partial<ComputerUse>) => (
+  const remove = (name: string, patch: Partial<ComputerUse>, last = false) => (
     <button
       className="icon"
       aria-label={`Remove ${name}`}
@@ -313,38 +317,86 @@ function WakeWords({
           onChange={(wake) => onChange({ wake })}
         />
       </Row>
-      {words.map((word) => (
-        <Row key={word} title={word}>
-          {remove(word, {
-            wake_words: words.filter((other) => other !== word),
-          })}
-        </Row>
-      ))}
-      <form
-        className="manual wake-word"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onChange({ wake_words: [...words, wanted] });
-          setText("");
-        }}
+      <Row
+        title="Wake with"
+        note={
+          files && draft.wake && models.length === 0
+            ? "Add a file to use a wake word."
+            : undefined
+        }
       >
-        <input
-          aria-label="Wake word"
-          autoComplete="off"
-          placeholder="New wake word"
-          maxLength={LONGEST}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
+        <Select
+          label="Wake with"
+          value={draft.wake_by}
+          options={WAKE_BY}
+          onChange={(wake_by) => {
+            setProblem("");
+            onChange({ wake_by });
+          }}
         />
-        <button
-          disabled={
-            !/[\p{L}\p{N}]/u.test(wanted) || taken || words.length >= MOST
-          }
-        >
-          <Plus />
-          Add wake word
-        </button>
-      </form>
+      </Row>
+      {files ? (
+        <>
+          {models.map((model) => (
+            <Row key={model.file} title={model.name}>
+              {remove(model.name, {
+                wake_models: models.filter((other) => other !== model),
+              })}
+            </Row>
+          ))}
+          <div className="manual wake-word">
+            <button
+              disabled={busy || models.length >= MOST}
+              onClick={() => void add()}
+            >
+              <Plus />
+              {busy ? "Adding" : "Add .onnx file"}
+            </button>
+            {problem && (
+              <p className="error" role="alert">
+                {problem}
+              </p>
+            )}
+          </div>
+        </>
+      ) : (
+        <>
+          {words.map((word) => (
+            <Row key={word} title={word}>
+              {remove(
+                word,
+                { wake_words: words.filter((other) => other !== word) },
+                words.length === 1,
+              )}
+            </Row>
+          ))}
+          <form
+            className="manual wake-word"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onChange({ wake_words: [...words, wanted] });
+              setText("");
+            }}
+          >
+            <input
+              aria-label="Wake word"
+              autoComplete="off"
+              placeholder="New wake word"
+              maxLength={LONGEST}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+            />
+            <button
+              disabled={
+                !/[\p{L}\p{N}]/u.test(wanted) || taken || words.length >= MOST
+              }
+            >
+              <Plus />
+              Add wake word
+            </button>
+          </form>
+        </>
+      )}
       <Row title="Sensitivity">
         <Select
           label="Sensitivity"
@@ -353,30 +405,6 @@ function WakeWords({
           onChange={(sensitivity) => onChange({ sensitivity })}
         />
       </Row>
-      <div role="group" className="wake-files" aria-labelledby="wake-files">
-        <h3 id="wake-files">openWakeWord files</h3>
-        {models.map((model) => (
-          <Row key={model.file} title={model.name}>
-            {remove(`the file ${model.name}`, {
-              wake_models: models.filter((other) => other !== model),
-            })}
-          </Row>
-        ))}
-        <p className="manual">
-          <button
-            disabled={busy || models.length >= MOST}
-            onClick={() => void add()}
-          >
-            <Plus />
-            {busy ? "Adding" : "Add .onnx file"}
-          </button>
-        </p>
-        {problem && (
-          <p className="error" role="alert">
-            {problem}
-          </p>
-        )}
-      </div>
     </Group>
   );
 }
