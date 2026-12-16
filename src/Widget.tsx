@@ -16,6 +16,7 @@ export const EMPTY: Board = {
   steps: [],
   question: null,
   reply: "",
+  onscreen: false,
 };
 
 export const SILENT: Sight = {
@@ -196,7 +197,7 @@ function WidgetView({
   /** The microphone button. */
   onListen: () => void;
 }) {
-  const { state, question, reply } = board;
+  const { state, question, reply, onscreen } = board;
   const working = state === "working";
   const hearing = sight.state === "listening" || sight.state === "finishing";
   const active = working || talking || hearing;
@@ -221,7 +222,8 @@ function WidgetView({
       <Close />
     </button>
   );
-  const answer = reply && !question && !hearing;
+  const free = reply && !question && !hearing;
+  const answer = free && !onscreen;
   const body = !small || question || answer || problem || sight.notice;
   return (
     <section
@@ -324,6 +326,9 @@ function WidgetView({
               </ol>
             )
           )}
+          {free && onscreen && !small && (
+            <p className="note">The answer is on the screen.</p>
+          )}
           {answer && (
             <p
               className={small && state === "failed" ? "error" : "reply"}
@@ -410,7 +415,14 @@ export function Widget() {
   const hearing = sight.state === "listening" || sight.state === "finishing";
   const stops = board.state === "working" || talking || hearing;
   const ended = board.state !== "idle" && board.state !== "working";
-  const unread = ended && !talking && !hearing && !over && !reading && !draft;
+  const unread =
+    ended &&
+    !board.onscreen &&
+    !talking &&
+    !hearing &&
+    !over &&
+    !reading &&
+    !draft;
   const run = (name: string, args?: Record<string, unknown>) =>
     invoke(name, args).then(
       () => {

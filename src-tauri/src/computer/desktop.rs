@@ -584,6 +584,11 @@ fn media(action: &str, playing: Option<bool>, press: impl Fn(i32)) -> Result<Str
     press(key);
     Ok("sent, not confirmed".into())
 }
+/// The part of each screen that windows can use.
+pub fn screens() -> Vec<Frame> {
+    native::screens()
+}
+
 #[cfg(target_os = "macos")]
 mod native {
     use super::Frame;

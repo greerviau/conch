@@ -1,6 +1,7 @@
 //! The widget's window: a floating panel that takes typing while the app in front stays in
 //! front, so the agent and the user keep the same app.
 
+use super::safety::Frame;
 use crate::lock::Locked;
 use serde::{Deserialize, Serialize};
 use std::sync::{
@@ -257,6 +258,15 @@ pub fn hide(app: &AppHandle) {
         native::hide(panel);
     });
 }
+/// Where the widget is on the screen, or nothing while it is hidden. It waits for the main
+/// thread, like `lend_keyboard`.
+pub fn place(app: &AppHandle) -> Option<Frame> {
+    let (done, wait) = channel();
+    with_panel(app, move |panel| {
+        let _ = done.send(native::frame(panel));
+    });
+    wait.recv_timeout(Duration::from_secs(2)).ok().flatten()
+}
 /// Whether the widget is on screen and has the keyboard.
 pub fn focused(app: &AppHandle) -> bool {
     app.get_webview_window(LABEL)
@@ -290,7 +300,7 @@ fn with_panel(app: &AppHandle, work: impl FnOnce(*mut std::ffi::c_void) + Send +
 
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{CHOSEN, Locked};
+    use super::{CHOSEN, Frame, Locked};
     use std::ffi::c_void;
     unsafe extern "C" {
         fn conch_widget_setup(window: *mut c_void);
@@ -300,6 +310,7 @@ mod native {
         fn conch_widget_shown(window: *mut c_void) -> bool;
         fn conch_widget_fit(window: *mut c_void, width: f64, height: f64);
         fn conch_full_screen() -> bool;
+        fn conch_widget_frame(window: *mut c_void, values: *mut f64) -> bool;
     }
     pub fn setup(window: *mut c_void) {
         unsafe { conch_widget_setup(window) }
@@ -323,6 +334,17 @@ mod native {
     pub fn shown(window: *mut c_void) -> bool {
         unsafe { conch_widget_shown(window) }
     }
+    pub fn frame(window: *mut c_void) -> Option<Frame> {
+        let mut found = [0.0; 4];
+        let shown = unsafe { conch_widget_frame(window, found.as_mut_ptr()) };
+        let [x, y, width, height] = found;
+        shown.then_some(Frame {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
     /// Whether the app in front fills its screen.
     pub fn full_screen() -> bool {
         unsafe { conch_full_screen() }
@@ -330,7 +352,11 @@ mod native {
 }
 #[cfg(not(target_os = "macos"))]
 mod native {
+    use super::Frame;
     use std::ffi::c_void;
+    pub fn frame(_: *mut c_void) -> Option<Frame> {
+        None
+    }
     pub fn setup(_: *mut c_void) {}
     pub fn show(_: *mut c_void, _: bool) {}
     pub fn yield_keyboard(_: *mut c_void) -> bool {

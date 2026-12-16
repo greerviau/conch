@@ -604,3 +604,32 @@ it("sets the words of the user apart from an answer", async () => {
   tell({ ...EMPTY, state: "done", reply: "Opened Mail." });
   expect(screen.getByText("Opened Mail.").className).not.toContain("heard");
 });
+
+it("leaves an answer that is on the screen to the screen", async () => {
+  vi.useFakeTimers();
+  linger = 15;
+  for (small of [true, false]) {
+    board = {
+      ...EMPTY,
+      state: "done",
+      reply: "It leaves at nine.",
+      onscreen: true,
+    };
+    const { unmount } = render(<Widget />);
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(screen.queryByText("It leaves at nine.")).toBeNull();
+    const told = screen.queryByText("The answer is on the screen.");
+    expect(told === null).toBe(small);
+    // Conch clears it when it leaves the screen.
+    expect(ipc).not.toHaveBeenCalledWith("computer_clear");
+    // A failure is never there, so the widget still shows it.
+    act(() =>
+      heard.get("computer-state")!({
+        payload: { ...board, state: "failed", onscreen: false },
+      }),
+    );
+    expect(screen.getByText("It leaves at nine.")).toBeTruthy();
+    unmount();
+    await act(async () => undefined);
+  }
+});

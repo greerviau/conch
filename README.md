@@ -8,7 +8,7 @@ Press a global shortcut, speak, and Conch pastes the cleaned transcript into the
 
 Conch runs on macOS, Windows, and Linux.
 
-On a Mac, the optional [computer use](docs/usage.md#computer-use) lets an assistant work in your apps at your spoken or typed request, point at things on the screen, and answer aloud. It is off by default and needs Claude Code, Codex, or Hermes.
+On a Mac, the optional [computer use](docs/usage.md#computer-use) lets an assistant work in your apps at your spoken or typed request, draw on the screen, and answer aloud. It is off by default and needs Claude Code, Codex, or Hermes.
 
 ## Install
 

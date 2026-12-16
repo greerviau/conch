@@ -552,7 +552,7 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
     if rules.blocked(app) {
         return Refuse(off_limits(app));
     }
-    if kind == "point" {
+    if matches!(kind, "point" | "draw") {
         return Allow;
     }
     let secure = |row: Option<&Row>| row.is_some_and(|row| row.role == "AXSecureTextField");

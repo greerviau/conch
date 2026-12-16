@@ -45,6 +45,8 @@ struct Session {
     rules: Arc<Mutex<Rules>>,
     dictating: Arc<AtomicBool>,
     marks: Arc<Mutex<Vec<Mark>>>,
+    /// The answers, with the window that each is about.
+    answers: Arc<Mutex<Vec<(i64, String)>>>,
     /// What the assistant did with the widget.
     own: Arc<Mutex<Vec<Own>>>,
     agent: Option<Agent<Fake, Script>>,
@@ -66,6 +68,7 @@ fn session(turns: Turns) -> Session {
     let rules = Arc::new(Mutex::new(Rules::default()));
     let dictating = Arc::new(AtomicBool::new(false));
     let marks = Arc::new(Mutex::new(vec![]));
+    let answers = Arc::new(Mutex::new(vec![]));
     let own = Arc::new(Mutex::new(vec![]));
     let host = Host {
         report: Box::new(move |event| drop(send.locked().send(event))),
@@ -77,7 +80,7 @@ fn session(turns: Turns) -> Session {
             let dictating = dictating.clone();
             Box::new(move || dictating.load(SeqCst))
         },
-        point: {
+        draw: {
             let (marks, fake) = (marks.clone(), fake.clone());
             Box::new(move |mark| {
                 match mark {
@@ -86,6 +89,17 @@ fn session(turns: Turns) -> Session {
                     None => marks.locked().clear(),
                 }
                 Ok(true)
+            })
+        },
+        answer: {
+            let answers = answers.clone();
+            Box::new(move |window, text| {
+                let window = window.map_or(0, |window| window.id);
+                answers.locked().push((window, text.to_string()));
+                Answer {
+                    text: text.into(),
+                    onscreen: true,
+                }
             })
         },
         own: {
@@ -110,6 +124,7 @@ fn session(turns: Turns) -> Session {
         rules,
         dictating,
         marks,
+        answers,
         own,
         agent,
     }
@@ -1140,13 +1155,18 @@ fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {
 fn pointing_marks_the_element_and_changes_nothing() {
     let mut session = session(vec![vec![POINT, DONE]]);
     session.start("where is send").join().unwrap();
-    let expected = Mark {
-        window: 1,
-        bounds: frame(100.0, 50.0, 800.0, 600.0),
-        frame: frame(120.0, 310.0, 100.0, 20.0),
-        label: "Send is here".into(),
-    };
-    assert_eq!(*session.marks.locked(), [expected]);
+    let ring = ink::ring(&frame(120.0, 310.0, 100.0, 20.0));
+    let marks = session.marks.locked().clone();
+    assert_eq!(marks.len(), 1);
+    let mark = &marks[0];
+    assert_eq!(
+        (mark.window, mark.bounds),
+        (1, frame(100.0, 50.0, 800.0, 600.0))
+    );
+    assert_eq!(mark.about, ink::extent(&ring.points));
+    assert_eq!((&*mark.ink, &*mark.note), (&[ring][..], "Send is here"));
+    // The note leaves the text of the window alone where it can.
+    assert!(mark.text.contains(&frame(120.0, 310.0, 100.0, 20.0)));
     assert_eq!(session.fake.mail.locked().pressed, 0);
     let asked = |event| matches!(event, Event::Ask(_));
     assert!(!session.events.try_iter().any(asked));
@@ -1160,8 +1180,78 @@ fn a_point_of_the_picture_is_found_on_the_screen() {
     // The picture is half as large as the window, whose corner is at 100, 50.
     let marks = session.marks.locked().clone();
     assert_eq!(marks.len(), 1);
-    assert_eq!(marks[0].frame, frame(478.0, 328.0, 44.0, 44.0));
+    let (x, y) = middle(&marks[0].about);
+    assert!((x - 500.0).abs() < 4.0 && (y - 350.0).abs() < 4.0);
     assert!(session.heard(1).contains("look with a picture first"));
+}
+const LOOK_AT: &str = r#"{"do":"look","image":true}"#;
+#[test]
+fn a_drawing_goes_where_the_picture_shows_it() {
+    const DRAW: &str = r#"{"do":"draw","strokes":[{"path":[[10,10],[60,10],[60,40]],"closed":true},{"path":[[200,100],[150,50]],"arrow":true}],"text":"Drag it here"}"#;
+    let mut session = session(vec![vec![DRAW], vec![LOOK_AT], vec![DRAW, DONE]]);
+    session.start("show me how").join().unwrap();
+    assert!(session.heard(1).contains("look with a picture first"));
+    let marks = session.marks.locked().clone();
+    assert_eq!(marks.len(), 1);
+    // The picture is half as large as the window, whose corner is at 100, 50.
+    let outline = ink::Stroke {
+        points: vec![(120.0, 70.0), (220.0, 70.0), (220.0, 130.0)],
+        closed: true,
+        arrow: false,
+    };
+    let arrow = ink::Stroke {
+        points: vec![(500.0, 250.0), (400.0, 150.0)],
+        closed: false,
+        arrow: true,
+    };
+    assert_eq!(marks[0].ink, [outline, arrow]);
+    // The note stands where the arrow comes from.
+    assert_eq!(middle(&marks[0].about), (500.0, 250.0));
+    assert!(marks[0].about.width < 20.0);
+    assert_eq!(marks[0].note, "Drag it here");
+    assert_eq!(session.fake.mail.locked().pressed, 0);
+}
+#[test]
+fn a_drawing_without_a_shape_or_over_an_old_picture_is_refused() {
+    for (line, problem) in [
+        (r#"{"do":"draw","text":"here"}"#, "strokes"),
+        (
+            r#"{"do":"draw","strokes":[{"path":[[1,1]]}]}"#,
+            "at least two points",
+        ),
+        (
+            r#"{"do":"draw","strokes":[{"path":[[1,1],["a",2]]}]}"#,
+            "two numbers",
+        ),
+        (
+            r#"{"do":"draw","strokes":[{"path":[[1,1],[9000,2]]}]}"#,
+            "outside of the picture",
+        ),
+    ] {
+        let mut session = session(vec![vec![LOOK_AT], vec![line], vec![DONE]]);
+        session.start("show me").join().unwrap();
+        assert_eq!(*session.marks.locked(), [], "{line}");
+        assert!(session.heard(2).contains(problem), "{}", session.heard(2));
+    }
+    // The press can have changed what the picture shows.
+    const PRESS: &str = r#"{"do":"press","id":3}"#;
+    const DRAW: &str = r#"{"do":"draw","strokes":[{"path":[[1,1],[50,2]]}]}"#;
+    let mut session = session(vec![vec![LOOK_AT], vec![PRESS, DRAW], vec![DONE]]);
+    session.start("show me").join().unwrap();
+    assert_eq!(*session.marks.locked(), []);
+    assert!(session.heard(2).contains("changed after the picture"));
+}
+#[test]
+fn the_last_words_go_to_the_window_they_are_about() {
+    let mut session = session(vec![vec![r#"{"do":"done","say":"It is open."}"#]]);
+    session.start("is it open").join().unwrap();
+    let said = (1, "It is open.".to_string());
+    assert_eq!(*session.answers.locked(), [said]);
+    let shown = Event::Answer(Answer {
+        text: "It is open.".into(),
+        onscreen: true,
+    });
+    assert!(session.events.try_iter().any(|event| event == shown));
 }
 #[test]
 fn a_point_of_an_old_picture_or_out_of_sight_is_refused() {
@@ -1619,7 +1709,7 @@ fn the_assistant_can_mute_turn_off_the_microphone_and_close_the_widget() {
         let said = session
             .events
             .try_iter()
-            .any(|e| matches!(e, Event::Say(_)));
+            .any(|e| matches!(e, Event::Answer(_)));
         assert_eq!(said, action != "close", "{action}");
     }
     let mut session = session(vec![

@@ -252,7 +252,7 @@ Press Command + Shift + K in any app. The widget opens and listens at once.
 The microphone button in the widget's text field starts a spoken request too. To type instead, click the text field. Enter sends. Until you click there, your keys go to the app in front, and they do again after you send, press Esc, or click elsewhere in the widget.
 Green waves show in the field while the microphone is on for you, and they follow your voice. A microphone that waits for a wake word shows none.
 A red stop button takes the microphone's place while the microphone is on, a task runs, or Conch speaks. It ends all of that at once.
-The widget stays open, and the next press of the shortcut or a wake word listens again. An answer clears after 30 seconds, but not while you speak, type, or point at the widget. Clear answers under Controls changes the time, and Never keeps the answer.
+The widget stays open, and the next press of the shortcut or a wake word listens again. An answer clears after 30 seconds, and one in the widget not while you speak, type, or point at the widget. Clear answers under Controls changes the time, and Never keeps the answer.
 The widget opens at the bottom right. Position under Controls offers nine places, and you can drag the widget anywhere.
 Conch uses the microphone and the language of your dictation settings, and the recognition model of the active profile.
 The app in front stays in front all the time.
@@ -268,7 +268,7 @@ Size under Controls chooses between two:
 - Small, the default, is one line that says what goes on. It grows for an answer and for a question, and becomes one line again. Point at it for the close button, and drag it by the shell.
 - Full also lists each step and shows your words while you speak, in gray.
 
-Hide in full screen, on by default, takes the widget off the screen while an app or a video fills it. The shortcut and the wake word still work there and bring the small widget, which leaves again after the answer. A question always shows.
+Hide in full screen, on by default, takes the widget off the screen while an app or a video fills it. The shortcut and the wake word still work there and bring the small widget, which leaves again when Conch is done. The answer shows on the screen without it. A question always brings it back.
 
 ### Keep mic open
 
@@ -320,9 +320,16 @@ Hermes gets only whole requests, because Conch cannot stop the tools it has of i
 
 ### Answers
 
-With Point at things, Conch circles what it talks about, up to five things at once. Clicks go through the circles. They go away after 12 seconds, when you scroll or click, when the window moves, and when you send another request. Conch brings a covered window to the front to point at it.
+Show answers decides where an answer appears:
 
-Speak answers is off by default, and the answer always shows in the widget as well. The voices come from Supertonic 3, which runs on this Mac after a download of about 400 MB. It uses about 500 MB of memory while it speaks and for two minutes afterwards. Quality trades the wait before the first word for a better voice. The macOS voice needs no download, and Conch uses it until the other one is there.
+- On the screen, the default: a short answer shows at the bottom of the window that it is about, like a subtitle. An answer of more than 240 characters, a failure, and a question show in the widget.
+- In the widget: every answer shows there.
+
+With Draw on the screen, Conch also draws on what it talks about and writes a note beside it, where there is room. It draws a loop around a button or a field, and in a picture, a chart, or a map it draws outlines of any shape and arrows by hand. Conch brings a covered window to the front to draw on it.
+
+Clicks go through everything that Conch shows on the screen. A click or a scroll clears it, but an answer stays until you had the time to read it. It also goes after the time that Clear answers sets, and with the next request. Drawings and notes go when their window moves.
+
+Speak answers is off by default. Conch then also says what it shows. The voices come from Supertonic 3, which runs on this Mac after a download of about 400 MB. It uses about 500 MB of memory while it speaks and for two minutes afterwards. Quality trades the wait before the first word for a better voice. The macOS voice needs no download, and Conch uses it until the other one is there.
 Conch speaks the first 1,200 characters of an answer.
 
 ### Interrupt a task
@@ -340,7 +347,7 @@ The question shows the action, the app and window, the filled-in fields, and why
 Approve with, under Permissions, decides whether a spoken yes counts. Click only is the default, because anyone in the room can say yes. The second choice needs a yes with what to do, such as "yes, approve it" or "yes, send it", and the third takes a plain "yes". "Approve it" needs no yes, and "yes, approval", which recognizers often write for it, counts too. Talk about an approval, such as "I approved it" or "can you approve this?", never does, and neither does a yes with any other word in it, such as "yes, don't". When Conch could not make it out, the widget shows what it heard and goes on asking. With the last two, the microphone turns on while Conch asks, and it counts only what is said after the question appears. "Mute", "stop listening", and "close" turn that microphone off. Nothing counts while Conch is muted or after you closed the widget. If you start to type or dictate before you answer, or the window changes in a way that matters, the action is not done. A running clock, the position of a player, and new lines in a chat do not matter. Another title, a changed field, a new dialog, or a changed button does. The question says so when Conch could read only a part of the window.
 Dragging something onto a button that sends or onto the Trash asks too, and so does dropping it where Conch cannot read what is there. Moving, resizing, and minimizing a window, and opening a menu with the right button, ask only in apps where every action does.
 Conch acts only on what an app lists for accessibility. It cannot click a spot that it sees only in a picture, but it can drop something there.
-A hidden widget comes back when Conch has a question or an answer.
+A hidden widget comes back when Conch has a question, or an answer that is not on the screen.
 
 Ask before, under Permissions, sets what Conch asks about:
 

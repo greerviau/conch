@@ -62,7 +62,8 @@ const saved: ComputerUse = {
   sensitivity: "balanced",
   judge: false,
   early: "prepare",
-  point: true,
+  answers: "screen",
+  draw: true,
   speak: false,
   voice: "F1",
   quality: "balanced",
@@ -416,14 +417,17 @@ it("turns each way to listen and to answer on and off", async () => {
   for (const [name, patch] of [
     ["Keep mic open", { keep_open: true }],
     ["Listen for a wake word", { wake: true }],
-    ["Point at things", { point: false }],
     ["Speak answers", { speak: true }],
     ["Hide in full screen", { tuck: false }],
+    ["Draw on the screen", { draw: false }],
   ] as const) {
     fireEvent.click(screen.getByRole("checkbox", { name }));
     expect(changed).toHaveBeenLastCalledWith(patch);
   }
   expect(screen.getByText(/Opens the app you name/)).toBeTruthy();
+  const answers = screen.getByRole("group", { name: "Show answers" });
+  fireEvent.click(within(answers).getByText("In the widget"));
+  expect(changed).toHaveBeenLastCalledWith({ answers: "widget" });
   choose("While you speak", "act");
   expect(changed).toHaveBeenLastCalledWith({ early: "act" });
   expect(screen.getByText(/as you talk/)).toBeTruthy();

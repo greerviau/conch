@@ -39,6 +39,10 @@ const SENSITIVITY: [ComputerUse["sensitivity"], string][] = [
   ["balanced", "Balanced"],
   ["high", "High"],
 ];
+const ANSWERS: [ComputerUse["answers"], string][] = [
+  ["screen", "On the screen"],
+  ["widget", "In the widget"],
+];
 const SIZES: [ComputerUse["size"], string][] = [
   ["small", "Small"],
   ["full", "Full"],
@@ -48,7 +52,7 @@ const QUALITY: [ComputerUse["quality"], string][] = [
   ["balanced", "Balanced"],
   ["best", "Best"],
 ];
-/** How long an answer stays in the widget, in seconds. */
+/** How long an answer stays, in seconds. */
 const LINGER: [string, string][] = [
   ["15", "After 15 seconds"],
   ["30", "After 30 seconds"],
@@ -83,6 +87,34 @@ function Select<T extends string>({
         </option>
       ))}
     </select>
+  );
+}
+
+/** Two choices or a few more side by side. */
+function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: readonly (readonly [T, string])[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="segmented" role="group" aria-label={label}>
+      {options.map(([id, name]) => (
+        <button
+          key={id}
+          className={id === value ? "on" : ""}
+          aria-pressed={id === value}
+          onClick={() => onChange(id)}
+        >
+          {name}
+        </button>
+      ))}
+    </div>
   );
 }
 
@@ -155,11 +187,19 @@ export function Controls({
       </Group>
       <WakeWords draft={draft} onChange={onChange} />
       <Group title="Answers">
-        <Row title="Point at things">
+        <Row title="Show answers">
+          <Segmented
+            label="Show answers"
+            value={draft.answers}
+            options={ANSWERS}
+            onChange={(answers) => onChange({ answers })}
+          />
+        </Row>
+        <Row title="Draw on the screen">
           <Toggle
-            label="Point at things"
-            checked={draft.point}
-            onChange={(point) => onChange({ point })}
+            label="Draw on the screen"
+            checked={draft.draw}
+            onChange={(draw) => onChange({ draw })}
           />
         </Row>
         <Row title="Speak answers">
@@ -181,18 +221,12 @@ export function Controls({
       </Group>
       <Group title="Widget">
         <Row title="Size">
-          <div className="segmented" role="group" aria-label="Size">
-            {SIZES.map(([size, name]) => (
-              <button
-                key={size}
-                className={size === draft.size ? "on" : ""}
-                aria-pressed={size === draft.size}
-                onClick={() => onChange({ size })}
-              >
-                {name}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            label="Size"
+            value={draft.size}
+            options={SIZES}
+            onChange={(size) => onChange({ size })}
+          />
         </Row>
         <Row title="Hide in full screen">
           <Toggle

@@ -14,6 +14,7 @@ pub mod ears;
 mod fake;
 pub mod hand;
 pub mod hermes;
+mod ink;
 pub mod judge;
 pub mod keys;
 pub mod listen;
@@ -80,6 +81,16 @@ pub enum Early {
     Act,
 }
 
+/// Where answers show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answers {
+    /// Over the window that they are about. A long one is in the widget.
+    #[default]
+    Screen,
+    Widget,
+}
+
 /// What Conch listens for as a wake word. Only one of the two runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -119,8 +130,9 @@ pub struct ComputerUse {
     /// Whether Jev judges what is meant for Conch and when a request is finished.
     pub judge: bool,
     pub early: Early,
-    /// Whether an answer can circle things on the screen.
-    pub point: bool,
+    pub answers: Answers,
+    /// Whether an answer can draw on the screen.
+    pub draw: bool,
     /// Whether answers are spoken too.
     pub speak: bool,
     /// The voice of spoken answers, or `system` for the one of macOS.
@@ -131,7 +143,7 @@ pub struct ComputerUse {
     pub size: widget::Size,
     /// Whether the widget leaves the screen while an app fills it.
     pub tuck: bool,
-    /// How many seconds an answer stays in the widget, or 0 when it stays until the next one.
+    /// How many seconds an answer stays, or 0 when it stays until the next one.
     pub linger: u32,
     /// What counts as a yes when Conch asks for one.
     pub approval: voice::Approval,
@@ -159,7 +171,8 @@ impl Default for ComputerUse {
             sensitivity: phrase::Sensitivity::default(),
             judge: false,
             early: Early::default(),
-            point: true,
+            answers: Answers::default(),
+            draw: true,
             speak: false,
             voice: speech::VOICES[0].id.into(),
             quality: speech::Quality::default(),
@@ -401,7 +414,9 @@ impl Computer {
     /// Whether `event` brings back a hidden widget.
     fn shows(&self, event: &agent::Event) -> bool {
         let end = matches!(event, agent::Event::Idle { .. });
-        event.needs_user() && !(end && self.closed.swap(false, SeqCst))
+        // An answer on the screen needs no widget.
+        let seen = end && self.board.locked().onscreen;
+        event.needs_user() && !(end && self.closed.swap(false, SeqCst)) && !seen
     }
     /// Ends what was begun for words that came to nothing.
     fn drop_unfinished(&self) -> Option<Board> {
@@ -483,6 +498,20 @@ fn say(app: &AppHandle, text: &str, settings: &Settings) {
         if dictating(app) {
             computer.hush();
         }
+    }
+}
+/// Whether Conch speaks, and how long an answer stays, or nothing when it stays until the next one.
+fn reading(app: &AppHandle) -> (bool, Option<Duration>) {
+    let seconds = computer_linger(app.state());
+    let stay = (seconds > 0).then(|| Duration::from_secs(seconds.into()));
+    (app.state::<Computer>().talking(), stay)
+}
+/// Empties the widget after the answer left the screen.
+fn left(app: &AppHandle) {
+    let computer = app.state::<Computer>();
+    let mut board = computer.board.locked();
+    if board.leave() {
+        show(app, &board);
     }
 }
 /// Speaks `text` when the user wants to hear answers.
@@ -656,7 +685,7 @@ pub fn setup(app: &AppHandle) {
     let handle = app.clone();
     std::thread::spawn(move || {
         let (heard, ruled, busy) = (handle.clone(), handle.clone(), handle.clone());
-        let (pointed, owned) = (handle.clone(), handle.clone());
+        let (drawn, answered, owned) = (handle.clone(), handle.clone(), handle.clone());
         let host = Host {
             report: Box::new(move |event| {
                 let needs_user = heard.state::<Computer>().shows(&event);
@@ -683,13 +712,18 @@ pub fn setup(app: &AppHandle) {
                 inner.settings.computer_use.rules()
             }),
             dictating: Box::new(move || dictating(&busy)),
-            point: Box::new(move |mark| {
-                let state = pointed.state::<AppState>();
-                let allowed = state.inner.locked().settings.computer_use.point;
+            draw: Box::new(move |mark| {
+                let state = drawn.state::<AppState>();
+                let allowed = state.inner.locked().settings.computer_use.draw;
                 if mark.is_some() && !allowed {
-                    return Err("the user turned off pointing".into());
+                    return Err("the user turned off drawing".into());
                 }
-                marks::show(&pointed, mark)
+                marks::show(&drawn, mark)
+            }),
+            answer: Box::new(move |window, text| {
+                let state = answered.state::<AppState>();
+                let answers = state.inner.locked().settings.computer_use.answers;
+                marks::answer(&answered, window, text, answers == Answers::Screen)
             }),
             own: Box::new(move |own| own_widget(&owned, own)),
         };
@@ -746,7 +780,7 @@ pub fn configured(app: &AppHandle) {
     computer.note(Note::Configure(options));
 }
 /// Ends everything that computer use does: the request that runs, the one that is spoken, what
-/// Conch says, and the circles on the screen.
+/// Conch says, and what it shows on the screen.
 pub fn stop(app: &AppHandle) {
     let computer = app.state::<Computer>();
     if let Some(board) = computer.stop() {
@@ -1208,7 +1242,11 @@ mod tests {
             report: Box::new(|_| ()),
             rules: Box::new(Default::default),
             dictating: Box::new(|| false),
-            point: Box::new(|_| Ok(true)),
+            draw: Box::new(|_| Ok(true)),
+            answer: Box::new(|_, text| agent::Answer {
+                text: text.into(),
+                onscreen: false,
+            }),
             own: Box::new(|_| Ok(())),
         };
         let heard = Arc::new(Mutex::new(vec![]));

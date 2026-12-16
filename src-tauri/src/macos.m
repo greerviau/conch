@@ -527,49 +527,90 @@ size_t conch_ears_read(float *samples, size_t most) {
     }
 }
 
-// Circles around things on the screen. Positions count from the top left of the main display.
-static NSMutableArray<NSPanel *> *conch_marks;
-static id conch_marks_monitor;
-static _Atomic bool conch_marks_moved;
-bool conch_marks_touched(void) { return conch_marks_moved; }
-void conch_marks_clear(void) {
-    for (NSPanel *panel in conch_marks) conch_fade(panel, false);
-    [conch_marks removeAllObjects];
-    if (conch_marks_monitor) [NSEvent removeMonitor:conch_marks_monitor];
-    conch_marks_monitor = nil;
+// Drawings, notes, and answers on the screen.
+static NSMutableDictionary<NSNumber *, NSPanel *> *conch_sheets;
+static id conch_touch_monitor;
+static _Atomic uint64_t conch_touch_count;
+// How often the user clicked or scrolled in another app while something was on the screen.
+uint64_t conch_touches(void) { return conch_touch_count; }
+static const CGFloat conch_card_across = 12, conch_card_down = 8;
+static NSAttributedString *conch_card_text(const char *text, bool answer) {
+    NSMutableParagraphStyle *lines = [NSMutableParagraphStyle new];
+    lines.lineHeightMultiple = 1.1;
+    lines.alignment = answer ? NSTextAlignmentCenter : NSTextAlignmentLeft;
+    return [[NSAttributedString alloc] initWithString:@(text) ?: @"" attributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:answer ? 17 : 15],
+        NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:0.925 green:0.945 blue:0.929 alpha:1],
+        NSParagraphStyleAttributeName: lines,
+    }];
 }
-void conch_marks_draw(double x, double y, double width, double height, const char *text) {
-    if (!conch_marks) conch_marks = [NSMutableArray new];
-    if (!conch_marks.count) {
-        conch_marks_moved = false;
-        conch_marks_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskScrollWheel | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown handler:^(NSEvent *event) {
+void conch_sheet_size(const char *text, double widest, bool answer, double *size) {
+    @autoreleasepool {
+        NSSize room = NSMakeSize(MAX(widest - 2 * conch_card_across, 40), CGFLOAT_MAX);
+        NSSize found = [conch_card_text(text, answer) boundingRectWithSize:room options:NSStringDrawingUsesLineFragmentOrigin].size;
+        size[0] = ceil(found.width) + 2 * conch_card_across;
+        size[1] = ceil(found.height) + 2 * conch_card_down;
+    }
+}
+@interface ConchCard : NSView
+@property NSAttributedString *text;
+@end
+@implementation ConchCard
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    [self.text drawWithRect:NSInsetRect(self.bounds, conch_card_across, conch_card_down) options:NSStringDrawingUsesLineFragmentOrigin];
+}
+@end
+static CAShapeLayer *conch_ink(CGPathRef path, CGFloat width, NSColor *color, double start, double length) {
+    CAShapeLayer *line = [CAShapeLayer layer];
+    line.path = path;
+    line.fillColor = nil;
+    line.strokeColor = color.CGColor;
+    line.lineWidth = width;
+    line.lineCap = kCALineCapRound;
+    line.lineJoin = kCALineJoinRound;
+    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        CABasicAnimation *draw = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+        draw.fromValue = @0;
+        draw.toValue = @1;
+        draw.beginTime = CACurrentMediaTime() + start;
+        draw.duration = length;
+        draw.fillMode = kCAFillModeBackwards;
+        draw.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [line addAnimation:draw forKey:@"draw"];
+    }
+    return line;
+}
+void conch_sheet_remove(uint64_t number) {
+    NSPanel *panel = conch_sheets[@(number)];
+    if (!panel) return;
+    [conch_sheets removeObjectForKey:@(number)];
+    conch_fade(panel, false);
+    if (conch_sheets.count) return;
+    if (conch_touch_monitor) [NSEvent removeMonitor:conch_touch_monitor];
+    conch_touch_monitor = nil;
+}
+// Draws `lines` lines, whose points follow each other in `points`, and a card with `text` unless
+// its frame is empty. Places count from the top left of the main display.
+void conch_sheet_draw(uint64_t number, const double *points, const int *counts, int lines, const double *card, const char *text, bool answer) {
+    if (!conch_sheets) conch_sheets = [NSMutableDictionary new];
+    if (!conch_touch_monitor) {
+        conch_touch_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskScrollWheel | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown handler:^(NSEvent *event) {
             (void)event;
-            conch_marks_moved = true;
+            conch_touch_count++;
         }];
     }
-    NSColor *color = [NSColor colorWithSRGBRed:0.93 green:0.36 blue:0.24 alpha:1];
     double top = NSMaxY(NSScreen.screens.firstObject.frame);
-    // The circle leaves room around a small thing, and the line has a width and a shadow.
-    NSRect circle = NSInsetRect(NSMakeRect(x, top - y - height, width, height), -10, -8);
-    if (NSWidth(circle) < 44) circle = NSInsetRect(circle, (NSWidth(circle) - 44) / 2, 0);
-    if (NSHeight(circle) < 36) circle = NSInsetRect(circle, 0, (NSHeight(circle) - 36) / 2);
-    NSString *words = @(text) ?: @"";
-    NSTextField *label = [NSTextField wrappingLabelWithString:words];
-    label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
-    label.textColor = NSColor.whiteColor;
-    label.selectable = NO;
-    NSSize size = words.length ? [label.cell cellSizeForBounds:NSMakeRect(0, 0, 260, 200)] : NSZeroSize;
-    NSSize bubble = words.length ? NSMakeSize(ceil(size.width) + 20, ceil(size.height) + 10) : NSZeroSize;
-    NSScreen *screen = NSScreen.mainScreen;
-    for (NSScreen *each in NSScreen.screens) {
-        if (NSPointInRect(NSMakePoint(NSMidX(circle), NSMidY(circle)), each.frame)) screen = each;
+    NSRect words = NSMakeRect(card[0], top - card[1] - card[3], card[2], card[3]);
+    NSRect frame = NSWidth(words) > 0 ? NSInsetRect(words, -24, -24) : NSZeroRect;
+    int total = 0;
+    for (int i = 0; i < lines; i++) total += counts[i];
+    for (int i = 0; i < total; i++) {
+        NSRect spot = NSInsetRect(NSMakeRect(points[2 * i], top - points[2 * i + 1], 0, 0), -8, -8);
+        frame = NSIsEmptyRect(frame) ? spot : NSUnionRect(frame, spot);
     }
-    NSRect area = NSInsetRect(screen.frame, 6, 6);
-    NSRect note = NSMakeRect(NSMidX(circle) - bubble.width / 2, NSMinY(circle) - bubble.height - 8, bubble.width, bubble.height);
-    if (NSMinY(note) < NSMinY(area)) note.origin.y = NSMaxY(circle) + 8;
-    if (NSMaxY(note) > NSMaxY(area)) note.origin.y = NSMidY(circle) - bubble.height / 2;
-    note.origin.x = MAX(NSMinX(area), MIN(NSMinX(note), NSMaxX(area) - bubble.width));
-    NSRect frame = NSInsetRect(words.length ? NSUnionRect(circle, note) : circle, -8, -8);
+    frame = NSIntegralRect(frame);
     NSPanel *panel = [[NSPanel alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
     panel.releasedWhenClosed = NO;
     panel.opaque = NO;
@@ -577,41 +618,58 @@ void conch_marks_draw(double x, double y, double width, double height, const cha
     panel.hasShadow = NO;
     panel.ignoresMouseEvents = YES;
     panel.hidesOnDeactivate = NO;
+    panel.animationBehavior = NSWindowAnimationBehaviorNone;
     panel.level = NSFloatingWindowLevel;
     panel.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
     NSView *content = panel.contentView;
     content.wantsLayer = YES;
-    CAShapeLayer *line = [CAShapeLayer layer];
-    CGPathRef path = CGPathCreateWithRoundedRect(NSOffsetRect(circle, -NSMinX(frame), -NSMinY(frame)), MIN(NSWidth(circle), NSHeight(circle)) / 2, MIN(NSWidth(circle), NSHeight(circle)) / 2, NULL);
-    line.path = path;
-    CGPathRelease(path);
-    line.fillColor = nil;
-    line.strokeColor = color.CGColor;
-    line.lineWidth = 3.5;
-    line.lineCap = kCALineCapRound;
-    line.shadowOpacity = 0.35;
-    line.shadowRadius = 3;
-    line.shadowOffset = CGSizeZero;
-    [content.layer addSublayer:line];
-    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
-        CABasicAnimation *draw = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
-        draw.fromValue = @0;
-        draw.toValue = @1;
-        draw.duration = 0.45;
-        draw.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        [line addAnimation:draw forKey:@"draw"];
+    NSColor *coral = [NSColor colorWithSRGBRed:0.93 green:0.36 blue:0.24 alpha:1];
+    double start = 0.05;
+    for (int i = 0; i < lines; i++) {
+        CGMutablePathRef path = CGPathCreateMutable();
+        double length = 0;
+        for (int k = 0; k < counts[i]; k++, points += 2) {
+            double x = points[0] - NSMinX(frame), y = top - points[1] - NSMinY(frame);
+            if (k) {
+                CGPathAddLineToPoint(path, NULL, x, y);
+                length += hypot(points[0] - points[-2], points[1] - points[-1]);
+            } else {
+                CGPathMoveToPoint(path, NULL, x, y);
+            }
+        }
+        double lasts = MIN(0.6, MAX(0.12, length / 1400));
+        [content.layer addSublayer:conch_ink(path, 7, [NSColor colorWithSRGBRed:0 green:0 blue:0 alpha:0.28], start, lasts)];
+        [content.layer addSublayer:conch_ink(path, 4, coral, start, lasts)];
+        CGPathRelease(path);
+        start += lasts;
     }
-    if (words.length) {
-        NSView *back = [[NSView alloc] initWithFrame:NSOffsetRect(note, -NSMinX(frame), -NSMinY(frame))];
-        back.wantsLayer = YES;
-        back.layer.backgroundColor = color.CGColor;
-        back.layer.cornerRadius = 9;
-        label.frame = NSMakeRect(10, 5, bubble.width - 20, bubble.height - 10);
-        [back addSubview:label];
-        [content addSubview:back];
+    if (NSWidth(words) > 0) {
+        NSRect place = NSOffsetRect(words, -NSMinX(frame), -NSMinY(frame));
+        CALayer *back = [CALayer layer];
+        back.frame = place;
+        back.backgroundColor = [NSColor colorWithSRGBRed:0.11 green:0.133 blue:0.125 alpha:answer ? 0.92 : 1].CGColor;
+        back.borderColor = [NSColor colorWithSRGBRed:0.925 green:0.945 blue:0.929 alpha:0.13].CGColor;
+        back.borderWidth = 1;
+        back.cornerRadius = 10;
+        back.shadowOpacity = 0.35;
+        back.shadowRadius = 8;
+        back.shadowOffset = CGSizeMake(0, -4);
+        [content.layer addSublayer:back];
+        ConchCard *note = [[ConchCard alloc] initWithFrame:place];
+        note.text = conch_card_text(text, answer);
+        [content addSubview:note];
     }
+    conch_sheets[@(number)] = panel;
     conch_fade(panel, true);
-    [conch_marks addObject:panel];
+}
+// Where the widget is, from the top left of the main display. Returns false while it is hidden.
+bool conch_widget_frame(void *window, double *values) {
+    NSWindow *panel = (__bridge NSWindow *)window;
+    if (!conch_widget_shown(window)) return false;
+    NSRect frame = panel.frame;
+    double found[] = {NSMinX(frame), NSMaxY(NSScreen.screens.firstObject.frame) - NSMaxY(frame), NSWidth(frame), NSHeight(frame)};
+    memcpy(values, found, sizeof(found));
+    return true;
 }
 // The part of each screen that windows can use, from the top left of the main display.
 int conch_screens(double *values, int most) {
@@ -638,7 +696,7 @@ void conch_mouse(double *values) {
     values[1] = NSMaxY(NSScreen.screens.firstObject.frame) - at.y;
     values[2] = used;
 }
-// The number of the front window at a place, without those of Conch, or 0.
+// The number of the front window at a place, or 0.
 // Cua Driver draws its pointer in a window that covers the whole screen and lets clicks through.
 static bool conch_is_driver(NSDictionary *window) {
     if ([window[(id)kCGWindowOwnerName] isEqual:@"Cua Driver"]) return true;
@@ -650,7 +708,8 @@ int64_t conch_window_at(double x, double y) {
         NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
         for (NSDictionary *window in windows) {
             CGRect bounds;
-            if ([window[(id)kCGWindowLayer] intValue] != 0 || [window[(id)kCGWindowOwnerPID] intValue] == getpid()) continue;
+            // What Conch shows over windows lies in a higher layer. Its main window covers like any other.
+            if ([window[(id)kCGWindowLayer] intValue] != 0) continue;
             if ([window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
             if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
             if (CGRectContainsPoint(bounds, CGPointMake(x, y)) && !conch_is_driver(window)) return [window[(id)kCGWindowNumber] longLongValue];

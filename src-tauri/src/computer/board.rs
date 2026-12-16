@@ -1,6 +1,6 @@
 //! What the widget shows: the state that the agent's events add up to.
 
-use super::agent::{Event, Phase, Question, Said, Step, StepState};
+use super::agent::{Answer, Event, Phase, Question, Said, Step, StepState};
 use serde::Serialize;
 
 /// The most steps the widget keeps of one request.
@@ -27,6 +27,8 @@ pub struct Board {
     pub question: Option<Question>,
     /// The latest words for the user: an answer, or why the request failed.
     pub reply: String,
+    /// Whether the reply is on the screen, so the widget does not repeat it.
+    pub onscreen: bool,
     /// Whether the user still speaks the request.
     #[serde(skip)]
     pub early: bool,
@@ -65,13 +67,21 @@ impl Board {
         }
         ended
     }
+    /// Follows an answer that left the screen. Returns whether the widget changes.
+    pub fn leave(&mut self) -> bool {
+        if self.before.as_ref().is_some_and(|before| before.onscreen) {
+            self.before = None;
+        }
+        self.onscreen && self.clear()
+    }
     /// Whether the request needs the user to follow it or to decide.
     pub fn needs(&self) -> bool {
         self.state == State::Working || self.question.is_some()
     }
-    /// Whether it has ended with words for the user.
+    /// Whether it has ended with words for the user that only the widget shows.
     pub fn unread(&self) -> bool {
-        matches!(self.state, State::Done | State::Failed) && !self.reply.is_empty()
+        let ended = matches!(self.state, State::Done | State::Failed);
+        ended && !self.reply.is_empty() && !self.onscreen
     }
     pub fn stop(&mut self) {
         self.settle(State::Stopped);
@@ -108,9 +118,16 @@ impl Board {
             }
             Event::Say(text) if text.is_empty() => {}
             Event::Say(text) => self.reply = text,
+            Event::Answer(Answer { text, onscreen }) => {
+                self.onscreen = onscreen;
+                if !text.is_empty() {
+                    self.reply = text;
+                }
+            }
             Event::Failed(error) => {
                 self.settle(State::Failed);
                 self.reply = error;
+                self.onscreen = false;
             }
             Event::Ignored => self.back(),
             // The rest of the request is still to come.
@@ -183,6 +200,30 @@ mod tests {
         ]);
         assert_eq!(failed.state, State::Failed);
         assert_eq!(failed.reply, "Sign in to Claude Code to use it here");
+    }
+    #[test]
+    fn an_answer_on_the_screen_is_not_unread_and_leaves_with_the_screen() {
+        let answer = |onscreen| {
+            let text = "It is open.".into();
+            board([
+                Event::Answer(Answer { text, onscreen }),
+                Event::Idle { latest: true },
+            ])
+        };
+        assert!(answer(false).unread());
+        let mut kept = answer(false);
+        assert!(!kept.leave());
+        assert_eq!(kept.reply, "It is open.");
+        let mut shown = answer(true);
+        assert!(shown.onscreen && !shown.unread());
+        // Words that turn out to be no request come back to an answer that left meanwhile.
+        let mut board = shown.clone().working(Said::Overheard);
+        assert!(!board.onscreen);
+        assert!(!board.leave());
+        board.back();
+        assert_eq!(board, Board::default());
+        assert!(shown.leave());
+        assert_eq!(shown, Board::default());
     }
     #[test]
     fn only_a_request_that_has_ended_is_cleared() {

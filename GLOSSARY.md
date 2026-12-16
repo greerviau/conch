@@ -32,7 +32,8 @@
 - Size: how much the widget shows. Small is one line that grows for questions and answers, and Full also shows the steps and the words of a spoken request. Small by default.
 - Hide in full screen: the choice, on by default, that takes the widget off the screen while an app fills it, until the user calls it or Conch has a question.
 - Position: where the widget opens: a corner, the middle of an edge, or the center of the screen. Bottom right by default.
-- Clear answers: the choice of how long an answer stays in the widget, 30 seconds by default.
+- Show answers: where an answer appears: on the screen, at the bottom of the window that it is about, or in the widget. On the screen by default.
+- Clear answers: the choice of how long an answer stays, 30 seconds by default.
 - Hermes: an agent server that the user runs, which Computer use can use as its assistant. It keeps tools of its own, which run on its server and pass none of Conch's checks. Conch reads its key from `HERMES_API_KEY` and never saves it.
 - Keep mic open: the choice, off by default, that leaves the microphone on after a request until the user clicks the stop button, closes the widget, or says so. What it hears without a wake word is Overheard.
 - Overheard: words that reach the assistant without a wake word or the shortcut, so they can be meant for someone else. The assistant ignores them then.
@@ -42,7 +43,8 @@
 - Jev: a model of TypeSafe that answers questions with probabilities. With Judge speech with Jev, it decides what is meant for Conch and when a request is finished. Conch reads its key from `JEV_API_KEY` and never saves it.
 - Unfinished request: the words of a request that the user still speaks. With Start working, Claude Code or Codex gets those that are surely meant for Conch and may only open, switch, follow links, select, and scroll, and nothing that needs an Approval.
 - Your context: what the user wrote about themselves for the assistant, which gets it with every request.
-- Circle: a mark that Conch draws around something on the screen that an answer is about. Clicks go through it.
+- Drawing: a loop, an outline, or an arrow that Conch draws by hand over what an answer is about. Clicks go through it, and a click or a scroll clears it.
+- Note: the words beside a drawing. Together, the notes can be the whole answer.
 - Spoken answer: the answer read aloud, off by default, by the Supertonic 3 voice model in a process of its own or by the macOS voice.
 - Request: one task the user speaks or types in the widget. A new request replaces the one that runs.
 - Approval: the user's click on Allow once for one action of a request, or a spoken yes when Approve with allows that. It counts only while nothing that matters changed in the window since Conch asked. A running clock and new lines in a chat do not matter.

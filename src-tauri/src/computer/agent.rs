@@ -3,6 +3,7 @@
 use super::{
     brain::{Brain, Follow, Message},
     desktop::{Desktop, View, Window},
+    ink::{self, Stroke},
     safety::{self, Frame, Rules, Scene, Verdict},
 };
 use crate::lock::Locked;
@@ -21,8 +22,20 @@ const ROUNDS: usize = 30;
 const REOPEN: Duration = Duration::from_millis(1500);
 /// Characters typed between two checks for a stop.
 const CHUNK: usize = 12;
-/// The longest label of a mark.
-const LABEL: usize = 80;
+/// The longest note beside a drawing, in characters.
+const NOTE: usize = 160;
+/// The most lines of one drawing, and the most points of one line.
+const STROKES: usize = 12;
+const POINTS: usize = 200;
+/// What only holds other elements, so its frame says nothing about where text is.
+const GROUPS: [&str; 6] = [
+    "AXWindow",
+    "AXWebArea",
+    "AXGroup",
+    "AXScrollArea",
+    "AXSplitGroup",
+    "AXImage",
+];
 
 /// How much of a request the user has said, and to whom.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -140,6 +153,7 @@ pub enum Event {
     /// The question with this number no longer waits for an answer.
     Asked(u64),
     Say(String),
+    Answer(Answer),
     Failed(String),
     /// The words were meant for someone else, so the request ends without a trace.
     Ignored,
@@ -196,16 +210,30 @@ pub struct Question {
     pub partial: bool,
 }
 
-/// A thing on the screen to draw a circle around.
+/// The last words of a request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer {
+    pub text: String,
+    /// Whether they are on the screen instead of in the widget.
+    pub onscreen: bool,
+}
+/// Something to draw on the screen over a window.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mark {
     pub window: i64,
     /// Where the window was when the mark was placed. The mark is wrong once it moved.
     pub bounds: Frame,
-    pub frame: Frame,
-    pub label: String,
+    pub ink: Vec<Stroke>,
+    /// What the note beside it says.
+    pub note: String,
+    /// What the note goes beside.
+    pub about: Frame,
+    /// Where the window has text, which a note covers only when it must.
+    pub text: Vec<Frame>,
 }
 
+/// Shows the last words of a request over the window that they are about.
+type Tell = dyn Fn(Option<&Window>, &str) -> Answer + Send + Sync;
 /// What the agent needs from the rest of Conch.
 pub struct Host {
     pub report: Box<dyn Fn(Event) + Send + Sync>,
@@ -215,7 +243,10 @@ pub struct Host {
     pub dictating: Box<dyn Fn() -> bool + Send + Sync>,
     /// Draws a mark on the screen, or removes all of them. Returns whether it could: another
     /// window can cover the place.
-    pub point: Box<dyn Fn(Option<Mark>) -> Result<bool, String> + Send + Sync>,
+    pub draw: Box<dyn Fn(Option<Mark>) -> Result<bool, String> + Send + Sync>,
+    /// Shows the last words of a request on the screen, over the window they are about. Without
+    /// words, what the notes say is the answer.
+    pub answer: Box<Tell>,
     /// Does something to the widget itself, or tells why it cannot.
     pub own: Box<dyn Fn(Own) -> Result<(), String> + Send + Sync>,
 }
@@ -416,9 +447,9 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             self.idle(epoch);
             return;
         }
-        // Words for someone else leave the circles alone.
+        // Words for someone else leave the drawings alone.
         if said != Said::Overheard {
-            let _ = (self.host.point)(None);
+            let _ = (self.host.draw)(None);
         }
         let mut note = String::new();
         let begun = std::mem::take(&mut self.begun);
@@ -654,8 +685,13 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         };
         let name = quoted(&format!("{} - {}", target.app, target.title));
         let place = share(&target.bounds, &self.desktop.screens()).unwrap_or_default();
+        let picture = if view.image.is_some() {
+            format!("Picture: {} by {} pixels\n", view.size.0, view.size.1)
+        } else {
+            String::new()
+        };
         let seen = format!(
-            "Window {}:\n{name}\n{place}Elements:\n{body}\n\nOther windows:\n{others}",
+            "Window {}:\n{name}\n{place}{picture}Elements:\n{body}\n\nOther windows:\n{others}",
             target.id
         );
         Ok((view, seen))
@@ -791,7 +827,8 @@ impl<D: Desktop> Hands<'_, D> {
                 return Next::Continue;
             }
             "done" => {
-                self.tell(Event::Say(text("say")));
+                let answer = (self.host.answer)(self.target.as_ref(), &text("say"));
+                self.tell(Event::Answer(answer));
                 return Next::Done;
             }
             "look" => {
@@ -886,9 +923,10 @@ impl<D: Desktop> Hands<'_, D> {
         } else {
             None
         };
-        if kind != "point" && !elsewhere {
+        let draws = matches!(kind.as_str(), "point" | "draw");
+        if !draws && !elsewhere {
             // The marks show how things are, and this can change them.
-            let _ = (self.host.point)(None);
+            let _ = (self.host.draw)(None);
         }
         let (app, title) = moves
             .as_ref()
@@ -947,7 +985,7 @@ impl<D: Desktop> Hands<'_, D> {
                 }
             },
         }
-        if kind != "point" {
+        if !draws {
             (self.stale, self.acted) = (true, true);
         }
         self.tell(Event::App(if elsewhere { String::new() } else { app }));
@@ -1050,15 +1088,25 @@ impl<D: Desktop> Hands<'_, D> {
     }
     /// A place on the screen that the action names by `x` and `y` in the picture of the window.
     fn spot(&self, action: &Value) -> Result<(f64, f64), String> {
-        let (view, shown) = (&self.view, self.shown);
-        let (Some(x), Some(y)) = (action["x"].as_f64(), action["y"].as_f64()) else {
+        if action["x"].is_null() || action["y"].is_null() {
             return Err("it needs the id of an element, or x and y in a picture".into());
-        };
+        }
+        self.over(&action["x"], &action["y"])
+    }
+    /// Where a point of the picture that the model saw is on the screen.
+    fn over(&self, x: &Value, y: &Value) -> Result<(f64, f64), String> {
+        let (view, shown) = (&self.view, self.shown);
+        let point = x.as_f64().zip(y.as_f64());
+        let (x, y) = point.ok_or("a point is two numbers, x and y")?;
         if shown.image.is_none() || shown.size.0 <= 0.0 {
             return Err("look with a picture first".into());
         }
         if shown.bounds != view.bounds {
             return Err("the window moved after the picture".into());
+        }
+        let inside = |at: f64, size: f64| (-1.0..=size + 1.0).contains(&at);
+        if !inside(x, shown.size.0) || !inside(y, shown.size.1) {
+            return Err("a point is outside of the picture".into());
         }
         // The picture can be smaller than the window.
         let scale = view.bounds.width / shown.size.0;
@@ -1250,6 +1298,9 @@ impl<D: Desktop> Hands<'_, D> {
         if kind == "point" {
             return self.point(&window, action, rules);
         }
+        if kind == "draw" {
+            return self.draw(&window, action, rules);
+        }
         self.ready(rules)?;
         match kind {
             "press" => self.desktop.press(element()?),
@@ -1292,6 +1343,7 @@ impl<D: Desktop> Hands<'_, D> {
         }
     }
 
+    /// Draws a loop around an element or a place in the picture.
     fn point(&mut self, window: &Window, action: &Value, rules: &Rules) -> Result<String, String> {
         let view = &self.view;
         let frame = if let Some(id) = action["id"].as_u64() {
@@ -1299,28 +1351,82 @@ impl<D: Desktop> Hands<'_, D> {
             row.ok_or("no such element")?.frame
         } else {
             let (x, y) = self.spot(action)?;
-            let half = 22.0;
-            Frame {
-                x: x - half,
-                y: y - half,
-                width: 2.0 * half,
-                height: 2.0 * half,
-            }
+            square((x, y), 12.0)
         };
         let frame = frame
             .within(&view.bounds)
             .ok_or("it is outside of the visible part of the window, so scroll to it first")?;
-        let label = action["text"].as_str().unwrap_or_default();
+        let ring = ink::ring(&frame);
+        let about = ink::extent(&ring.points);
+        self.mark(window, vec![ring], about, action, rules)
+    }
+    /// Draws the lines of the action over the picture that the model saw.
+    fn draw(&mut self, window: &Window, action: &Value, rules: &Rules) -> Result<String, String> {
+        if self.acted && self.shown.image.is_some() {
+            return Err("the window can have changed after the picture, so look again".into());
+        }
+        let strokes = action["strokes"].as_array().filter(|all| !all.is_empty());
+        let strokes = strokes.ok_or("it needs \"strokes\", each with a \"path\"")?;
+        let ink = strokes
+            .iter()
+            .take(STROKES)
+            .map(|stroke| {
+                let path = stroke["path"].as_array().filter(|path| path.len() > 1);
+                let path = path.ok_or("a path needs at least two points")?;
+                let points = path
+                    .iter()
+                    .take(POINTS)
+                    .map(|point| self.over(&point[0], &point[1]));
+                Ok(Stroke {
+                    points: points.collect::<Result<_, _>>()?,
+                    closed: stroke["closed"] == true,
+                    arrow: stroke["arrow"] == true,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        // The note says what an arrow means, so it stands where the arrow comes from.
+        let about = match ink.iter().find(|stroke| stroke.arrow) {
+            Some(arrow) => square(arrow.points[0], 4.0),
+            None => {
+                let points: Vec<_> = ink.iter().flat_map(|s| s.points.clone()).collect();
+                ink::extent(&points)
+            }
+        };
+        self.mark(window, ink, about, action, rules)
+    }
+    fn mark(
+        &mut self,
+        window: &Window,
+        ink: Vec<Stroke>,
+        about: Frame,
+        action: &Value,
+        rules: &Rules,
+    ) -> Result<String, String> {
+        let note = action["text"].as_str().unwrap_or_default();
+        // A frame around other things is mostly empty.
+        let text = |row: &&safety::Row| {
+            let (label, value) = (&row.label, &row.value);
+            let empty = label.is_empty() && value.is_empty();
+            !empty && !GROUPS.contains(&&*row.role)
+        };
         let mark = Mark {
             window: window.id,
-            bounds: view.bounds,
-            frame,
-            label: label.trim().chars().take(LABEL).collect(),
+            bounds: self.view.bounds,
+            ink,
+            note: note.trim().chars().take(NOTE).collect(),
+            about,
+            text: self
+                .view
+                .rows
+                .iter()
+                .filter(text)
+                .map(|r| r.frame)
+                .collect(),
         };
-        if !(self.host.point)(Some(mark.clone()))? {
+        if !(self.host.draw)(Some(mark.clone()))? {
             self.ready(rules)?;
             self.desktop.raise(window)?;
-            if !(self.host.point)(Some(mark))? {
+            if !(self.host.draw)(Some(mark))? {
                 return Err("another window covers it".into());
             }
         }
@@ -1387,6 +1493,15 @@ impl<D: Desktop> Hands<'_, D> {
 
 /// The smallest part of a screen that a window gets, in each direction.
 const SMALLEST: f64 = 0.1;
+/// The square with `at` in the middle that goes `room` far from it.
+fn square(at: (f64, f64), room: f64) -> Frame {
+    Frame {
+        x: at.0 - room,
+        y: at.1 - room,
+        width: 2.0 * room,
+        height: 2.0 * room,
+    }
+}
 fn middle(frame: &Frame) -> (f64, f64) {
     (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0)
 }
@@ -1843,6 +1958,8 @@ fn describe(action: &Value, name: Option<&str>, onto: Option<&str>) -> String {
             "play" => "Play".into(),
             _ => "Pause".into(),
         },
+        "draw" if word("text").is_empty() => "Draw".into(),
+        "draw" => format!("Draw {}", word("text")),
         "point" if name.is_empty() => format!("Point at {}", word("text")),
         "point" => format!("Point at {name}"),
         other => other.to_string(),

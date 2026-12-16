@@ -10,8 +10,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 const PROMPT: &str = include_str!("prompt.md");
-/// The line of the prompt that offers pointing.
-const POINT: &str = "{\"do\":\"point\"";
+/// The lines of the prompt that offer drawing.
+const DRAW: [&str; 2] = ["{\"do\":\"point\"", "{\"do\":\"draw\""];
 /// The longest wait for the next part of a reply.
 pub const SILENCE: Duration = Duration::from_secs(60);
 /// The longest wait for the end of a reply that was interrupted.
@@ -19,7 +19,7 @@ pub const INTERRUPTED: Duration = Duration::from_secs(if cfg!(test) { 2 } else {
 
 /// The instructions for the model, without the actions that `settings` turns off.
 pub fn prompt(settings: &ComputerUse) -> String {
-    let offered = |line: &&str| settings.point || !line.starts_with(POINT);
+    let offered = |line: &&str| settings.draw || !DRAW.iter().any(|start| line.starts_with(start));
     let mut prompt = PROMPT
         .lines()
         .filter(offered)
@@ -260,12 +260,13 @@ pub mod tests {
     }
 
     #[test]
-    fn the_prompt_offers_pointing_only_while_it_is_on() {
+    fn the_prompt_offers_drawing_only_while_it_is_on() {
         let mut settings = ComputerUse::default();
-        assert!(prompt(&settings).contains(POINT));
-        settings.point = false;
+        let offers = |prompt: &str| DRAW.map(|line| prompt.contains(line));
+        assert_eq!(offers(&prompt(&settings)), [true, true]);
+        settings.draw = false;
         let without = prompt(&settings);
-        assert!(!without.contains(POINT));
+        assert_eq!(offers(&without), [false, false]);
         assert!(without.contains("{\"do\":\"press\""));
     }
     #[test]

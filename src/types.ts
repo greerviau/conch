@@ -232,7 +232,10 @@ export type ComputerUse = {
   judge: boolean;
   /** What happens before the user has finished speaking. */
   early: "nothing" | "prepare" | "act";
-  point: boolean;
+  /** Where answers show. */
+  answers: "screen" | "widget";
+  /** Whether an answer can draw on the screen. */
+  draw: boolean;
   speak: boolean;
   /** The voice of spoken answers, or "system". */
   voice: string;
@@ -243,7 +246,7 @@ export type ComputerUse = {
   size: "small" | "full";
   /** Whether the widget leaves the screen while an app fills it. */
   tuck: boolean;
-  /** How many seconds an answer stays in the widget, or 0 when it stays. */
+  /** How many seconds an answer stays, or 0 when it stays. */
   linger: number;
   /** What counts as a yes when Conch asks: only a click, also a whole phrase, or also a yes. */
   approval: "click" | "phrase" | "yes";
@@ -318,4 +321,6 @@ export type Board = {
     partial: boolean;
   };
   reply: string;
+  /** Whether the reply is on the screen, so the widget does not repeat it. */
+  onscreen: boolean;
 };

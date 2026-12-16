@@ -32,6 +32,10 @@ impl Hand {
     }
 }
 
+/// Where the pointer is.
+pub fn pointer() -> (f64, f64) {
+    native::mouse().0
+}
 /// How often Conch looks at the mouse while a task runs.
 const GLANCE: Duration = Duration::from_millis(40);
 /// Tells `control` whether the user uses the mouse where its task works, until Conch quits.
