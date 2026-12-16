@@ -121,6 +121,8 @@ pub struct ComputerUse {
     pub approval: voice::Approval,
     /// The access of every application without a rule.
     pub access: safety::Access,
+    /// The access of terminals, code editors, and System Settings without a rule.
+    pub careful: safety::Access,
     pub apps: Vec<safety::AppRule>,
 }
 impl Default for ComputerUse {
@@ -148,6 +150,7 @@ impl Default for ComputerUse {
             linger: 30,
             approval: voice::Approval::default(),
             access: safety::Access::default(),
+            careful: safety::Access::Every,
             apps: vec![],
         }
     }
@@ -160,6 +163,7 @@ impl ComputerUse {
     pub fn rules(&self) -> safety::Rules {
         safety::Rules {
             access: self.access,
+            careful: self.careful,
             apps: self.apps.clone(),
         }
     }
@@ -216,6 +220,13 @@ impl ComputerUse {
         }
         if !LINGER.contains(&self.linger) {
             self.linger = default.linger;
+        }
+        // Never asking is a choice for one app at a time.
+        if self.access == safety::Access::Free {
+            self.access = default.access;
+        }
+        if self.careful == safety::Access::Free {
+            self.careful = default.careful;
         }
         self.hermes = self.hermes.trim().into();
         let mut seen = vec![];
@@ -393,7 +404,12 @@ impl Computer {
             return None;
         }
         if event == agent::Event::Ignored {
-            self.last.locked().clear();
+            let words = std::mem::take(&mut *self.last.locked());
+            log::info(
+                "computer use",
+                "Took what was heard as meant for someone else",
+            );
+            self.note(Note::Ignored(words));
         }
         board.apply(event);
         Some(board.clone())
@@ -958,6 +974,8 @@ pub fn computer_listen(computer: State<'_, Computer>) {
 /// What the settings of computer use offer.
 #[derive(Serialize)]
 pub struct Choices {
+    /// The installed applications, to name one in a rule.
+    apps: Vec<String>,
     codex_models: &'static [AssistantModel],
     voices: &'static [speech::Voice],
     /// Whether the neural voice is downloaded, and how many bytes it has.
@@ -966,7 +984,11 @@ pub struct Choices {
 }
 #[tauri::command]
 pub fn computer_choices(state: State<'_, AppState>) -> Choices {
+    let mut apps = listen::installed_apps();
+    apps.sort_by_key(|app| app.to_lowercase());
+    apps.dedup();
     Choices {
+        apps,
         codex_models: &codex::MODELS,
         voices: &speech::VOICES,
         speech: speech::installed(&state.data),
@@ -1270,6 +1292,8 @@ mod tests {
         let mut settings = ComputerUse {
             model: "gone".into(),
             linger: 7,
+            access: safety::Access::Free,
+            careful: safety::Access::Free,
             apps: vec![rule(" Mail "), rule("  ")],
             ..Default::default()
         };
@@ -1278,6 +1302,9 @@ mod tests {
         assert_eq!(settings.linger, 30);
         assert_eq!(settings.apps, [rule("Mail")]);
         assert!(settings.rules().blocked("Mail"));
+        // Never asking is a choice for one app.
+        assert_eq!(settings.access, safety::Access::Sensitive);
+        assert_eq!(settings.careful, safety::Access::Every);
         assert_eq!(settings.key(), None);
     }
     #[test]

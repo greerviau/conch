@@ -350,7 +350,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             return;
         }
         if let Some(app) = app
-            && (self.host.rules)().access(app) == safety::Access::Sensitive
+            && (self.host.rules)().access(app) <= safety::Access::Sensitive
         {
             let _ = self.desktop.open_app(app);
         }
@@ -792,7 +792,10 @@ impl<D: Desktop> Hands<'_, D> {
         if kind == "widget" {
             return self.widget(&text("action"), results);
         }
-        let rules = (self.host.rules)();
+        let mut rules = (self.host.rules)();
+        if early {
+            rules = rules.unfinished();
+        }
         let elsewhere = matches!(kind.as_str(), "open" | "window" | "media");
         if self.stale
             && !elsewhere
@@ -975,8 +978,10 @@ impl<D: Desktop> Hands<'_, D> {
                 .as_ref()
                 .map(|it| it.title.clone())
                 .unwrap_or_default(),
+            // Only an action that does something with the fields needs a look at them.
             fields: judged
                 .as_ref()
+                .filter(|it| reason != safety::control(&it.app))
                 .map(|it| it.fields.clone())
                 .unwrap_or_default(),
             partial: judged.as_ref().is_some_and(|it| it.partial),

@@ -44,6 +44,7 @@ const offered: Choices = {
   ],
   speech: false,
   speech_size: 401_000_000,
+  apps: ["Mail", "T3 Code (Beta)"],
 };
 const saved: ComputerUse = {
   enabled: false,
@@ -68,6 +69,7 @@ const saved: ComputerUse = {
   linger: 30,
   approval: "click",
   access: "sensitive",
+  careful: "every",
   apps: [],
 };
 let needs = all;
@@ -236,32 +238,45 @@ it("records another shortcut for the widget", async () => {
     }),
   );
 });
-it("restricts an app, and offers no rule looser than the default", async () => {
-  await open({ access: "every" });
+it("gives one app a rule of its own, looser or stricter than the others", async () => {
+  await open();
   fireEvent.click(button("Permissions"));
-  const name = screen.getByLabelText("App name");
+  const name = screen.getByLabelText("App name") as HTMLInputElement;
+  const offers = [...name.list!.options].map((option) => option.value);
+  expect(offers).toEqual(["Mail", "T3 Code (Beta)"]);
   fireEvent.change(name, { target: { value: " Messages " } });
-  fireEvent.click(button("Restrict app"));
-  expect(changed).toHaveBeenLastCalledWith({
-    apps: [{ name: "Messages", access: "blocked" }],
-  });
-  fireEvent.change(name, { target: { value: "messages" } });
-  expect(button("Restrict app").disabled).toBe(true);
-  const rule = screen.getByLabelText("Messages access") as HTMLSelectElement;
-  const offered = within(rule)
-    .getAllByRole("option")
-    .map((option) => option.textContent);
-  expect(offered).toEqual(["Every action", "Blocked"]);
-  fireEvent.change(rule, { target: { value: "every" } });
+  fireEvent.click(button("Add app"));
   expect(changed).toHaveBeenLastCalledWith({
     apps: [{ name: "Messages", access: "every" }],
   });
+  fireEvent.change(name, { target: { value: "messages" } });
+  expect(button("Add app").disabled).toBe(true);
+  const options = (label: string) =>
+    within(screen.getByLabelText(label))
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+  expect(options("Messages access")).toEqual([
+    "Nothing",
+    "Sending, deleting, paying",
+    "Every action",
+    "Blocked",
+  ]);
+  expect(screen.queryByText(/without asking/)).toBeNull();
+  choose("Messages access", "free");
+  expect(changed).toHaveBeenLastCalledWith({
+    apps: [{ name: "Messages", access: "free" }],
+  });
+  expect(screen.getByText(/without asking/)).toBeTruthy();
   fireEvent.click(button("Remove the rule for Messages"));
   expect(changed).toHaveBeenLastCalledWith({ apps: [] });
-  fireEvent.change(screen.getByLabelText("Default app access"), {
-    target: { value: "blocked" },
-  });
+  // Never asking is a choice for one app at a time.
+  for (const label of ["Default app access", "Terminal and editor access"]) {
+    expect(options(label)).not.toContain("Nothing");
+  }
+  choose("Default app access", "blocked");
   expect(changed).toHaveBeenLastCalledWith({ access: "blocked" });
+  choose("Terminal and editor access", "sensitive");
+  expect(changed).toHaveBeenLastCalledWith({ careful: "sensitive" });
 });
 it("lets a spoken yes count only when the user chooses that", async () => {
   await open();
@@ -514,17 +529,13 @@ it("labels the assistant picker and keeps its data destination beside it", async
   expect(row.getByText(/pictures to Anthropic/)).toBeTruthy();
   expect(screen.getByText("Ready")).toBeTruthy();
 });
-it("separates fixed restrictions from the default and app rules", async () => {
-  await open({ access: "blocked" });
+it("leaves no choice about password managers and Conch itself", async () => {
+  await open();
   fireEvent.click(button("Permissions"));
-  const fixed = within(
-    screen.getByRole("group", { name: "Built-in restrictions" }),
-  );
+  const title = screen.getByText("Password managers and Conch");
+  const fixed = within(title.closest(".row") as HTMLElement);
   expect(fixed.getByText("Blocked")).toBeTruthy();
-  expect(fixed.getByText("Ask before every action")).toBeTruthy();
-  expect(fixed.getByText("Ask every time")).toBeTruthy();
   expect(fixed.queryByRole("combobox")).toBeNull();
-  expect(screen.getByText("Default app access")).toBeTruthy();
 });
 it("keeps the wake word editor and files in their own group while listening is off", async () => {
   await open();

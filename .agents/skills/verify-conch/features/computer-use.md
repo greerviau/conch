@@ -11,7 +11,7 @@ Setup (the assistant and its model, your context, Cua Driver, its two permission
 ## Driving it
 
 Check the assistant and model under `Connection` and the driver and permissions under `Mac access`. Click `Turn on computer use` on Setup. `Open widget` appears, and `computer_use.enabled` is true in the database.
-Click `Permissions`. Under `App access`, type an app name in `App name`, click `Restrict app`, then `Save changes`. The rule is in `computer_use.apps`.
+Click `Permissions`. Under `Ask before`, type an app name in `App name`, click `Add app`, then `Save changes`. The rule is in `computer_use.apps`.
 The widget is a second window of the copy, `Conch computer use`. Type in `Request` and press Return. Use a harmless request in TextEdit, because it works in the real apps of this Mac and sends window text to the assistant's provider.
 To speak, press Command + Shift + K and play the request with `say`. It is sent after 0.9 s of silence. With `computer_use.wake` or `computer_use.keep_open`, play it through another output than the default one, because echo cancellation removes that one: `say -a "MacBook Air Speakers" "Hey Jarvis, ..."`.
 To test without a microphone, let `hear` in `listen.rs` send the samples of a file for the time of the test.

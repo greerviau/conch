@@ -12,7 +12,8 @@ const RECHECK = 3000;
 /** The longest text about the user that Conch keeps. */
 const CONTEXT = 4000;
 const ACCESS: [Access, string][] = [
-  ["sensitive", "Sensitive actions"],
+  ["free", "Nothing"],
+  ["sensitive", "Sending, deleting, paying"],
   ["every", "Every action"],
   ["blocked", "Blocked"],
 ];
@@ -182,7 +183,11 @@ export function ComputerUsePage({
           />
         )}
         {tab === "Permissions" && (
-          <Permissions draft={draft} onChange={onChange} />
+          <Permissions
+            draft={draft}
+            installed={choices?.apps ?? []}
+            onChange={onChange}
+          />
         )}
       </Scroll>
     </>
@@ -386,36 +391,49 @@ function Setup({
   );
 }
 
+function AccessChoice({
+  label,
+  value,
+  free = false,
+  onChange,
+}: {
+  label: string;
+  value: Access;
+  /** Whether Conch may also ask about nothing. */
+  free?: boolean;
+  onChange: (access: Access) => void;
+}) {
+  return (
+    <select
+      aria-label={label}
+      value={value}
+      onChange={(e) => onChange(e.target.value as Access)}
+    >
+      {ACCESS.filter(([id]) => free || id !== "free").map(([id, name]) => (
+        <option key={id} value={id}>
+          {name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 function Permissions({
   draft,
+  installed,
   onChange,
 }: {
   draft: ComputerUse;
+  /** The installed apps, by name. */
+  installed: string[];
   onChange: (patch: Partial<ComputerUse>) => void;
 }) {
   const [name, setName] = useState("");
-  const { access, apps } = draft;
-  const order = ACCESS.map(([id]) => id);
-  const taken = apps.some(
-    (rule) => rule.name.toLowerCase() === name.trim().toLowerCase(),
-  );
-  const locked = (label: string) => (
-    <span className="with-icon note">
-      <Lock />
-      {label}
-    </span>
-  );
+  const { access, careful, apps } = draft;
+  const taken = (name: string) =>
+    apps.some((rule) => rule.name.toLowerCase() === name.trim().toLowerCase());
   return (
     <>
-      <Group title="Built-in restrictions">
-        <Row title="Sending, deleting, and paying">
-          {locked("Ask every time")}
-        </Row>
-        <Row title="Password managers and Conch">{locked("Blocked")}</Row>
-        <Row title="Terminal, editors, and System Settings">
-          {locked("Ask before every action")}
-        </Row>
-      </Group>
       <Group title="Approvals">
         <Row
           title="Approve with"
@@ -442,46 +460,43 @@ function Permissions({
           </select>
         </Row>
       </Group>
-      <Group title="App access">
-        <Row title="Default app access">
-          <select
-            aria-label="Default app access"
+      <Group title="Ask before">
+        <Row title="Any app">
+          <AccessChoice
+            label="Default app access"
             value={access}
-            onChange={(e) => onChange({ access: e.target.value as Access })}
-          >
-            {ACCESS.map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
+            onChange={(access) => onChange({ access })}
+          />
+        </Row>
+        <Row title="Terminals, code editors, and System Settings">
+          <AccessChoice
+            label="Terminal and editor access"
+            value={careful}
+            onChange={(careful) => onChange({ careful })}
+          />
         </Row>
         {apps.map((rule, i) => (
-          <Row key={rule.name} title={rule.name}>
-            <select
-              aria-label={`${rule.name} access`}
+          <Row
+            key={rule.name}
+            title={rule.name}
+            note={
+              rule.access === "free"
+                ? "Sends, deletes, and pays without asking."
+                : undefined
+            }
+          >
+            <AccessChoice
+              label={`${rule.name} access`}
               value={rule.access}
-              onChange={(e) =>
+              free
+              onChange={(access) =>
                 onChange({
                   apps: apps.map((other, j) =>
-                    j === i
-                      ? { ...other, access: e.target.value as Access }
-                      : other,
+                    j === i ? { ...other, access } : other,
                   ),
                 })
               }
-            >
-              {ACCESS.filter(
-                ([id]) =>
-                  id === rule.access ||
-                  (id !== "sensitive" &&
-                    order.indexOf(id) >= order.indexOf(access)),
-              ).map(([id, label]) => (
-                <option key={id} value={id}>
-                  {label}
-                </option>
-              ))}
-            </select>
+            />
             <button
               className="icon"
               aria-label={`Remove the rule for ${rule.name}`}
@@ -497,7 +512,7 @@ function Permissions({
           onSubmit={(e) => {
             e.preventDefault();
             onChange({
-              apps: [...apps, { name: name.trim(), access: "blocked" }],
+              apps: [...apps, { name: name.trim(), access: "every" }],
             });
             setName("");
           }}
@@ -506,14 +521,28 @@ function Permissions({
             aria-label="App name"
             placeholder="App name"
             autoComplete="off"
+            list="installed-apps"
             value={name}
             onChange={(e) => setName(e.target.value)}
           />
-          <button disabled={!name.trim() || taken}>
+          <datalist id="installed-apps">
+            {installed
+              .filter((app) => !taken(app))
+              .map((app) => (
+                <option key={app} value={app} />
+              ))}
+          </datalist>
+          <button disabled={!name.trim() || taken(name)}>
             <Plus />
-            Restrict app
+            Add app
           </button>
         </form>
+        <Row title="Password managers and Conch">
+          <span className="with-icon note">
+            <Lock />
+            Blocked
+          </span>
+        </Row>
       </Group>
     </>
   );

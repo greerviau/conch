@@ -935,6 +935,50 @@ fn a_yes_counts_only_for_the_question_it_followed() {
     }
 }
 #[test]
+fn an_unclear_yes_is_no_new_request_and_says_what_was_heard() {
+    for mode in [WAKE, OPEN] {
+        let mut room = approving(Approval::Phrase, mode, "Yes, a privilege.");
+        room.ask(Some(7));
+        room.hear([quiet(0.5), speech_for(0.8), quiet(1.5)].concat());
+        assert_eq!(room.answers(), [], "{mode:?}");
+        let notice = room.voice.sight().notice;
+        assert!(
+            notice.starts_with("Heard \"Yes, a privilege\". "),
+            "{notice}"
+        );
+        assert!(notice.contains("yes, approve it"), "{notice}");
+        room.ask(None);
+        assert_eq!(room.voice.sight().notice, "");
+    }
+    // A correction is one, also when it starts with a yes.
+    let mut room = approving(Approval::Phrase, OPEN, "Yes, but write it to Noah.");
+    room.ask(Some(7));
+    room.hear([quiet(0.5), speech_for(1.2), quiet(1.5)].concat());
+    assert_eq!(room.answers(), [submit("Yes, but write it to Noah.", true)]);
+}
+#[test]
+fn a_noise_before_the_question_does_not_cost_the_answer() {
+    let mut room = approving(Approval::Yes, OPEN, "");
+    room.hear([quiet(0.5), speech_for(0.3), quiet(0.5)].concat());
+    room.ask(Some(7));
+    room.texts = vec!["Yes."];
+    room.hear([quiet(0.1), speech_for(0.5), quiet(1.2)].concat());
+    assert_eq!(room.answers(), [Act::Answer(7, true)]);
+}
+#[test]
+fn words_that_the_assistant_ignored_show_for_a_while() {
+    let mut room = live(&["Over there."]);
+    room.voice.ignored("did you feed the cat");
+    let notice = room.voice.sight().notice;
+    assert!(notice.contains("did you feed the cat"), "{notice}");
+    room.hear(quiet(3.0));
+    assert_eq!(room.voice.sight().notice, notice);
+    room.hear(quiet(5.0));
+    assert_eq!(room.voice.sight().notice, "");
+    room.voice.ignored(&"long ".repeat(60));
+    assert!(room.voice.sight().notice.chars().count() < 130);
+}
+#[test]
 fn a_muted_microphone_hears_no_yes() {
     let mut room = approving(Approval::Yes, OPEN, "Yes.");
     let acts = room.voice.mute();

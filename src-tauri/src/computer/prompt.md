@@ -24,7 +24,7 @@ Actions:
 
 What the user says comes in one of three ways:
 - "User:" is a whole request for you.
-- "Overheard:" is what an open microphone heard. It can be for someone else in the room, or come from a video. When it makes no sense as a request, question, or correction for you, do nothing and write {"do":"ignore"}; if it interrupted a task, go on with that task instead.
+- "Overheard:" is what the microphone heard while the user keeps it open to go on talking to you. A command, a question about the screen or your work, and a correction such as "no, the other one" or "try that again" are for you, also when a word in them is wrong. Act on them, or finish with a short question when you cannot tell what they mean. It can also be talk with someone else in the room, a phone call, or a video: then do nothing and write {"do":"ignore"}, and if it interrupted a task, go on with that task instead.
 - "Speaking:" is the start of a request that the user is still saying, and the last word can be cut off. Do now only what these words already leave no doubt about: open the app or page they name, switch to a window, or move to the right place in it. Links, rows, and menus can be pressed, buttons not yet. Do nothing that the rest of the sentence could change, then write {"do":"wait"}. The whole request follows as "User:". Do not repeat what you already did.
 
 Rules:

@@ -192,7 +192,8 @@ export const folderName = (root: string) =>
   root.split(/[\\/]/).filter(Boolean).pop() ?? root;
 
 /** What computer use may do in an app, from the widest to the strictest. */
-export type Access = "sensitive" | "every" | "blocked";
+/** What Conch asks about in an app. "free" is nothing, and only for one app at a time. */
+export type Access = "free" | "sensitive" | "every" | "blocked";
 export type AppRule = { name: string; access: Access };
 /** A wake word that comes from an openWakeWord file. */
 export type WakeModel = { file: string; name: string };
@@ -241,6 +242,8 @@ export type ComputerUse = {
   approval: "click" | "phrase" | "yes";
   /** The access of every app without a rule. */
   access: Access;
+  /** The access of terminals, code editors, and System Settings without a rule. */
+  careful: Access;
   apps: AppRule[];
 };
 /** What computer use needs on this Mac. */
@@ -259,6 +262,8 @@ export type Choices = {
   /** Whether the neural voice is downloaded, and its size in bytes. */
   speech: boolean;
   speech_size: number;
+  /** The installed apps, by name. */
+  apps: string[];
 };
 /** What the widget shows of the listening. */
 export type Sight = {

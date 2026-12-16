@@ -44,7 +44,7 @@
 - Spoken answer: the answer read aloud, off by default, by the Supertonic 3 voice model in a process of its own or by the macOS voice.
 - Request: one task the user speaks or types in the widget. A new request replaces the one that runs.
 - Approval: the user's click on Allow once for one action of a request, or a spoken yes when Approve with allows that. It counts only while nothing that matters changed in the window since Conch asked. A running clock and new lines in a chat do not matter.
-- App access: the default and per-app rules under Permissions for what Computer use may do in an app: Sensitive actions (asks before those), Every action (asks before each), or Blocked. An app rule can only make the access stricter than the choice for all apps.
+- App access: what Computer use asks about in an app, chosen under Ask before: Nothing, Sending, deleting, paying, Every action, or Blocked. An app's own choice decides for it. Without one, terminals, code editors, and System Settings have theirs, and every other app has the one for any app.
 - Cua Driver: the separate app that reads windows and sends clicks and keys for Computer use. It holds the Accessibility and Screen Recording permissions that Computer use needs.
 - Microphone: the input device Conch records from. System default follows the system input, and a chosen device that is not connected falls back to it.
 - Protected span: transcript text that mappings or exact repository matches identify for preservation through cleanup.

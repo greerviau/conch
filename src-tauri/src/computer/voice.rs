@@ -54,7 +54,12 @@ const UNFINISHED: f32 = 0.1;
 const UNHEARD: &str = "Conch heard no words. Try again.";
 /// Why a spoken yes did not count.
 const CLICK: &str = "Conch takes a yes only as a click. Click Allow once.";
-const MORE: &str = "Say \"yes, approve it\" or click Allow once.";
+/// The most words that an unclear yes has. More of them are a request.
+const SHORT: usize = 3;
+/// How long the widget shows words that the assistant took as meant for someone else, and the
+/// most characters of them.
+const FADE: usize = samples(7000);
+const SHOWN: usize = 80;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
@@ -109,6 +114,8 @@ pub enum Act {
     Stop,
     /// Says yes or no to the question with this number.
     Answer(u64, bool),
+    /// What was said sounds like an answer and is no clear one.
+    Missed,
     /// Shows the widget.
     Reveal,
     /// Shows the widget with the cursor in it.
@@ -406,6 +413,10 @@ pub struct Voice {
     /// When the shortcut went down, until it comes up.
     pressed: Option<Instant>,
     notice: String,
+    /// Whether the notice is about the open question.
+    answered: bool,
+    /// The audio after which the notice goes away, when it does.
+    fade: Option<usize>,
     /// Whether a request runs or Conch speaks.
     busy: bool,
     /// The number of the question that waits for an answer.
@@ -464,11 +475,33 @@ impl Voice {
             return Some(Act::Answer(question, true));
         }
         self.notice = match self.options.approval {
-            Approval::Click => CLICK,
-            _ => MORE,
-        }
-        .into();
+            Approval::Click => CLICK.into(),
+            _ => format!("Say \"{}\" or click Allow once.", self.yes()),
+        };
+        (self.answered, self.fade) = (true, None);
         None
+    }
+    /// What to say to allow an action.
+    fn yes(&self) -> &'static str {
+        match self.options.approval {
+            Approval::Phrase => "yes, approve it",
+            _ => "yes",
+        }
+    }
+    /// Whether `words` are an answer that the recognizer got wrong. The widget then shows them, and
+    /// the question stays.
+    fn missed(&mut self, words: &str) -> bool {
+        if !self.answering() || !phrase::like_yes(words) {
+            return false;
+        }
+        if words.split_whitespace().count() > SHORT {
+            return false;
+        }
+        let yes = self.yes();
+        let words = words.trim_end_matches(['.', '!', '?']);
+        self.notice = format!("Heard \"{words}\". Say \"{yes}\" or click Allow once.");
+        (self.answered, self.fade) = (true, None);
+        true
     }
     /// Turns off a microphone that stays open, and one that waits for an answer.
     fn shut(&mut self) {
@@ -477,8 +510,25 @@ impl Voice {
     /// Tells whether a request runs or Conch speaks, and which question is open. Returns what that
     /// changes about the microphone.
     pub fn situation(&mut self, busy: bool, asking: Option<u64>) -> Vec<Act> {
-        if asking != self.asking && [CLICK, MORE].contains(&&*self.notice) {
-            self.notice.clear();
+        if asking != self.asking {
+            if std::mem::take(&mut self.answered) {
+                self.notice.clear();
+            }
+            // A noise before the question is no part of the answer.
+            if asking.is_some()
+                && let Mind::Talking(talk) = &mut self.mind
+                && talk.by == By::Live
+                && !talk.told
+                && talk.pending.is_none()
+                && talk.parts.is_empty()
+                && talk.words().is_empty()
+            {
+                let length = talk.heard.audio.len();
+                if talk.heard.speech(0, length).1 >= PAUSE {
+                    let audio = talk.heard.audio.split_off(length - PAUSE);
+                    **talk = Talk::new(By::Live, asking, &audio);
+                }
+            }
         }
         (self.busy, self.asking) = (busy, asking);
         let mut acts = vec![];
@@ -511,9 +561,19 @@ impl Voice {
             _ => None,
         }
     }
+    /// The assistant took `words` as meant for someone else.
+    pub fn ignored(&mut self, words: &str) {
+        let mut shown: String = words.trim().chars().take(SHOWN).collect();
+        if shown.len() < words.trim().len() {
+            shown.push_str("...");
+        }
+        self.note(&format!("Not taken as meant for Conch: \"{shown}\""));
+        self.fade = Some(FADE);
+    }
     /// Shows `text` in the widget.
     pub fn note(&mut self, text: &str) {
         self.notice = text.into();
+        (self.answered, self.fade) = (false, None);
     }
     pub fn sight(&self) -> Sight {
         let state = match &self.mind {
@@ -544,12 +604,11 @@ impl Voice {
             early,
             notice: self.notice.clone(),
             wake,
-            yes: match self.options.approval {
-                _ if !self.answering() || !self.microphone => "",
-                Approval::Phrase => "yes, approve it",
-                _ => "yes",
-            }
-            .into(),
+            yes: if self.answering() && self.microphone {
+                self.yes().into()
+            } else {
+                String::new()
+            },
         }
     }
     /// The words of `talk` without the wake word that began it, and whether one did.
@@ -744,6 +803,13 @@ impl Voice {
         self.hear()
     }
     pub fn feed(&mut self, samples: &[f32]) -> Vec<Act> {
+        if let Some(left) = &mut self.fade {
+            *left = left.saturating_sub(samples.len());
+            if *left == 0 {
+                self.fade = None;
+                self.notice.clear();
+            }
+        }
         match &mut self.mind {
             Mind::Waiting(air) => {
                 air.heard.push(samples);
@@ -1082,6 +1148,7 @@ impl Voice {
             (Some(word @ (Word::Yes | Word::Sure)), Some(question)) if self.answering() => {
                 self.agree(word, question).into_iter().collect()
             }
+            (None, Some(_)) if self.missed(text.words.trim()) => vec![Act::Missed],
             (Some(word @ (Word::Off | Word::Close)), _) if self.live => {
                 let mut acts = self.hidden();
                 acts.extend(stops.then_some(Act::Stop));
@@ -1127,6 +1194,7 @@ impl Voice {
             (Some(word @ (Word::Yes | Word::Sure)), Some(question)) => {
                 acts.extend(self.agree(word, question));
             }
+            (None, Some(_)) if self.missed(&words) => acts.push(Act::Missed),
             _ if words.is_empty() => {
                 if by == By::Hand {
                     self.notice = UNHEARD.into();

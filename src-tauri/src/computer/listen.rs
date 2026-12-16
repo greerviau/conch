@@ -52,6 +52,8 @@ pub enum Note {
     Judged(u64, Option<Verdict>),
     /// Conch asks for an approval, which the microphone can have to open for.
     Asking,
+    /// The assistant took these words as meant for someone else.
+    Ignored(String),
 }
 #[derive(Clone, Copy, Default)]
 pub struct Situation {
@@ -115,6 +117,10 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
             Some(Note::Mute) => voice.mute(),
             Some(Note::Cancel) => voice.cancel(),
             Some(Note::Hidden) => voice.hidden(),
+            Some(Note::Ignored(words)) => {
+                voice.ignored(&words);
+                vec![]
+            }
             Some(Note::Device) => voice.reopen(),
             Some(Note::Escape) => {
                 voice.note("Another app uses Esc as a shortcut. Use Stop here instead.");
@@ -237,7 +243,7 @@ pub fn named_app<'a>(words: &str, apps: &'a [String]) -> Option<&'a str> {
     best.map(|(app, _)| app)
 }
 /// The names of the installed applications.
-fn installed_apps() -> Vec<String> {
+pub fn installed_apps() -> Vec<String> {
     let home = std::env::home_dir().map(|home| home.join("Applications"));
     let folders = [
         "/Applications",
@@ -547,6 +553,13 @@ impl Room for Conch {
                 });
             }
             Act::Submit { words, overheard } => {
+                let count = words.split_whitespace().count();
+                let how = if overheard {
+                    ", without a wake word"
+                } else {
+                    ""
+                };
+                log::info("computer use", &format!("Heard {count} words{how}"));
                 let said = if overheard {
                     Said::Overheard
                 } else {
@@ -555,8 +568,10 @@ impl Room for Conch {
                 self.submit(&words, said);
             }
             Act::Stop => super::stop(&self.app),
+            Act::Missed => log::info("computer use", "Heard no clear answer to a question"),
             Act::Answer(question, yes) => {
                 // A yes that the user called off is none.
+                log::info("computer use", "Heard an answer to a question");
                 if !yes || computer.control.withdrawals() == self.withdrawals {
                     computer.control.answer(question, yes);
                 }

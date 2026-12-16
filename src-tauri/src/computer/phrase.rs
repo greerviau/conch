@@ -3,6 +3,7 @@
 //! by sound.
 
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
 /// The words of `text` before this one can hold the start of a wake word, for "Um, hey Jarvis".
 const STARTS: usize = 3;
@@ -286,8 +287,54 @@ pub fn word(text: &str) -> Option<Word> {
     let most = most.into_iter().find(|word| all.contains(word));
     most.or_else(|| all.first().copied())
 }
+/// How a yes with what to do can sound. Recognizers lose the start of a yes and write another
+/// form of the word after it, such as "S. Approve it" and "Yes, approved".
+static SURE: LazyLock<Vec<Vec<char>>> = LazyLock::new(|| {
+    let all = [
+        "approve it",
+        "approve",
+        "allow it",
+        "confirm it",
+        "send it",
+        "submit it",
+        "post it",
+        "delete it",
+        "do it",
+        "go ahead",
+    ];
+    let sounds = |text: &str| text.split(' ').flat_map(sounds).collect();
+    all.iter()
+        .map(|words| sounds(&format!("yes {words}")))
+        .collect()
+});
+/// How far what was heard can be from one of them, also as a part of its length. "Unsend" is
+/// further from "send" than this.
+const CLOSE: (f32, f32) = (1.25, 0.2);
+/// Whether `text` starts like a yes to a question.
+pub fn like_yes(text: &str) -> bool {
+    let words = words(text);
+    let word = |word: &str| {
+        let word = word.to_lowercase();
+        matches!(&*word, "yes" | "yeah" | "yep") || word.starts_with("approv")
+    };
+    words.first().is_some_and(|(_, first)| word(first))
+}
 /// Whether `said` is a yes and then what to do, such as "yes send it".
 fn sure(said: &str) -> bool {
+    if matches!(
+        said,
+        "approve it" | "approved" | "i approve" | "i approve it"
+    ) {
+        return true;
+    }
+    let heard: Vec<char> = said.split(' ').flat_map(sounds).collect();
+    let close = |wanted: &Vec<char>| {
+        let most = CLOSE.0.min(CLOSE.1 * wanted.len() as f32);
+        distance(wanted, &heard) <= most
+    };
+    if SURE.iter().any(close) {
+        return true;
+    }
     let rest = ["yes ", "yeah ", "yep "]
         .iter()
         .find_map(|yes| said.strip_prefix(yes));
@@ -325,8 +372,7 @@ fn single(said: &str) -> Option<Word> {
         // Recognizers write this for a noise.
         | "you"
         | "that's all" | "that's it" => Word::Enough,
-        "yes" | "yeah" | "yep" | "do it" | "allow" | "allow it" | "allow once" | "approve"
-        | "approve it" | "go ahead" | "send it" | "confirm" => Word::Yes,
+        "yes" | "yeah" | "yep" | "do it" | "allow" | "allow it" | "allow once" | "approve" | "go ahead" | "send it" | "confirm" => Word::Yes,
         "no" | "nope" | "don't" | "do not" | "don't allow" | "do not allow" | "don't do it"
         | "don't send it" => Word::No,
         _ => return None,
@@ -455,9 +501,24 @@ mod tests {
             ("Yeah, approve it", Some(Word::Sure)),
             ("Yes please, go ahead!", Some(Word::Sure)),
             ("Yes, you can delete it now", Some(Word::Sure)),
+            // The recognizer often loses the start of a yes, or hears another form of the word.
+            ("S. Approve it.", Some(Word::Sure)),
+            ("us, approve it", Some(Word::Sure)),
+            ("Yes, approved.", Some(Word::Sure)),
+            ("Yes, sent it.", Some(Word::Sure)),
+            ("Yes, to it", Some(Word::Sure)),
+            ("Yes, go head", Some(Word::Sure)),
+            ("Approve it.", Some(Word::Sure)),
+            ("Yes, unsend it", None),
+            ("Yes, improve it", None),
+            ("Yes, remove it", None),
+            ("Yes, did it", None),
+            ("No, approve it", None),
+            ("Yes, that's it.", None),
+            ("Yes, said that", None),
             ("Yes, please.", Some(Word::Yes)),
             ("Yes. Yes.", Some(Word::Yes)),
-            ("Approve it", Some(Word::Yes)),
+            ("Send it", Some(Word::Yes)),
             ("Yes, send it to Noah", None),
             ("Yes, but send it later", None),
             ("Yes, don't send it", None),

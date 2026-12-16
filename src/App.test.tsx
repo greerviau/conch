@@ -81,6 +81,7 @@ const fixture = () => ({
       linger: 30,
       approval: "click",
       access: "sensitive",
+      careful: "every",
       apps: [],
     },
   },

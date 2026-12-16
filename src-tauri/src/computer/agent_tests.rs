@@ -351,6 +351,25 @@ fn a_yes_does_not_count_after_the_recipient_changes() {
 }
 
 #[test]
+fn a_question_about_mere_control_leaves_out_the_filled_in_fields() {
+    let mut session = session(vec![
+        vec![r#"{"do":"type","id":3,"text":"hi"}"#, DONE],
+        vec![DONE],
+    ]);
+    session.rules.locked().access = Access::Every;
+    session.fake.mail.locked().recipient = "Maya".into();
+    let task = session.start("reply");
+    let question = session.question();
+    assert_eq!(question.reason, "control Mail");
+    assert_eq!(question.fields, Vec::<String>::new());
+    // What the question leaves out still has to stay the same.
+    session.fake.mail.locked().recipient = "Noah".into();
+    session.control.answer(question.number, true);
+    task.join().unwrap();
+    assert!(session.heard(1).contains("no longer counts"));
+}
+
+#[test]
 fn a_message_that_was_already_replaced_never_runs() {
     let mut session = session(vec![vec![DONE]]);
     let old = session.control.interrupt();

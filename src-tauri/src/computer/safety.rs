@@ -9,6 +9,8 @@ use std::sync::LazyLock;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
+    /// Asks about nothing. The user can choose this only for one application.
+    Free,
     /// Asks before an action that sends, deletes, pays, or cannot be undone.
     #[default]
     Sensitive,
@@ -23,27 +25,45 @@ pub struct AppRule {
     pub name: String,
     pub access: Access,
 }
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Rules {
     /// The access of an application without a rule.
     pub access: Access,
+    /// The access of the applications in `CAREFUL` without a rule.
+    pub careful: Access,
     pub apps: Vec<AppRule>,
 }
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            access: Access::default(),
+            careful: Access::Every,
+            apps: vec![],
+        }
+    }
+}
 impl Rules {
-    /// The strictest of the default, the user's rule, and the limit Conch sets itself, so a
-    /// rule can only tighten access.
+    /// What counts until the user has finished speaking.
+    pub fn unfinished(&self) -> Self {
+        let mut rules = self.clone();
+        for rule in &mut rules.apps {
+            rule.access = rule.access.max(Access::Sensitive);
+        }
+        rules
+    }
+    /// The user's rule for the application, or else what its kind has. Password managers and
+    /// Conch are blocked whatever the user chose.
     pub fn access(&self, app: &str) -> Access {
-        let own = if named(app, &PRIVATE) || named(app, &SELF) {
-            Access::Blocked
-        } else if named(app, &CAREFUL) {
-            Access::Every
+        if named(app, &PRIVATE) || named(app, &SELF) {
+            return Access::Blocked;
+        }
+        let rules = self.apps.iter().filter(|rule| named(app, &[&rule.name]));
+        let usual = if named(app, &CAREFUL) {
+            self.careful.max(self.access)
         } else {
-            Access::Sensitive
+            self.access
         };
-        let chosen = self.apps.iter().filter(|rule| named(app, &[&rule.name]));
-        chosen
-            .map(|rule| rule.access)
-            .fold(own.max(self.access), Access::max)
+        rules.map(|rule| rule.access).max().unwrap_or(usual)
     }
     pub fn blocked(&self, app: &str) -> bool {
         self.access(app) == Access::Blocked
@@ -139,8 +159,17 @@ static CHAT: LazyLock<Regex> = LazyLock::new(|| {
 const EDITORS: [&str; 6] = [
     "TextEdit", "Notes", "Pages", "Obsidian", "Stickies", "Numbers",
 ];
-/// Applications where any input can run a command, change the system, or drive another agent.
-const CAREFUL: [&str; 33] = [
+/// Applications that run an assistant, which acts on what it is sent or allowed.
+const AGENTS: [&str; 3] = ["T3 Code", "Claude", "Codex"];
+/// Buttons that let such an assistant go on, besides those in `WORDS`.
+static LETTING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(run|yes|always|continue|full access|bypass|trust|enable|skip|stop|retry|resume)\b",
+    )
+    .unwrap()
+});
+/// Applications where any input can run a command or change the system.
+const CAREFUL: [&str; 30] = [
     "Terminal",
     "iTerm",
     "iTerm2",
@@ -165,9 +194,6 @@ const CAREFUL: [&str; 33] = [
     "PyCharm",
     "WebStorm",
     "RustRover",
-    "T3 Code",
-    "Claude",
-    "Codex",
     "System Settings",
     "System Preferences",
     "Script Editor",
@@ -201,6 +227,10 @@ pub fn off_limits(app: &str) -> String {
     } else {
         format!("{app} is blocked in Conch")
     }
+}
+/// The reason of a question that is asked only because every action in `app` asks.
+pub fn control(app: &str) -> String {
+    format!("control {app}")
 }
 fn named(app: &str, list: &[&str]) -> bool {
     let app = app.strip_suffix(".app").unwrap_or(app);
@@ -432,9 +462,7 @@ fn media_access(players: &[String], rules: &Rules) -> Option<Access> {
 }
 pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
     use Verdict::*;
-    let &Scene {
-        row, app, title, ..
-    } = scene;
+    let &Scene { row, app, .. } = scene;
     let kind = action["do"].as_str().unwrap_or_default();
     if matches!(kind, "say" | "done" | "look" | "window") {
         return Allow;
@@ -461,14 +489,14 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
         return match rules.access(name) {
             Access::Blocked => Refuse(off_limits(name)),
             Access::Every => Ask(format!("open {name}")),
-            Access::Sensitive => risk.map_or(Allow, |risk| Ask(risk.into())),
+            Access::Sensitive | Access::Free => risk.map_or(Allow, |risk| Ask(risk.into())),
         };
     }
     if kind == "media" {
         return match media_access(scene.players.as_deref().unwrap_or_default(), rules) {
             Some(Access::Blocked) => Refuse("the app that plays is blocked in Conch".into()),
             Some(Access::Every) => Ask("control what plays".into()),
-            Some(Access::Sensitive) => Allow,
+            Some(Access::Free | Access::Sensitive) => Allow,
             None => {
                 Refuse("Conch cannot tell which app would get it. Use the player itself".into())
             }
@@ -499,9 +527,19 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
         }
         _ => {}
     }
-    if rules.access(app) == Access::Every {
-        return Ask(format!("control {app}"));
+    match (rules.access(app), sensitive(action, scene, kind, risk)) {
+        (Access::Every, Allow) => Ask(control(app)),
+        (Access::Free, Ask(_)) => Allow,
+        (_, verdict) => verdict,
     }
+}
+/// Whether an action that can be carried out sends, deletes, pays, or cannot be undone.
+fn sensitive(action: &Value, scene: &Scene, kind: &str, risk: Option<&str>) -> Verdict {
+    use Verdict::*;
+    let &Scene {
+        row, app, title, ..
+    } = scene;
+    let agent = named(app, &AGENTS);
     if let Some(risk) = risk {
         return Ask(risk.into());
     }
@@ -527,7 +565,8 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
             // A long label on a list row is content, such as an email subject.
             let content = matches!(row.role.as_str(), "AXRow" | "AXCell")
                 && row.label.split_whitespace().count() > 4;
-            match row.find(&WORDS) {
+            let letting = || row.find(&LETTING).filter(|_| agent);
+            match row.find(&WORDS).or_else(letting) {
                 Some(word) if !content => Ask(word.to_lowercase()),
                 _ => Allow,
             }
@@ -579,7 +618,9 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
             if searches(row) && leaves(text, scene.request) {
                 return Ask("open this address".into());
             }
-            let chat = CHAT.is_match(app) || CHAT.is_match(title);
+            // A line break runs a command in a terminal, whose text area looks like any other.
+            let runs = agent || named(app, &CAREFUL);
+            let chat = runs || CHAT.is_match(app) || CHAT.is_match(title);
             if text.contains(['\n', '\r', '\t']) && (chat || row.role != "AXTextArea") {
                 return Ask("type line breaks, which can send or submit".into());
             }
@@ -625,6 +666,7 @@ mod tests {
         });
         Rules {
             access,
+            careful: Access::Every,
             apps: apps.collect(),
         }
     }
@@ -860,12 +902,7 @@ mod tests {
     }
     #[test]
     fn terminals_and_editors_ask_for_every_action_even_to_open() {
-        for app in [
-            "Terminal",
-            "T3 Code (Beta)",
-            "Visual Studio Code",
-            "System Settings",
-        ] {
+        for app in ["Terminal", "Visual Studio Code", "System Settings"] {
             let field = row("AXTextArea", "");
             let typed = json!({"do":"type","text":"ls"});
             assert!(asks(typed, Some(&field), app), "{app}");
@@ -876,7 +913,40 @@ mod tests {
         assert_eq!(plain(menu, None, "Codeword"), Verdict::Allow);
     }
     #[test]
-    fn a_rule_tightens_one_app_and_never_loosens_it() {
+    fn an_app_that_runs_an_assistant_asks_only_before_what_that_one_could_act_on() {
+        for app in ["T3 Code (Beta)", "Claude", "Codex"] {
+            let field = row("AXTextArea", "Message");
+            assert!(!asks(json!({"do":"open","app":app}), None, "Mail"), "{app}");
+            for label in ["New thread", "Invoice Export Mode, northwind"] {
+                let button = row("AXButton", label);
+                assert!(!asks(json!({"do":"press"}), Some(&button), app), "{label}");
+            }
+            let typed = json!({"do":"type","text":"hello"});
+            assert!(!asks(typed, Some(&field), app), "{app}");
+            let lines = json!({"do":"type","text":"hello\n"});
+            assert!(asks(lines, Some(&field), app), "{app}");
+            let enter = json!({"do":"key","keys":["return"]});
+            assert!(asks(enter, Some(&field), app), "{app}");
+            for label in [
+                "Send",
+                "Approve once",
+                "Yes, and don't ask again for this command",
+                "Always allow",
+                "Run",
+                "Continue",
+                "Full access",
+                "Stop",
+                "Retry",
+            ] {
+                let button = row("AXButton", label);
+                assert!(asks(json!({"do":"press"}), Some(&button), app), "{label}");
+            }
+        }
+        let run = row("AXButton", "Run");
+        assert!(!asks(json!({"do":"press"}), Some(&run), "Mail"));
+    }
+    #[test]
+    fn a_rule_decides_for_its_app_whatever_the_others_have() {
         let chosen = rules(
             Access::Sensitive,
             &[("Mail", Access::Every), ("Notes", Access::Blocked)],
@@ -885,16 +955,23 @@ mod tests {
         assert_eq!(chosen.access("Notes"), Access::Blocked);
         assert_eq!(chosen.access("Safari"), Access::Sensitive);
         let strict = rules(
-            Access::Every,
-            &[("Mail", Access::Sensitive), ("Terminal", Access::Sensitive)],
+            Access::Blocked,
+            &[("Mail", Access::Sensitive), ("Terminal", Access::Free)],
         );
-        assert_eq!(strict.access("Mail"), Access::Every);
-        assert_eq!(strict.access("Terminal"), Access::Every);
-        assert_eq!(rules(Access::Blocked, &[]).access("Mail"), Access::Blocked);
-        assert_eq!(
-            rules(Access::Sensitive, &[(" ", Access::Blocked)]).access("Mail"),
-            Access::Sensitive
+        assert_eq!(strict.access("Mail"), Access::Sensitive);
+        assert_eq!(strict.access("Terminal"), Access::Free);
+        assert_eq!(strict.access("Notes"), Access::Blocked);
+        assert_eq!(strict.access("Xcode"), Access::Blocked);
+        let mut loose = rules(Access::Sensitive, &[(" ", Access::Blocked)]);
+        assert_eq!(loose.access("Mail"), Access::Sensitive);
+        loose.careful = Access::Sensitive;
+        assert_eq!(loose.access("Terminal"), Access::Sensitive);
+        // Two rules can fit one app. The stricter one counts.
+        let both = rules(
+            Access::Sensitive,
+            &[("T3 Code", Access::Every), ("T3 Code (Beta)", Access::Free)],
         );
+        assert_eq!(both.access("T3 Code (Beta)"), Access::Every);
         let press = json!({"do":"press"});
         let reply = row("AXButton", "Reply");
         assert!(matches!(
@@ -905,6 +982,66 @@ mod tests {
             judge(press, Some(&reply), "Notes", &chosen),
             Verdict::Refuse(_)
         ));
+    }
+    #[test]
+    fn an_app_that_never_asks_still_keeps_passwords_and_other_apps_safe() {
+        let free = rules(Access::Sensitive, &[("Mail", Access::Free)]);
+        let send = row("AXButton", "Send");
+        let press = json!({"do":"press","risk":"send it"});
+        assert_eq!(
+            judge(press.clone(), Some(&send), "Mail", &free),
+            Verdict::Allow
+        );
+        assert!(matches!(
+            judge(press.clone(), Some(&send), "Slack", &free),
+            Verdict::Ask(_)
+        ));
+        // What happens before the user has finished stays careful.
+        assert!(matches!(
+            judge(press, Some(&send), "Mail", &free.unfinished()),
+            Verdict::Ask(_)
+        ));
+        let secret = row("AXSecureTextField", "Password");
+        for action in [json!({"do":"type","text":"x"}), json!({"do":"press"})] {
+            assert!(matches!(
+                judge(action, Some(&secret), "Mail", &free),
+                Verdict::Refuse(_)
+            ));
+        }
+        let field = row("AXTextField", "Subject");
+        assert!(matches!(
+            judge(
+                json!({"do":"type","text":"a\u{1b}b"}),
+                Some(&field),
+                "Mail",
+                &free
+            ),
+            Verdict::Refuse(_)
+        ));
+    }
+    #[test]
+    fn a_terminal_that_asks_less_still_asks_before_a_command_runs() {
+        let loose = rules(Access::Sensitive, &[("Terminal", Access::Sensitive)]);
+        let field = row("AXTextArea", "shell");
+        let judged = |action| judge(action, Some(&field), "Terminal", &loose);
+        assert_eq!(judged(json!({"do":"type","text":"ls"})), Verdict::Allow);
+        for action in [
+            json!({"do":"type","text":"ls\n"}),
+            json!({"do":"set","text":"ls\n"}),
+            json!({"do":"key","keys":["return"]}),
+        ] {
+            assert!(matches!(judged(action), Verdict::Ask(_)));
+        }
+    }
+    #[test]
+    fn a_question_names_the_danger_before_the_rule() {
+        let every = rules(Access::Every, &[]);
+        let ask = |label| {
+            let button = row("AXButton", label);
+            judge(json!({"do":"press"}), Some(&button), "Mail", &every)
+        };
+        assert_eq!(ask("Send"), Verdict::Ask("send".into()));
+        assert_eq!(ask("Reply"), Verdict::Ask(control("Mail")));
     }
     #[test]
     fn playing_and_pausing_asks_only_when_every_action_does() {

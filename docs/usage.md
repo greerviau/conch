@@ -260,7 +260,7 @@ Controls groups the other choices under Listening, Wake words, Answers, and Widg
 With Keep mic open, the microphone stays on after you used the shortcut or the wake word, so you can go on talking. It turns off when you click the stop button in the widget, close the widget, or say "stop listening" or "close".
 While a task runs or you speak, the stop button, Esc, and "stop" end that and leave the microphone on.
 
-The assistant gets what the microphone hears as overheard and ignores what is not for it. Say the wake word first when you want no doubt. Echo cancellation takes out what the Mac plays, so neither a video nor Conch's own voice counts. Conch refuses to keep a microphone open that macOS cannot do this for.
+The assistant gets what the microphone hears as overheard and ignores what is not for it. The widget then shows those words for seven seconds, so you can say it again when they were for Conch. Say the wake word first when you want no doubt. Echo cancellation takes out what the Mac plays, so neither a video nor Conch's own voice counts. Conch refuses to keep a microphone open that macOS cannot do this for.
 
 Judge speech with Jev adds a second model that answers in about a tenth of a second. Jev decides which words are for Conch, so the others never reach the assistant, and it notices sooner that you have finished. Make a key at [TypeSafe](https://typesafe.ai), add `export JEV_API_KEY=<key>` to your shell's startup file, and restart Conch. Conch never saves the key. When Jev does not answer, Conch works as it does without it.
 
@@ -319,17 +319,20 @@ A task waits while you dictate, and Conch listens to nothing else then.
 
 Conch asks before an action that sends, deletes, pays, or confirms, and before it presses Return outside a search field or a text editor. It also asks before it opens an address that could carry data. A web search, the start page of any site, and an address that you said open without a question. So does a page of a well-known site, such as Netflix or YouTube, unless the address can do more than show a page, such as download a file. It finds sensitive actions by the words on the button in English and some words in German, French, Spanish, Italian, Portuguese, and Dutch, by asking the assistant to mark them, and by asking about every button it cannot read. A button whose effect its label does not tell can still be pressed without a question, so restrict the apps where that matters.
 The question shows the action, the app and window, the filled-in fields, and why Conch asks. Scroll inside the fields to read long text. Allow once allows that one action. Do not allow, or a spoken no, ends the task.
-Approve with, under Permissions, decides whether a spoken yes counts. Click only is the default, because anyone in the room can say yes. The second choice needs a yes with what to do, such as "yes, approve it" or "yes, send it", and the third takes a plain "yes". With the last two, the microphone turns on while Conch asks, and it counts only what is said after the question appears. Nothing counts while Conch is muted or after you closed the widget. If you start to type or dictate before you answer, or the window changes in a way that matters, the action is not done. A running clock, the position of a player, and new lines in a chat do not matter. Another title, a changed field, a new dialog, or a changed button does. The question says so when Conch could read only a part of the window.
+Approve with, under Permissions, decides whether a spoken yes counts. Click only is the default, because anyone in the room can say yes. The second choice needs a yes with what to do, such as "yes, approve it" or "yes, send it", and the third takes a plain "yes". A yes that the recognizer wrote a little differently, such as "yes, approved", counts too. When Conch could not make it out, the widget shows what it heard and goes on asking. With the last two, the microphone turns on while Conch asks, and it counts only what is said after the question appears. Nothing counts while Conch is muted or after you closed the widget. If you start to type or dictate before you answer, or the window changes in a way that matters, the action is not done. A running clock, the position of a player, and new lines in a chat do not matter. Another title, a changed field, a new dialog, or a changed button does. The question says so when Conch could read only a part of the window.
 Conch acts only on what an app lists for accessibility. It cannot click a spot that it sees only in a picture.
 A hidden widget comes back when Conch has a question or an answer.
 
-Permissions lists the built-in restrictions separately. Under App access, choose the default for other apps.
+Ask before, under Permissions, sets what Conch asks about:
 
-- Sensitive actions asks before the actions above.
-- Every action asks before each click, key, and typed text. Terminals, code editors, System Settings, and similar apps always have at least this.
-- Blocked keeps Conch from reading or using the app. Password managers are always blocked. So is Conch, so the assistant cannot change its own settings. Conch never types in a password field.
+- Sending, deleting, paying asks before the actions above. Any app starts with this.
+- Every action asks before each click, key, and typed text. Terminals, code editors, and System Settings start with this, because any input there can run a command.
+- Blocked keeps Conch from reading or using the app.
+- Nothing never asks, so Conch also sends, deletes, and pays there. You can choose it only for one app at a time.
 
-Restrict app adds a rule for one app. A rule can only make access stricter than the choice for all apps. A rule covers an app, so a website in a browser has the browser's access.
+Add app gives one app a choice of its own, looser or stricter than the others. It covers the whole app, so a website in a browser has the browser's choice.
+T3 Code, Claude, and Codex ask like any app, and also before a button that lets their assistant go on, such as Run, Continue, or Always allow.
+Password managers are always blocked. So is Conch, so the assistant cannot change its own settings. Conch never types in a password field.
 Play and pause go to the app that macOS chooses, so the rules of every app that plays sound count for them. When nothing plays and any app has a stricter rule, Conch uses the player's own button instead.
 
 ### Hermes
