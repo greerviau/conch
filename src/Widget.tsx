@@ -16,6 +16,7 @@ export const EMPTY: Board = {
   steps: [],
   question: null,
   reply: "",
+  saved: "",
   onscreen: false,
 };
 
@@ -175,6 +176,7 @@ function WidgetView({
   onStop,
   onHide,
   onAnswer,
+  onUndo,
   onListen,
 }: {
   /** Whether the widget is one line, which grows only for what needs the user. */
@@ -194,10 +196,12 @@ function WidgetView({
   onStop: () => void;
   onHide: () => void;
   onAnswer: (question: number, yes: boolean) => void;
+  /** Takes back what Conch remembered. */
+  onUndo: () => void;
   /** The microphone button. */
   onListen: () => void;
 }) {
-  const { state, question, reply, onscreen } = board;
+  const { state, question, reply, onscreen, saved } = board;
   const working = state === "working";
   const hearing = sight.state === "listening" || sight.state === "finishing";
   const active = working || talking || hearing;
@@ -224,7 +228,8 @@ function WidgetView({
   );
   const free = reply && !question && !hearing;
   const answer = free && !onscreen;
-  const body = !small || question || answer || problem || sight.notice;
+  const kept = saved && !question && !hearing;
+  const body = !small || question || answer || kept || problem || sight.notice;
   return (
     <section
       className={small ? "widget small" : "widget"}
@@ -335,6 +340,14 @@ function WidgetView({
               aria-live="polite"
             >
               {reply}
+            </p>
+          )}
+          {kept && (
+            <p className="saved" aria-live="polite">
+              <span>Remembered: {saved}</span>
+              <button className="link" onClick={onUndo}>
+                Undo
+              </button>
             </p>
           )}
           {problem && (
@@ -570,6 +583,7 @@ export function Widget() {
           if (sight.open) void run("computer_mic_off");
         }}
         onHide={() => void run("computer_hide")}
+        onUndo={() => void run("computer_forget")}
         onListen={() => void run("computer_listen")}
         onAnswer={(question, yes) => {
           void run("computer_answer", { question, yes });

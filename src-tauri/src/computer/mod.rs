@@ -19,6 +19,7 @@ pub mod judge;
 pub mod keys;
 pub mod listen;
 pub mod marks;
+mod memory;
 pub mod phrase;
 pub mod safety;
 pub mod speech;
@@ -118,6 +119,9 @@ pub struct ComputerUse {
     pub hermes: String,
     /// What the assistant always knows, in the user's words.
     pub context: String,
+    /// Whether Conch remembers what the user asks it to, and what that was.
+    pub remember: bool,
+    pub memories: Vec<String>,
     /// Whether the microphone stays on for more requests until the widget closes.
     pub keep_open: bool,
     /// Whether a wake word starts a request.
@@ -163,6 +167,8 @@ impl Default for ComputerUse {
             codex_model: codex::MODELS[0].id.into(),
             hermes: "http://127.0.0.1:8642".into(),
             context: String::new(),
+            remember: false,
+            memories: vec![],
             keep_open: false,
             wake: false,
             wake_by: WakeBy::default(),
@@ -281,6 +287,7 @@ impl ComputerUse {
         if self.wake_words.is_empty() {
             self.wake_words = default.wake_words;
         }
+        memory::tidy(&mut self.memories);
         self.context = self.context.trim().chars().take(CONTEXT).collect();
         for rule in &mut self.apps {
             rule.name = rule.name.trim().into();
@@ -415,7 +422,10 @@ impl Computer {
     fn shows(&self, event: &agent::Event) -> bool {
         let end = matches!(event, agent::Event::Idle { .. });
         // An answer on the screen needs no widget.
-        let seen = end && self.board.locked().onscreen;
+        let seen = {
+            let board = self.board.locked();
+            end && board.onscreen && board.saved.is_empty()
+        };
         event.needs_user() && !(end && self.closed.swap(false, SeqCst)) && !seen
     }
     /// Ends what was begun for words that came to nothing.
@@ -686,6 +696,7 @@ pub fn setup(app: &AppHandle) {
     std::thread::spawn(move || {
         let (heard, ruled, busy) = (handle.clone(), handle.clone(), handle.clone());
         let (drawn, answered, owned) = (handle.clone(), handle.clone(), handle.clone());
+        let (known, remembered) = (handle.clone(), handle.clone());
         let host = Host {
             report: Box::new(move |event| {
                 let needs_user = heard.state::<Computer>().shows(&event);
@@ -726,6 +737,22 @@ pub fn setup(app: &AppHandle) {
                 marks::answer(&answered, window, text, answers == Answers::Screen)
             }),
             own: Box::new(move |own| own_widget(&owned, own)),
+            memory: Box::new(move || {
+                let state = known.state::<AppState>();
+                let inner = state.inner.locked();
+                let settings = &inner.settings.computer_use;
+                let memories = settings.remember.then(|| settings.memories.clone());
+                memories.unwrap_or_default()
+            }),
+            remember: Box::new(move |text| {
+                change(&remembered, |settings| {
+                    if settings.remember {
+                        memory::add(&mut settings.memories, text)
+                    } else {
+                        Err("the user turned off remembering".into())
+                    }
+                })
+            }),
         };
         let app = handle.clone();
         let desktop = Cua::new(Box::new(move |lend| widget::lend_keyboard(&app, lend)));
@@ -797,6 +824,21 @@ fn hide(app: &AppHandle) {
     computer.control.drafting(false);
     computer.note(Note::Hidden);
     widget::hide(app);
+}
+/// Changes the settings of computer use that no other part of Conch follows, and saves them.
+fn change<T>(
+    app: &AppHandle,
+    edit: impl FnOnce(&mut ComputerUse) -> Result<T, String>,
+) -> Result<T, String> {
+    let state = app.state::<AppState>();
+    let mut inner = state.inner.locked();
+    let mut settings = inner.settings.clone();
+    let done = edit(&mut settings.computer_use)?;
+    if settings != inner.settings {
+        crate::storage::save(&state.data, &settings)?;
+        inner.settings = settings;
+    }
+    Ok(done)
 }
 /// Does what the assistant was asked to do to the widget.
 fn own_widget(app: &AppHandle, own: Own) -> Result<(), String> {
@@ -1039,6 +1081,20 @@ pub fn computer_clear(app: AppHandle) {
         show(&app, &board);
     }
 }
+/// Forgets what Conch remembers since the last request.
+#[tauri::command]
+pub fn computer_forget(app: AppHandle) -> Result<(), String> {
+    let saved = app.state::<Computer>().board.locked().saved.clone();
+    change(&app, |settings| {
+        settings.memories.retain(|memory| *memory != saved);
+        Ok(())
+    })?;
+    let computer = app.state::<Computer>();
+    let mut board = computer.board.locked();
+    board.saved.clear();
+    show(&app, &board);
+    Ok(())
+}
 /// The Stop button, which does the same as Escape. A microphone that stays open goes on.
 #[tauri::command]
 pub fn computer_stop(app: AppHandle) {
@@ -1248,6 +1304,8 @@ mod tests {
                 onscreen: false,
             }),
             own: Box::new(|_| Ok(())),
+            memory: Box::new(Vec::new),
+            remember: Box::new(|text| Ok(text.into())),
         };
         let heard = Arc::new(Mutex::new(vec![]));
         let brain = Broken(heard.clone());

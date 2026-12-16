@@ -65,6 +65,7 @@ pub fn run() {
             computer::computer_open,
             computer::computer_hide,
             computer::computer_fit,
+            computer::computer_forget,
             computer::computer_look,
             computer::computer_release,
             computer::computer_state,

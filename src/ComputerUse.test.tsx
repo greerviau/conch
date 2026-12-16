@@ -54,6 +54,8 @@ const saved: ComputerUse = {
   codex_model: "gpt-6.2-sol",
   hermes: "http://127.0.0.1:8642",
   context: "",
+  remember: false,
+  memories: [],
   keep_open: false,
   wake: false,
   wake_by: "phrase",
@@ -431,6 +433,31 @@ it("turns each way to listen and to answer on and off", async () => {
   choose("While you speak", "act");
   expect(changed).toHaveBeenLastCalledWith({ early: "act" });
   expect(screen.getByText(/as you talk/)).toBeTruthy();
+});
+it("lists what Conch remembers while that is on", async () => {
+  const memories = ["You take the 9:10", "Robin is your boss"];
+  await open({ ...saved, memories });
+  fireEvent.click(button("Controls"));
+  expect(screen.queryByText("You take the 9:10")).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Remember things" }));
+  expect(changed).toHaveBeenLastCalledWith({ remember: true });
+  cleanup();
+
+  await open({ ...saved, memories, remember: true });
+  fireEvent.click(button("Controls"));
+  fireEvent.click(button("Remove You take the 9:10"));
+  expect(changed).toHaveBeenLastCalledWith({
+    memories: ["Robin is your boss"],
+  });
+  const add = button("Add") as HTMLButtonElement;
+  const entry = screen.getByLabelText("Something to remember");
+  fireEvent.change(entry, { target: { value: " robin is your  BOSS" } });
+  expect(add.disabled).toBe(true);
+  fireEvent.change(entry, { target: { value: " You drink  tea " } });
+  fireEvent.click(add);
+  expect(changed).toHaveBeenLastCalledWith({
+    memories: ["Robin is your boss", "You drink tea"],
+  });
 });
 it("says that Hermes gets only whole requests", async () => {
   await open({ ...saved, assistant: "hermes", early: "act" });

@@ -20,7 +20,7 @@ Conch never falls back from a local choice to an assistant.
 
 Computer use is off by default, and nothing reads a window until you turn it on and send or start to speak a request.
 While a request runs, Conch sends the assistant your request, the local time, the text of the window it works in, the titles of up to 12 other open windows, and, when the text is not enough, a picture of that window. Claude Code sends them to Anthropic and Codex sends them to OpenAI, under your account. Hermes receives them on your server and sends them to the model that you set up there.
-The assistant also gets the text that you wrote under Your context.
+The assistant also gets the text that you wrote under Your context and, with Remember things, the list under Memory. Both are kept with the settings on this Mac.
 With Get ready, Conch reads the window in front while you still speak, and sends nothing before the request is whole. With Start working, it sends your words and the window to Claude Code or Codex several times while you speak.
 Window text can contain confidential information. Block the apps that Conch must not read under Permissions on the Computer use page. Their windows and titles are left out.
 Claude Code and Codex get no tools. They answer with actions, and Conch decides which of them need your yes. Codex still reads your global `AGENTS.md`.

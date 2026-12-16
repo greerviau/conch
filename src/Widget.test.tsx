@@ -633,3 +633,23 @@ it("leaves an answer that is on the screen to the screen", async () => {
     await act(async () => undefined);
   }
 });
+
+it("shows what Conch remembered and takes it back", async () => {
+  for (small of [true, false]) {
+    board = {
+      ...EMPTY,
+      state: "done",
+      reply: "Got it.",
+      onscreen: true,
+      saved: "You take the 9:10",
+    };
+    const { unmount } = render(<Widget />);
+    expect(
+      await screen.findByText(/Remembered: You take the 9:10/),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(ipc).toHaveBeenLastCalledWith("computer_forget", undefined);
+    unmount();
+    await act(async () => undefined);
+  }
+});

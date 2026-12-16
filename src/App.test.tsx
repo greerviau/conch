@@ -66,6 +66,8 @@ const fixture = () => ({
       codex_model: "gpt-6.2-sol",
       hermes: "http://127.0.0.1:8642",
       context: "",
+      remember: false,
+      memories: [],
       keep_open: false,
       wake: false,
       wake_by: "phrase",

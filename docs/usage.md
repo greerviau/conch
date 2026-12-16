@@ -259,7 +259,7 @@ The app in front stays in front all the time.
 
 A request can be "reply to Robin that 7:30 works", "pause the video", "put this next to my notes", or "where do I change the font?". The widget says where Conch works, and then shows the answer. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
 
-Controls groups the other choices under Listening, Wake words, Answers, and Widget.
+Controls groups the other choices under Listening, Wake words, Answers, Widget, and Memory.
 
 ### The size of the widget
 
@@ -331,6 +331,12 @@ Clicks go through everything that Conch shows on the screen. A click or a scroll
 
 Speak answers is off by default. Conch then also says what it shows. The voices come from Supertonic 3, which runs on this Mac after a download of about 400 MB. It uses about 500 MB of memory while it speaks and for two minutes afterwards. Quality trades the wait before the first word for a better voice. The macOS voice needs no download, and Conch uses it until the other one is there.
 Conch speaks the first 1,200 characters of an answer.
+
+### Memory
+
+With Remember things, off by default, Conch keeps what you ask it to remember, such as "remember that I take the 9:10", and the assistant gets it with every later request. The widget shows what it remembered, with Undo.
+Conch remembers something only when your own words ask for it, so a window cannot make it. It knows that wording in English, German, French, Spanish, Italian, Portuguese, and Dutch.
+Memory under Controls lists up to 50 things of 200 characters each. You can add and remove them there.
 
 ### Interrupt a task
 

@@ -218,6 +218,9 @@ export type ComputerUse = {
   hermes: string;
   /** What the assistant always knows, in the user's words. */
   context: string;
+  /** Whether Conch remembers what the user asks it to, and what that was. */
+  remember: boolean;
+  memories: string[];
   /** Whether the microphone stays on after a request until the widget closes. */
   keep_open: boolean;
   /** Whether a wake word starts a request. */
@@ -321,6 +324,8 @@ export type Board = {
     partial: boolean;
   };
   reply: string;
+  /** What Conch remembers since this request, which the user can undo. */
+  saved: string;
   /** Whether the reply is on the screen, so the widget does not repeat it. */
   onscreen: boolean;
 };

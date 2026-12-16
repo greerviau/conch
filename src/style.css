@@ -1781,6 +1781,16 @@ form:has(.waves.on) .hint {
 .widget-body > :is(.note, .reply) {
   min-height: 24px;
 }
+.widget-body > .saved {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+}
+.widget-body > .saved > button {
+  flex: none;
+}
 .spinner {
   animation: turn 0.9s linear infinite;
 }

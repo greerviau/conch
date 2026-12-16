@@ -63,6 +63,9 @@ const LINGER: [string, string][] = [
 /** The longest wake word, and the most of them, that Conch keeps. */
 const LONGEST = 40;
 const MOST = 8;
+/** The longest thing to remember, and the most of them. */
+const MEMORY = 200;
+const MEMORIES = 50;
 
 function Select<T extends string>({
   label,
@@ -250,6 +253,7 @@ export function Controls({
           />
         </Row>
       </Group>
+      <Memory draft={draft} onChange={onChange} />
     </div>
   );
 }
@@ -323,6 +327,76 @@ function Judge({
         }}
       />
     </Row>
+  );
+}
+
+/** What the user asked Conch to remember. */
+function Memory({
+  draft: { remember, memories },
+  onChange,
+}: {
+  draft: ComputerUse;
+  onChange: (patch: Partial<ComputerUse>) => void;
+}) {
+  const [text, setText] = useState("");
+  const wanted = text.trim().split(/\s+/).join(" ");
+  const taken = memories.some(
+    (memory) => memory.toLowerCase() === wanted.toLowerCase(),
+  );
+  return (
+    <Group title="Memory">
+      <Row
+        title="Remember things"
+        note="Kept on this Mac. Sent to the assistant with every request."
+      >
+        <Toggle
+          label="Remember things"
+          checked={remember}
+          onChange={(remember) => onChange({ remember })}
+        />
+      </Row>
+      {remember && (
+        <>
+          {memories.map((memory) => (
+            <Row key={memory} title={memory}>
+              <button
+                className="icon"
+                aria-label={`Remove ${memory}`}
+                title="Remove"
+                onClick={() =>
+                  onChange({
+                    memories: memories.filter((other) => other !== memory),
+                  })
+                }
+              >
+                <Close />
+              </button>
+            </Row>
+          ))}
+          <form
+            className="manual"
+            onSubmit={(e) => {
+              e.preventDefault();
+              onChange({ memories: [...memories, wanted] });
+              setText("");
+            }}
+          >
+            <input
+              aria-label="Something to remember"
+              autoComplete="off"
+              placeholder='Or say "remember that..."'
+              maxLength={MEMORY}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+            />
+            <button disabled={!wanted || taken || memories.length >= MEMORIES}>
+              <Plus />
+              Add
+            </button>
+          </form>
+        </>
+      )}
+    </Group>
   );
 }
 

@@ -27,6 +27,8 @@ pub struct Board {
     pub question: Option<Question>,
     /// The latest words for the user: an answer, or why the request failed.
     pub reply: String,
+    /// What Conch remembers since this request, which the user can undo.
+    pub saved: String,
     /// Whether the reply is on the screen, so the widget does not repeat it.
     pub onscreen: bool,
     /// Whether the user still speaks the request.
@@ -81,7 +83,8 @@ impl Board {
     /// Whether it has ended with words for the user that only the widget shows.
     pub fn unread(&self) -> bool {
         let ended = matches!(self.state, State::Done | State::Failed);
-        ended && !self.reply.is_empty() && !self.onscreen
+        let answer = !self.reply.is_empty() && !self.onscreen;
+        ended && (answer || !self.saved.is_empty())
     }
     pub fn stop(&mut self) {
         self.settle(State::Stopped);
@@ -124,6 +127,7 @@ impl Board {
                     self.reply = text;
                 }
             }
+            Event::Saved(text) => self.saved = text,
             Event::Failed(error) => {
                 self.settle(State::Failed);
                 self.reply = error;
@@ -224,6 +228,25 @@ mod tests {
         assert_eq!(board, Board::default());
         assert!(shown.leave());
         assert_eq!(shown, Board::default());
+    }
+    #[test]
+    fn something_new_to_remember_is_for_the_user_to_see() {
+        let board = |events: Vec<Event>| {
+            let text = "Got it.".into();
+            let answer = Event::Answer(Answer {
+                text,
+                onscreen: true,
+            });
+            board(
+                events
+                    .into_iter()
+                    .chain([answer, Event::Idle { latest: true }]),
+            )
+        };
+        assert!(!board(vec![]).unread());
+        let saved = board(vec![Event::Saved("You take the 9:10".into())]);
+        assert_eq!(saved.saved, "You take the 9:10");
+        assert!(saved.unread());
     }
     #[test]
     fn only_a_request_that_has_ended_is_cleared() {

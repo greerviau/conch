@@ -4,6 +4,7 @@ use super::{
     brain::{Brain, Follow, Message},
     desktop::{Desktop, View, Window},
     ink::{self, Stroke},
+    memory,
     safety::{self, Frame, Rules, Scene, Verdict},
 };
 use crate::lock::Locked;
@@ -154,6 +155,8 @@ pub enum Event {
     Asked(u64),
     Say(String),
     Answer(Answer),
+    /// Something that Conch remembers from now on.
+    Saved(String),
     Failed(String),
     /// The words were meant for someone else, so the request ends without a trace.
     Ignored,
@@ -232,6 +235,8 @@ pub struct Mark {
     pub text: Vec<Frame>,
 }
 
+/// Remembers something, and returns it as it is kept.
+type Keep = dyn Fn(&str) -> Result<String, String> + Send + Sync;
 /// Shows the last words of a request over the window that they are about.
 type Tell = dyn Fn(Option<&Window>, &str) -> Answer + Send + Sync;
 /// What the agent needs from the rest of Conch.
@@ -247,6 +252,10 @@ pub struct Host {
     /// Shows the last words of a request on the screen, over the window they are about. Without
     /// words, what the notes say is the answer.
     pub answer: Box<Tell>,
+    /// What the user asked Conch to remember, or nothing while that is off.
+    pub memory: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// Remembers one more thing, or tells why it cannot.
+    pub remember: Box<Keep>,
     /// Does something to the widget itself, or tells why it cannot.
     pub own: Box<dyn Fn(Own) -> Result<(), String> + Send + Sync>,
 }
@@ -478,6 +487,13 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         if stopped {
             self.target = None;
             self.undelivered.clear();
+        }
+        let memory = (self.host.memory)();
+        if !memory.is_empty() {
+            note.push_str(&format!(
+                "The user asked you to remember:\n- {}\n",
+                memory.join("\n- ")
+            ));
         }
         if let Some(now) = now() {
             note.push_str(&format!("Now: {now}\n"));
@@ -857,6 +873,25 @@ impl<D: Desktop> Hands<'_, D> {
         }
         if kind == "widget" {
             return self.widget(&text("action"), results);
+        }
+        if kind == "remember" {
+            // The words can come from a window, which must not decide what Conch remembers.
+            let kept = if memory::wanted(self.request) {
+                (self.host.remember)(&text("text"))
+            } else {
+                Err("the user did not ask you to remember something".into())
+            };
+            return match kept {
+                Ok(text) => {
+                    self.tell(Event::Saved(text));
+                    result("OK", "Conch remembers it");
+                    Next::Continue
+                }
+                Err(problem) => {
+                    result("NOT DONE", &problem);
+                    Next::Look { image: false }
+                }
+            };
         }
         let rules = (self.host.rules)();
         let elsewhere = matches!(kind.as_str(), "open" | "window" | "media" | "arrange");
