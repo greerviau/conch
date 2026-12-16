@@ -78,6 +78,8 @@ pub trait Desktop: Send {
     ) -> Result<String, String>;
     /// Plays, pauses, or skips what plays on this Mac, in whatever window that is.
     fn media(&mut self, action: &str) -> Result<String, String>;
+    /// The other apps that play sound now, or nothing when macOS does not tell.
+    fn players(&mut self) -> Option<Vec<String>>;
     /// Ends the connection to the driver until the next call.
     fn rest(&mut self) {}
 }
@@ -489,21 +491,33 @@ impl Desktop for Cua {
         )
     }
     fn media(&mut self, action: &str) -> Result<String, String> {
-        media(action, native::playing(), native::media_key)
+        let playing = native::players().map(|players| !players.is_empty());
+        media(action, playing, native::media_key)
+    }
+    fn players(&mut self) -> Option<Vec<String>> {
+        native::players()
     }
     fn rest(&mut self) {
         self.link = None;
     }
 }
 /// Presses the key that a keyboard has for `action`. `playing` is whether an app plays sound, as
-/// far as macOS tells. One key both plays and pauses, so it is not pressed when there is nothing
-/// to pause: that would start something.
+/// far as macOS tells. One key both plays and pauses, so it is pressed only when that is known:
+/// otherwise a pause could start something, and the other way around.
 fn media(action: &str, playing: Option<bool>, press: impl Fn(i32)) -> Result<String, String> {
     const PLAY: i32 = 16;
     const NEXT: i32 = 17;
     const PREVIOUS: i32 = 18;
     let key = match action {
+        "pause" | "play" if playing.is_none() => {
+            return Err(
+                "macOS does not tell whether something plays. Use the player itself".into(),
+            );
+        }
         "pause" if playing == Some(false) => return Err("nothing is playing".into()),
+        "play" if playing == Some(true) => {
+            return Err("an app already plays sound. Use the player itself".into());
+        }
         "play" | "pause" => PLAY,
         "next" => NEXT,
         "previous" => PREVIOUS,
@@ -516,20 +530,28 @@ fn media(action: &str, playing: Option<bool>, press: impl Fn(i32)) -> Result<Str
 mod native {
     unsafe extern "C" {
         fn conch_media_key(key: i32);
-        fn conch_media_playing() -> i32;
+        fn conch_media_players(names: *mut std::ffi::c_char, size: usize) -> bool;
     }
     pub fn media_key(key: i32) {
         unsafe { conch_media_key(key) }
     }
-    pub fn playing() -> Option<bool> {
-        let playing = unsafe { conch_media_playing() };
-        (playing >= 0).then_some(playing > 0)
+    pub fn players() -> Option<Vec<String>> {
+        let mut names = [0; 2048];
+        let told = unsafe { conch_media_players(names.as_mut_ptr(), names.len()) };
+        let names = unsafe { std::ffi::CStr::from_ptr(names.as_ptr()) };
+        told.then(|| {
+            names
+                .to_string_lossy()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        })
     }
 }
 #[cfg(not(target_os = "macos"))]
 mod native {
     pub fn media_key(_: i32) {}
-    pub fn playing() -> Option<bool> {
+    pub fn players() -> Option<Vec<String>> {
         None
     }
 }
@@ -547,22 +569,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_pause_never_starts_something() {
+    fn a_pause_never_starts_something_and_play_never_pauses() {
         let pressed = std::cell::RefCell::new(vec![]);
         let press = |key| pressed.borrow_mut().push(key);
         assert!(media("pause", Some(false), press).is_err());
+        assert!(media("play", Some(true), press).is_err());
+        assert!(media("pause", None, press).is_err());
+        assert!(media("play", None, press).is_err());
         assert!(media("stop everything", Some(true), press).is_err());
         assert_eq!(*pressed.borrow(), [0; 0]);
         for (action, playing) in [
             ("pause", Some(true)),
-            ("pause", None),
             ("play", Some(false)),
             ("next", Some(true)),
-            ("previous", Some(true)),
+            ("previous", None),
         ] {
             media(action, playing, press).unwrap();
         }
-        assert_eq!(*pressed.borrow(), [16, 16, 16, 17, 18]);
+        assert_eq!(*pressed.borrow(), [16, 16, 17, 18]);
     }
     #[test]
     fn reads_names_values_and_password_fields() {

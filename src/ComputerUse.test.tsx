@@ -402,6 +402,11 @@ it("turns each way to listen and to answer on and off", async () => {
   expect(changed).toHaveBeenLastCalledWith({ early: "act" });
   expect(screen.getByText(/gets your words as you say them/)).toBeTruthy();
 });
+it("says that Hermes gets only whole requests", async () => {
+  await open({ ...saved, assistant: "hermes", early: "act" });
+  fireEvent.click(button("Controls"));
+  expect(screen.getByText(/^Hermes gets only whole requests/)).toBeTruthy();
+});
 it("asks whether Jev works only once it is on, and says why it does not", async () => {
   ipc.mockImplementation((name: string) =>
     name === "computer_judge"

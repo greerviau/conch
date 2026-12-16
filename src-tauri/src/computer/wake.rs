@@ -2,9 +2,11 @@
 //! Two models that every such file shares turn sound into features. They are downloaded with the
 //! first file.
 
+use super::phrase::Sensitivity;
 use crate::inference::{Remote, fetch};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The largest file that can be a wake word. They have about 1 MB.
 const LARGEST: u64 = 20_000_000;
@@ -23,6 +25,9 @@ const SHARED: [Remote; 2] = [
     },
 ];
 
+/// How long a wake word may take for a second of sound.
+const SLOW: Duration = Duration::from_secs(1);
+
 /// A wake word that comes from a file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WakeModel {
@@ -34,9 +39,13 @@ pub struct WakeModel {
 impl WakeModel {
     /// Whether the file is one of Conch's copies and not a path to somewhere else.
     pub fn usable(&self) -> bool {
-        let id = self.file.strip_suffix(".onnx").unwrap_or_default();
-        uuid::Uuid::parse_str(id).is_ok() && !self.name.is_empty()
+        copy(&self.file) && !self.name.is_empty()
     }
+}
+/// Whether `file` is a name that Conch gives to its copies.
+fn copy(file: &str) -> bool {
+    let id = file.strip_suffix(".onnx").unwrap_or_default();
+    uuid::Uuid::parse_str(id).is_ok()
 }
 fn folder(data: &Path) -> PathBuf {
     data.join("wake")
@@ -93,8 +102,7 @@ pub fn sweep(data: &Path, kept: &[WakeModel]) {
     };
     for file in files.flatten() {
         let name = file.file_name().to_string_lossy().into_owned();
-        let shared = SHARED.iter().any(|shared| shared.name == name);
-        if !shared && !kept.iter().any(|model| model.file == name) {
+        if copy(&name) && !kept.iter().any(|model| model.file == name) {
             let _ = std::fs::remove_file(file.path());
         }
     }
@@ -103,7 +111,7 @@ pub fn sweep(data: &Path, kept: &[WakeModel]) {
 pub use native::Detector;
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{WakeModel, folder};
+    use super::{Instant, SLOW, Sensitivity, WakeModel, folder};
     use crate::chunk::RATE;
     use ort::{
         environment::Environment,
@@ -196,7 +204,7 @@ mod native {
             let Some(word) = self.words.get_mut(&model.file) else {
                 return Ok(None);
             };
-            let name = word.inputs()[0].name().to_string();
+            let name = word.inputs().first().ok_or("no input")?.name().to_string();
             let count = features.len() / DEPTH;
             for last in FEATURES..=count {
                 let seen = features[(last - FEATURES) * DEPTH..last * DEPTH].to_vec();
@@ -214,8 +222,12 @@ mod native {
         /// Whether `model` is a wake word that this can run.
         pub fn check(&mut self, model: &WakeModel) -> Result<(), String> {
             let features = self.features(&vec![0.0; RATE]);
-            let tried = features.and_then(|features| self.first(model, &features, 0.99));
+            let start = Instant::now();
+            // Silence may not wake Conch at any sensitivity.
+            let least = Sensitivity::High.score();
+            let tried = features.and_then(|features| self.first(model, &features, least));
             match tried {
+                Ok(None) if start.elapsed() > SLOW => Err("This wake word is too slow".into()),
                 Ok(None) => Ok(()),
                 Ok(Some(_)) => Err("This wake word answers to silence".into()),
                 Err(_) => Err("This is no openWakeWord file, or one that Conch cannot use".into()),
@@ -308,11 +320,15 @@ mod tests {
         let folder = folder(data.path());
         sweep(data.path(), &[]);
         std::fs::create_dir_all(&folder).unwrap();
-        for name in ["melspectrogram.onnx", "kept.onnx", "old.onnx"] {
+        let copy = || format!("{}.onnx", uuid::Uuid::new_v4());
+        let (saved, old) = (copy(), copy());
+        // What the user put there is not Conch's to remove.
+        let own = ["melspectrogram.onnx", "notes.txt", "take 1.onnx"];
+        for name in own.into_iter().chain([&*saved, &*old]) {
             std::fs::write(folder.join(name), "x").unwrap();
         }
         let kept = WakeModel {
-            file: "kept.onnx".into(),
+            file: saved.clone(),
             name: "Hey".into(),
         };
         sweep(data.path(), &[kept]);
@@ -321,10 +337,14 @@ mod tests {
             .map(|file| file.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, ["kept.onnx", "melspectrogram.onnx"]);
+        let mut expected = own.map(str::to_string).to_vec();
+        expected.push(saved);
+        expected.sort();
+        assert_eq!(left, expected);
     }
-    /// Needs a folder with openWakeWord's `hey_jarvis_v0.1.onnx` and recordings of 16 kHz named
-    /// `yes_*.wav` and `no_*.wav` in `CONCH_WAKE`.
+    /// Needs a folder with openWakeWord's `hey_jarvis_v0.1.onnx`, recordings of 16 kHz named
+    /// `yes_*.wav` and `no_*.wav`, and models that are no wake word named `bad_*.onnx` in
+    /// `CONCH_WAKE`.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
@@ -340,6 +360,10 @@ mod tests {
         for file in std::fs::read_dir(&folder).unwrap() {
             let path = file.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if name.starts_with("bad_") {
+                let refused = import(data.path(), &path).expect_err(&name);
+                println!("{name}: {refused}");
+            }
             if !name.ends_with(".wav") {
                 continue;
             }

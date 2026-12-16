@@ -152,6 +152,14 @@ impl ComputerUse {
             apps: self.apps.clone(),
         }
     }
+    /// What happens while the user still speaks. Conch cannot stop Hermes from using its own
+    /// tools, so Hermes gets only whole requests.
+    pub fn early(&self) -> Early {
+        match self.assistant {
+            Choice::Hermes if self.early == Early::Act => Early::Prepare,
+            _ => self.early,
+        }
+    }
     /// How Conch listens.
     pub fn options(&self) -> voice::Options {
         let model = self.wake_models.first().map(|model| &model.name);
@@ -257,7 +265,7 @@ pub struct Computer {
     /// The microphone that listening was set up with.
     device: Mutex<String>,
     speaker: OnceLock<Speaker>,
-    /// The last whole request, which the judge gets with the next words.
+    /// The last whole request of the conversation, which the judge gets with the next words.
     last: Mutex<String>,
     /// Whether Conch speaks.
     talking: AtomicBool,
@@ -291,10 +299,6 @@ impl Computer {
         if let Some(notes) = self.notes.get() {
             let _ = notes.locked().send(note);
         }
-    }
-    /// Whether a request runs or Conch speaks.
-    fn busy(&self) -> bool {
-        self.board.locked().state == Progress::Working || self.talking()
     }
     pub fn talking(&self) -> bool {
         self.talking.load(SeqCst)
@@ -373,6 +377,9 @@ impl Computer {
         if !self.control.current(self.running.load(SeqCst)) {
             return None;
         }
+        if event == agent::Event::Ignored {
+            self.last.locked().clear();
+        }
         board.apply(event);
         Some(board.clone())
     }
@@ -423,6 +430,7 @@ fn answer(app: &AppHandle, text: &str) {
 pub fn quiet(app: &AppHandle) {
     if let Some(computer) = app.try_state::<Computer>() {
         computer.withdraw();
+        computer.note(Note::Cancel);
         computer.hush();
     }
 }
@@ -471,6 +479,7 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             }
             Order::Rest => {
                 agent.rest();
+                computer.last.locked().clear();
                 used = false;
                 continue;
             }
@@ -859,15 +868,16 @@ pub fn computer_submit(app: AppHandle, request: String) -> Result<(), String> {
     show(&app, &board);
     Ok(())
 }
-/// The Stop button. It ends what Conch does, and when that is nothing, it turns the microphone off.
+/// The Stop button, which does the same as Escape. A microphone that stays open goes on.
 #[tauri::command]
 pub fn computer_stop(app: AppHandle) {
-    let computer = app.state::<Computer>();
-    let busy = computer.busy();
     stop(&app);
-    if !busy {
-        computer.note(Note::Hidden);
-    }
+}
+/// Turns off a microphone that stays open.
+#[tauri::command]
+pub fn computer_mic_off(computer: State<'_, Computer>) {
+    computer.withdraw();
+    computer.note(Note::Hidden);
 }
 /// Pauses the request while the user types the next one.
 #[tauri::command]
@@ -1094,6 +1104,32 @@ mod tests {
         assert_eq!(*computer.last.locked(), "write to Maya");
         assert_eq!(computer.drop_unfinished(), None);
         assert_eq!(computer.board.locked().state, Progress::Working);
+    }
+    #[test]
+    fn the_judge_never_gets_words_that_were_for_someone_else_as_the_last_request() {
+        let (computer, _orders) = Computer::new();
+        computer
+            .place("did you feed the cat", Said::Overheard, None)
+            .unwrap();
+        assert_eq!(*computer.last.locked(), "did you feed the cat");
+        let epoch = computer.control.interrupt();
+        computer.running.store(epoch, SeqCst);
+        computer.hear(Event::Ignored).unwrap();
+        assert_eq!(*computer.last.locked(), "");
+    }
+    #[test]
+    fn hermes_gets_only_whole_requests() {
+        let early = |assistant, early| {
+            let settings = ComputerUse {
+                assistant,
+                early,
+                ..ComputerUse::default()
+            };
+            settings.early()
+        };
+        assert_eq!(early(Choice::Claude, Early::Act), Early::Act);
+        assert_eq!(early(Choice::Hermes, Early::Act), Early::Prepare);
+        assert_eq!(early(Choice::Hermes, Early::Nothing), Early::Nothing);
     }
     #[test]
     fn the_hermes_key_goes_only_to_the_saved_address() {

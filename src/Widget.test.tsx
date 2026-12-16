@@ -247,7 +247,13 @@ it("offers mute and stop while the mic is open, and keeps the answer", async () 
   fireEvent.click(screen.getByRole("button", { name: "Unmute" }));
   expect(calls("computer_listen")).toHaveLength(2);
   fireEvent.click(screen.getByRole("button", { name: "Stop listening" }));
+  expect(calls("computer_mic_off")).toHaveLength(1);
+  // While the user speaks, Stop does what Escape does, and the mic stays open.
+  see({ open: true, state: "listening" });
+  fireEvent.click(screen.getByRole("button", { name: "Stop Esc" }));
   expect(calls("computer_stop")).toHaveLength(1);
+  expect(calls("computer_mic_off")).toHaveLength(1);
+  see({ open: true, state: "live" });
   // With nothing to stop, Escape closes the widget.
   fireEvent.keyDown(window, { key: "Escape" });
   expect(calls("computer_hide")).toHaveLength(1);

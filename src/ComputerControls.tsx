@@ -89,7 +89,10 @@ export function Controls({
   command: (name: string, args?: Record<string, unknown>) => Promise<boolean>;
   onCapture: (active: boolean) => Promise<void>;
 }) {
-  const early = EARLY.find(([id]) => id === draft.early);
+  const early =
+    draft.assistant === "hermes" && draft.early === "act"
+      ? "Hermes gets only whole requests, because Conch cannot stop the tools it has of its own. Until you have finished, Conch only gets ready."
+      : EARLY.find(([id]) => id === draft.early)?.[2];
   return (
     <>
       <h2>Listening</h2>
@@ -110,7 +113,7 @@ export function Controls({
         <Row
           title="Keep mic open"
           note={
-            'After a request Conch goes on listening, until you click Stop, close the widget, or say "stop listening". Say "mute" to pause it.'
+            'After a request Conch goes on listening, until you click Stop listening, close the widget, or say "stop listening". Say "mute" to pause it.'
           }
         >
           <Toggle
@@ -119,7 +122,7 @@ export function Controls({
             onChange={(keep_open) => onChange({ keep_open })}
           />
         </Row>
-        <Row title="While you speak" note={early?.[2]}>
+        <Row title="While you speak" note={early}>
           <Select
             label="While you speak"
             value={draft.early}

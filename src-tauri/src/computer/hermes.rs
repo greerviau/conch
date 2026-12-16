@@ -218,18 +218,19 @@ struct Talk {
 /// The conversations that still exist. They hold window text, so none may stay on the server
 /// when Conch quits.
 static OPEN: Mutex<Vec<Arc<Talk>>> = Mutex::new(vec![]);
-/// Tells Hermes to stop what it works on, if anything.
-async fn stop(talk: Arc<Talk>) {
-    let run = talk.run.locked().take();
-    if let Some(run) = run {
-        let request = talk
-            .server
-            .post(&format!("/v1/runs/{run}/stop"), &json!({}));
-        let _ = talk.server.send(request.timeout(ANSWER)).await;
+/// Tells Hermes to stop what it works on now, if anything. What it begins later goes on, however
+/// long this takes.
+fn stop(talk: &Talk) -> impl Future<Output = ()> + Send + use<> {
+    let (run, server) = (talk.run.locked().take(), talk.server.clone());
+    async move {
+        if let Some(run) = run {
+            let request = server.post(&format!("/v1/runs/{run}/stop"), &json!({}));
+            let _ = server.send(request.timeout(ANSWER)).await;
+        }
     }
 }
 async fn end(talk: Arc<Talk>) {
-    stop(talk.clone()).await;
+    stop(&talk).await;
     let url = format!("{}/api/sessions/{}", talk.server.address, talk.id);
     let request = talk.server.client.delete(url).timeout(ANSWER);
     let _ = talk.server.send(request).await;
@@ -351,7 +352,7 @@ impl Brain for Hermes {
                 }
                 if stopped.is_some() && !told && talk.run.locked().is_some() {
                     told = true;
-                    spawn(stop(talk.clone()));
+                    spawn(stop(&talk));
                 }
                 if stopped.is_some_and(|at| at.elapsed() > INTERRUPTED) {
                     return Err("Hermes did not stop".to_string());
@@ -610,6 +611,20 @@ mod tests {
             let stopped = |(path, _): &(String, String)| path.contains("/runs/r1/stop");
             assert_eq!(seen.locked().iter().any(stopped), turn == OPEN_RUN);
         }
+    }
+    #[test]
+    fn a_stop_that_is_late_ends_only_the_run_it_was_for() {
+        let (mut hermes, seen) = serve(SILENT, 200);
+        hermes.ensure().unwrap();
+        let talk = hermes.session.clone().unwrap();
+        *talk.run.locked() = Some("r1".into());
+        let late = stop(&talk);
+        *talk.run.locked() = Some("r2".into());
+        block_on(late);
+        wait(&seen, "POST /v1/runs/r1/stop");
+        let stopped = |(path, _): &(String, String)| path.contains("r2/stop");
+        assert!(!seen.locked().iter().any(stopped));
+        assert_eq!(talk.run.locked().as_deref(), Some("r2"));
     }
     #[test]
     fn a_yes_that_a_stop_overtook_is_not_passed_on() {

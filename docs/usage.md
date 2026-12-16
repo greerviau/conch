@@ -256,7 +256,7 @@ Controls has the other choices.
 ### Keep mic open
 
 With Keep mic open, the microphone stays on after you used the shortcut or the wake word, so you can go on talking. It turns off when you click Stop listening in the widget, close the widget, or say "stop listening" or "close".
-While a task runs, Stop and "stop" end the task and leave the microphone on.
+While a task runs or you speak, Stop, Esc, and "stop" end that and leave the microphone on.
 
 The assistant gets what the microphone hears as overheard and ignores what is not for it. Say the wake word first when you want no doubt. Echo cancellation takes out what the Mac plays, so neither a video nor Conch's own voice counts. Conch refuses to keep a microphone open that macOS cannot do this for.
 
@@ -273,7 +273,8 @@ There are two kinds, and you can have up to eight of each:
 - An [openWakeWord](https://github.com/dscripka/openWakeWord#training-new-models) model in an `.onnx` file. Its project has a notebook that trains one for your own phrase. Add .onnx file copies it, after Conch downloaded the two models that every such file needs (2.4 MB). The name of the file becomes the name of the wake word. The ready-made models of that project do not allow commercial use.
 
 Sensitivity sets how closely what you say must match. Higher also reacts to other phrases more often.
-Conch checks the start of each stretch of speech on this Mac and discards everything without a wake word.
+Conch checks the start of each stretch of speech on this Mac and discards everything without a wake word. With an `.onnx` file it also discards what was said right before the wake word.
+Conch refuses a file that answers to silence.
 
 ### Words for Conch itself
 
@@ -291,7 +292,10 @@ This sets what Conch does before you have finished a sentence:
 
 - Wait: nothing.
 - Get ready: it starts the assistant, reads the window in front, and opens an app that you name. This is the default.
-- Start working: the assistant gets your words as you say them, and can open apps and pages, switch windows, press buttons that need no approval, and scroll. It types, sends, and asks only when you have finished. If you take the request back, what it opened stays open. It uses more of your assistant's limits.
+- Start working: the assistant gets your words as you say them, and can open apps and pages, switch windows, follow links, select rows, open menus, and scroll. It presses buttons, types, sends, and asks only when you have finished. If you take the request back, what it opened stays open. It uses more of your assistant's limits.
+
+Conch acts before the end only on words that are surely for it: those after the shortcut or a wake word, and with Keep mic open also those that Jev is sure about.
+Hermes gets only whole requests, because Conch cannot stop the tools it has of its own. With Hermes, Start working does what Get ready does.
 
 ### Answers
 
@@ -309,8 +313,8 @@ A task waits while you dictate, and Conch listens to nothing else then.
 
 ### Approvals
 
-Conch asks before an action that sends, deletes, pays, or confirms, and before it presses Return outside a search field or a text editor. It also asks before it opens an address that could carry data. A page of a well-known site, such as Netflix or YouTube, a web search, the start page of any site, and an address that you said open without a question, unless the address can do more than show a page. It finds sensitive actions by the words on the button in English and some words in German, French, Spanish, Italian, Portuguese, and Dutch, by asking the assistant to mark them, and by asking about every button it cannot read. A button whose effect its label does not tell can still be pressed without a question, so restrict the apps where that matters.
-The question shows the action, the window, and the filled-in fields. Allow once allows that one action. A spoken yes does not count, because anyone in the room or a recording could say it. Do not allow, or a spoken no, ends the task. If the window changes before you answer, apart from the position of something that plays, or you start to type or dictate, the action is not done. The question says so when Conch could read only a part of the window.
+Conch asks before an action that sends, deletes, pays, or confirms, and before it presses Return outside a search field or a text editor. It also asks before it opens an address that could carry data. A page of a well-known site, such as Netflix or YouTube, a web search, the start page of any site, and an address that you said open without a question, unless the address can do more than show a page, such as download a file. It finds sensitive actions by the words on the button in English and some words in German, French, Spanish, Italian, Portuguese, and Dutch, by asking the assistant to mark them, and by asking about every button it cannot read. A button whose effect its label does not tell can still be pressed without a question, so restrict the apps where that matters.
+The question shows the action, the window, and the filled-in fields. Allow once allows that one action. A spoken yes does not count, because anyone in the room or a recording could say it. Do not allow, or a spoken no, ends the task. If the window changes before you answer, apart from the position of a player and the times next to it, or you start to type or dictate, the action is not done. The question says so when Conch could read only a part of the window.
 Conch acts only on what an app lists for accessibility. It cannot click a spot that it sees only in a picture.
 A hidden widget comes back when Conch has a question or an answer.
 
@@ -321,6 +325,7 @@ Permissions sets how much Conch may do:
 - Blocked keeps Conch from reading or using the app. Password managers are always blocked, and Conch never types in a password field.
 
 Restrict app adds a rule for one app. A rule can only make access stricter than the choice for all apps. A rule covers an app, so a website in a browser has the browser's access.
+Play and pause go to the app that macOS chooses, so the rules of every app that plays sound count for them. When nothing plays and any app has a stricter rule, Conch uses the player's own button instead.
 
 ### Hermes
 

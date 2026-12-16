@@ -378,7 +378,8 @@ export function Widget() {
           );
         }}
         onStop={() => {
-          void run("computer_stop");
+          // With nothing to stop, the button turns the microphone off.
+          void run(stops ? "computer_stop" : "computer_mic_off");
           entry.current?.focus();
         }}
         onHide={() => void run("computer_hide")}

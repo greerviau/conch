@@ -9,7 +9,7 @@ use crate::{lock::Locked, log};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::sync::{
     Arc, Mutex,
@@ -359,11 +359,14 @@ pub struct Neural {
 }
 struct Process {
     child: Child,
-    input: ChildStdin,
+    /// The texts, which a thread writes, because a process that hangs reads none.
+    texts: Sender<String>,
     /// The sounds, which a thread reads, so that no wait for one is without an end.
     sounds: Receiver<std::io::Result<Vec<i16>>>,
     /// The sounds that were asked for and that nobody waits for any more.
     owed: usize,
+    /// Since when the process owes the next sound.
+    since: Option<Instant>,
 }
 impl Process {
     fn start(command: &mut Command) -> Option<Self> {
@@ -373,7 +376,18 @@ impl Process {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let (input, mut output) = (child.stdin.take()?, child.stdout.take()?);
+        let (mut input, mut output) = (child.stdin.take()?, child.stdout.take()?);
+        let (texts, written) = channel::<String>();
+        std::thread::spawn(move || {
+            for text in written {
+                if writeln!(input, "{text}")
+                    .and_then(|_| input.flush())
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
         let (send, sounds) = channel();
         std::thread::spawn(move || {
             loop {
@@ -386,10 +400,16 @@ impl Process {
         });
         Some(Self {
             child,
-            input,
+            texts,
             sounds,
             owed: 0,
+            since: None,
         })
+    }
+    /// Takes note of a sound that has come.
+    fn paid(&mut self) {
+        self.owed -= 1;
+        self.since = (self.owed > 0).then(Instant::now);
     }
     /// Returns nothing when the sound is no longer `wanted`.
     fn ask(
@@ -399,15 +419,24 @@ impl Process {
         patience: Duration,
     ) -> Result<Option<Vec<i16>>, String> {
         let failed = |_| "The voice failed".to_string();
-        writeln!(self.input, "{task}")
-            .and_then(|_| self.input.flush())
-            .map_err(failed)?;
+        while let Ok(sound) = self.sounds.try_recv() {
+            sound.map_err(failed)?;
+            self.paid();
+        }
+        let late = |since: Option<Instant>| since.is_some_and(|at| at.elapsed() >= patience);
+        // Answers that were called off do not give a process that hangs more time.
+        if late(self.since) {
+            return Err("The voice does not answer".into());
+        }
+        self.texts
+            .send(task.into())
+            .map_err(|_| "The voice failed")?;
         self.owed += 1;
-        let start = Instant::now();
+        self.since.get_or_insert_with(Instant::now);
         while wanted() {
             match self.sounds.recv_timeout(Duration::from_millis(20)) {
                 Ok(sound) => {
-                    self.owed -= 1;
+                    self.paid();
                     let sound = sound.map_err(failed)?;
                     if self.owed > 0 {
                         continue;
@@ -417,7 +446,7 @@ impl Process {
                     }
                     return Ok(Some(sound));
                 }
-                Err(RecvTimeoutError::Timeout) if start.elapsed() < patience => {}
+                Err(RecvTimeoutError::Timeout) if !late(self.since) => {}
                 Err(_) => return Err("The voice does not answer".into()),
             }
         }

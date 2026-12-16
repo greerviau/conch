@@ -879,7 +879,8 @@ fn a_request_after_a_stop_starts_with_the_app_in_front() {
         agent.run("what is this", epoch, Said::Whole);
         let app = if stop { "| Safari - " } else { "| Mail - " };
         let heard = session.heard(1);
-        assert!(heard.contains("The user interrupted"), "{heard}");
+        let before = ["The user interrupted", "The user stopped"][usize::from(stop)];
+        assert!(heard.contains(before), "{heard}");
         let window = heard.split("Elements:").next().unwrap();
         assert!(window.contains(app), "{heard}");
     }
@@ -1089,7 +1090,21 @@ fn a_yes_counts_while_something_plays_in_the_window() {
     assert_eq!(session.sent(), 1);
 }
 #[test]
+fn a_yes_does_not_count_after_a_choice_changes_next_to_a_player() {
+    let mut session = session(vec![vec![SEND, DONE], vec![DONE]]);
+    *session.fake.song.locked() = Some(1);
+    *session.fake.quantity.locked() = Some(1);
+    let task = session.start("send it");
+    let question = session.question();
+    *session.fake.quantity.locked() = Some(40);
+    session.control.answer(question.number, true);
+    task.join().unwrap();
+    assert_eq!(session.sent(), 0);
+}
+#[test]
 fn only_what_moves_by_itself_is_left_out_of_the_comparison() {
+    const SEEK: &str = "AXSlider \"Seek slider\" = \"4 seconds\"";
+    let beside = |line: &str| still(&format!("{SEEK}\nAXButton \"Mute\"\n{line}"));
     for (one, other) in [
         ("AXStaticText = \"0:04\"", "AXStaticText = \"1:12:09\""),
         (
@@ -1097,6 +1112,11 @@ fn only_what_moves_by_itself_is_left_out_of_the_comparison() {
             "AXStaticText = \"0:05 / 2:10\"",
         ),
         ("AXSlider \"Seek\" = \"4\"", "AXSlider \"Seek\" = \"5\""),
+        ("AXSlider = \"0:04\"", "AXSlider = \"0:05\""),
+    ] {
+        assert_eq!(beside(one), beside(other), "{one}");
+    }
+    for (one, other) in [
         ("Film - Audio playing - Brave", "Film - Brave"),
         (
             "Film - Memory usage - 37.7 MB",
@@ -1116,9 +1136,19 @@ fn only_what_moves_by_itself_is_left_out_of_the_comparison() {
             "AXStaticText = \"AXSlider 1\"",
             "AXStaticText = \"AXSlider 2\"",
         ),
+        (
+            "AXSlider \"Quantity\" = \"1\"",
+            "AXSlider \"Quantity\" = \"40\"",
+        ),
+        ("AXSlider = \"1\"", "AXSlider = \"40\""),
     ] {
-        assert_ne!(still(one), still(other), "{one}");
+        assert_ne!(beside(one), beside(other), "{one}");
     }
+    // A time that belongs to no player is a choice too, such as the one of a booking.
+    let (one, other) = ("AXStaticText = \"7:00\"", "AXStaticText = \"8:00\"");
+    assert_ne!(still(one), still(other));
+    let far = |line: &str| still(&format!("{SEEK}\n{}{line}", "AXGroup\n".repeat(PLAYER)));
+    assert_ne!(far(one), far(other));
 }
 #[test]
 fn media_keys_need_no_window_and_wait_for_the_whole_request() {
@@ -1184,12 +1214,47 @@ fn words_for_someone_else_are_ignored_and_never_end_a_task() {
     let mut agent = task.join().unwrap();
     agent.run("did you feed the cat", epoch, Said::Overheard);
     assert!(busy.heard(2).contains("Go on with it"));
+
+    // Words for someone else that interrupted other such words are no task.
+    let mut chat = session(vec![vec![IGNORE]]);
+    let mut agent = chat.agent.take().unwrap();
+    let old = chat.control.interrupt();
+    let epoch = chat.control.interrupt();
+    agent.run("did you feed the cat", old, Said::Overheard);
+    agent.run("yes this morning", epoch, Said::Overheard);
+    // They can still belong together, so nothing says that the first ones are over.
+    assert!(chat.heard(0).contains("interrupted: did you feed the cat"));
+    assert!(!chat.heard(0).contains("Do not go on with it"));
+    assert!(chat.events.try_iter().any(|event| event == Event::Ignored));
+}
+#[test]
+fn a_task_that_the_user_stopped_or_refused_is_never_taken_up_again() {
+    const IGNORE: &str = r#"{"do":"ignore"}"#;
+    for stop in [true, false] {
+        let first = if stop { LONG } else { SEND };
+        let mut session = session(vec![vec![first], vec![IGNORE], vec![DONE]]);
+        let task = session.start("write it");
+        if stop {
+            session.until_typed(1);
+            session.control.stop();
+        } else {
+            let question = session.question();
+            session.control.answer(question.number, false);
+        }
+        let mut agent = task.join().unwrap();
+        let epoch = session.control.interrupt();
+        agent.run("did you feed the cat", epoch, Said::Overheard);
+        let ignored = |event| event == Event::Ignored;
+        assert!(session.events.try_iter().any(ignored), "{stop}");
+        assert_eq!(session.script.heard.locked().len(), 2);
+        assert!(session.heard(1).contains("Do not go on with it"));
+    }
 }
 #[test]
 fn an_unfinished_request_does_only_what_is_easy_to_undo() {
-    const NEW: &str = r#"{"do":"press","id":1}"#;
+    const ROW: &str = r#"{"do":"press","id":2}"#;
     let session = session(vec![
-        vec![NEW, r#"{"do":"wait"}"#],
+        vec![ROW, r#"{"do":"wait"}"#],
         vec![r#"{"do":"type","id":2,"text":"maya"}"#, DONE],
         vec![DONE],
     ]);
@@ -1197,7 +1262,8 @@ fn an_unfinished_request_does_only_what_is_easy_to_undo() {
     let mut agent = session.agent.unwrap();
     let epoch = session.control.interrupt();
     agent.run("write a new message", epoch, Said::Unfinished);
-    assert!(session.fake.mail.locked().composing);
+    assert_eq!(session.fake.mail.locked().pressed, 1);
+    session.fake.mail.locked().composing = true;
     let epoch = session.control.interrupt();
     agent.run("write a new message to Maya", epoch, Said::Unfinished);
     assert_eq!(session.fake.mail.locked().recipient, "");
@@ -1210,10 +1276,20 @@ fn an_unfinished_request_does_only_what_is_easy_to_undo() {
     let heard = session.script.heard.locked();
     assert!(heard[0].contains("Speaking: write a new message"));
     let done = "While the user was still speaking you did this:\n";
-    assert!(heard[1].contains(&format!("{done}DONE press [1]")));
+    assert!(heard[1].contains(&format!("{done}DONE press [2]")));
     let last = heard.last().unwrap();
     assert!(last.contains(&format!("{done}NOT DONE type [2]")));
     assert!(last.contains("User: write a new message to Maya about lunch"));
+}
+#[test]
+fn no_button_is_pressed_before_the_request_is_finished() {
+    // "New Message" needs no yes, but a button can do anything.
+    let session = session(vec![vec![r#"{"do":"press","id":1}"#]]);
+    session.fake.mail.locked().composing = false;
+    let mut agent = session.agent.unwrap();
+    let epoch = session.control.interrupt();
+    agent.run("write a new message", epoch, Said::Unfinished);
+    assert_eq!(session.fake.mail.locked().pressed, 0);
 }
 #[test]
 fn nothing_that_needs_a_yes_is_asked_about_before_the_request_is_finished() {

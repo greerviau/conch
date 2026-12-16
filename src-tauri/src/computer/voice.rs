@@ -42,9 +42,11 @@ const WOKEN: usize = samples(100);
 /// Frames of speech that count as speech and not as a click.
 const SPEECH: usize = 5;
 
-/// From which probability on words are meant for Conch, and a request is finished. Below the last
-/// one it is not.
+/// From which probability on words are meant for Conch, and a request is finished. Below
+/// `UNFINISHED` it is not.
 const MEANT: f32 = 0.6;
+/// From which probability on the assistant need not decide again whether words are meant for it.
+const CERTAIN: f32 = 0.8;
 const FINISHED: f32 = 0.5;
 const UNFINISHED: f32 = 0.1;
 const UNHEARD: &str = "Conch heard no words. Try again.";
@@ -123,6 +125,9 @@ pub struct Sight {
     pub open: bool,
     /// The request so far.
     pub words: String,
+    /// The part of `words` that is surely meant for Conch, so it can act before the rest.
+    #[serde(skip)]
+    pub early: String,
     /// Why what was said had no effect.
     pub notice: String,
     /// The wake word to say, when one works.
@@ -230,6 +235,8 @@ struct Talk {
     gap: Option<usize>,
     /// The audio before this holds no request, only the wake word or a noise.
     idle: usize,
+    /// Whether the audio begins after the wake word, so no words of it are in the text.
+    cut: bool,
     chunker: Chunker,
     /// Finished parts that wait for recognition.
     parts: VecDeque<Range<usize>>,
@@ -260,6 +267,7 @@ impl Talk {
             heard,
             gap: None,
             idle: 0,
+            cut: false,
             chunker: Chunker::default(),
             parts: VecDeque::new(),
             open: 0,
@@ -292,9 +300,28 @@ impl Talk {
         let judged = self.judged.as_ref().filter(|(judged, _)| judged == words);
         judged.map(|(_, verdict)| *verdict)
     }
+    /// The word for Conch itself that `words` are. A yes or no is one only as an answer.
+    fn own(&self, words: &str) -> Option<Word> {
+        let answers = |word: &Word| matches!(word, Word::Yes | Word::No);
+        phrase::word(words).filter(|word| self.asking.is_some() || !answers(word))
+    }
     /// Whether anything was said that can be a request.
     fn begun(&self) -> bool {
         self.heard.speech(self.idle, self.end()).0 >= SPEECH
+    }
+    /// The part of `words` that is surely meant for Conch: all of them after the shortcut or a
+    /// wake word, and otherwise what the judge was sure about last.
+    fn sure<'a>(&self, words: &'a str, woken: bool) -> &'a str {
+        if self.by != By::Live || woken {
+            return words;
+        }
+        match &self.judged {
+            Some((judged, Some(verdict))) if verdict.meant >= CERTAIN => {
+                let part = words.get(..judged.len());
+                part.filter(|part| part == judged).unwrap_or_default()
+            }
+            _ => "",
+        }
     }
     fn words(&self) -> String {
         let latest = self.latest.iter().map(|(text, _)| text);
@@ -388,6 +415,21 @@ impl Voice {
     pub fn live(&self) -> bool {
         self.live
     }
+    /// Whether someone speaks now, or what they said is still being recognized.
+    pub fn underway(&self) -> bool {
+        match &self.mind {
+            Mind::Off => false,
+            Mind::Waiting(air) => air.start.is_some(),
+            Mind::Talking(talk) => talk.told || talk.begun(),
+        }
+    }
+    /// The number of the verdict that is still of use.
+    pub fn judging(&self) -> Option<u64> {
+        match &self.mind {
+            Mind::Talking(talk) => talk.judging.as_ref().map(|(number, _)| *number),
+            _ => None,
+        }
+    }
     /// Shows `text` in the widget.
     pub fn note(&mut self, text: &str) {
         self.notice = text.into();
@@ -401,9 +443,13 @@ impl Voice {
             Mind::Talking(talk) if talk.stage == Stage::Open => State::Listening,
             Mind::Talking(_) => State::Finishing,
         };
-        let words = match &self.mind {
-            Mind::Talking(talk) if talk.told => self.request(talk).0,
-            _ => String::new(),
+        let (words, early) = match &self.mind {
+            Mind::Talking(talk) if talk.told => {
+                let (words, woken) = self.request(talk);
+                let early = talk.sure(&words, woken).to_string();
+                (words, early)
+            }
+            _ => Default::default(),
         };
         let wake = if self.options.wake {
             self.options.name.clone()
@@ -414,6 +460,7 @@ impl Voice {
             state,
             open: self.live,
             words,
+            early,
             notice: self.notice.clone(),
             wake,
         }
@@ -426,6 +473,9 @@ impl Voice {
         }
         if talk.by == By::Wake && !talk.begun() {
             return (String::new(), true);
+        }
+        if talk.cut {
+            return (words, true);
         }
         // The larger model can spell the wake word differently from the one that found it. In
         // an open microphone nothing has found it yet.
@@ -544,13 +594,11 @@ impl Voice {
         }
         self.over()
     }
-    /// The widget was closed, which turns the microphone off.
+    /// The widget was closed. What was said until then is dropped, and only a wake word is still
+    /// listened for.
     pub fn hidden(&mut self) -> Vec<Act> {
-        self.muted = false;
-        if !std::mem::take(&mut self.live) && !matches!(self.mind, Mind::Talking(_)) {
-            return vec![];
-        }
-        self.over()
+        (self.live, self.muted) = (false, false);
+        self.cancel()
     }
     /// Another microphone was chosen. One that stays on starts again with it.
     pub fn reopen(&mut self) -> Vec<Act> {
@@ -710,7 +758,7 @@ impl Voice {
     }
     /// Whether `words` are meant for Conch, or nothing while the judge has not answered.
     fn meant(&self, talk: &Talk, words: &str, woken: bool) -> Option<bool> {
-        let word = phrase::word(words);
+        let word = talk.own(words);
         if talk.by != By::Live || woken || !self.options.judge || word.is_some() {
             return Some(true);
         }
@@ -783,7 +831,7 @@ impl Voice {
             let (request, woken) = self.request(talk);
             let meant = self.meant(talk, &request, woken);
             // Conch's own words need no judge.
-            let word = phrase::word(&request);
+            let word = talk.own(&request);
             let open = self.options.judge && !request.is_empty() && word.is_none();
             let verdict = talk.verdict(&request);
             let Mind::Talking(talk) = &mut self.mind else {
@@ -899,9 +947,14 @@ impl Voice {
         let woken = phrase::woken(&text.words, phrases, self.options.sensitivity).is_some();
         if text.woken.is_some() || woken {
             let (asking, audio) = (air.asking, air.heard.audio.split_off(start));
-            self.talk(By::Wake, asking, &audio);
-            if let (Mind::Talking(talk), Some(end)) = (&mut self.mind, text.woken) {
-                talk.idle = end + WOKEN;
+            // A model tells where its wake word ends. What was said before that was for someone
+            // else, so nothing of it is kept.
+            let end = text.woken.map(|end| end.min(audio.len()));
+            self.talk(By::Wake, asking, &audio[end.unwrap_or_default()..]);
+            if let Mind::Talking(talk) = &mut self.mind
+                && end.is_some()
+            {
+                (talk.idle, talk.cut) = (WOKEN, true);
             }
             let mut acts = vec![];
             self.tell(&mut acts);
@@ -939,11 +992,12 @@ impl Voice {
         };
         let (by, asking) = (talk.by, talk.asking);
         let (words, woken) = self.request(talk);
-        let certain = woken || matches!(talk.verdict(&words), Some(Some(_)));
+        let verdict = talk.verdict(&words).flatten();
+        let certain = woken || verdict.is_some_and(|verdict| verdict.meant >= CERTAIN);
         let later = talk.heard.audio[talk.end()..].to_vec();
         // What the user asks for replaces the request that runs before that one may go on.
         let mut acts = vec![];
-        match (phrase::word(&words), asking) {
+        match (talk.own(&words), asking) {
             (Some(Word::Mute), _) => self.muted = self.live,
             (Some(Word::Stop), _) => acts.push(Act::Stop),
             (Some(Word::Off), _) => (self.live, self.muted) = (false, false),

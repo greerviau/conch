@@ -36,7 +36,7 @@
 - Wake word: a phrase that opens the widget and begins a request, "Hey Jarvis" unless the user adds others. Conch compares a typed phrase by sound with what the smallest installed recognition model wrote, and runs an openWakeWord model from a file on the sound itself.
 - Sensitivity: how far what was heard may be from a wake word: Low, Balanced, or High.
 - Jev: a model of TypeSafe that answers questions with probabilities. With Judge speech with Jev, it decides what is meant for Conch and when a request is finished. Conch reads its key from `JEV_API_KEY` and never saves it.
-- Unfinished request: the words of a request that the user still speaks. With Start working, the assistant gets them and may only open, switch, press, and scroll, and nothing that needs an Approval.
+- Unfinished request: the words of a request that the user still speaks. With Start working, Claude Code or Codex gets those that are surely meant for Conch and may only open, switch, follow links, select, and scroll, and nothing that needs an Approval.
 - Your context: what the user wrote about themselves for the assistant, which gets it with every request.
 - Circle: a mark that Conch draws around something on the screen that an answer is about. Clicks go through it.
 - Spoken answer: the answer read aloud, off by default, by the Supertonic 3 voice model in a process of its own or by the macOS voice.

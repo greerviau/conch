@@ -207,6 +207,11 @@ pub struct Agent<D: Desktop, B: Brain> {
     /// What an interrupted task had already done, for the next message.
     undelivered: Vec<String>,
     interrupted: bool,
+    /// Whether the interrupted request goes on when the words that interrupted it were for
+    /// someone else.
+    task: bool,
+    /// Whether the user said no to the last request, which ended it.
+    denied: bool,
     /// Whether the last request was an unfinished one, which the next one completes.
     begun: bool,
 }
@@ -224,8 +229,8 @@ enum Next {
     Denied,
 }
 
-const INTERRUPTION: &str =
-    "The user interrupted the previous task or said no to it. It stopped after:\n";
+const INTERRUPTION: &str = "The user interrupted the previous task. It stopped after:\n";
+const ENDED: &str = "The user stopped the previous task or said no to it. Do not go on with it unless they ask for that. It stopped after:\n";
 
 /// The local day and time, such as "Tuesday, December 15 2026, 19:08".
 #[cfg(unix)]
@@ -312,6 +317,8 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             known: vec![],
             undelivered: vec![],
             interrupted: false,
+            task: false,
+            denied: false,
             begun: false,
         }
     }
@@ -356,6 +363,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         self.target = None;
         self.undelivered.clear();
         (self.interrupted, self.begun) = (false, false);
+        (self.task, self.denied) = (false, false);
     }
 
     pub fn run(&mut self, request: &str, epoch: u64, said: Said) {
@@ -366,6 +374,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                 self.undelivered
                     .push(format!("The user wrote, then interrupted: {request}"));
                 self.interrupted = true;
+                self.task |= said == Said::Whole;
             }
             self.idle(epoch);
             return;
@@ -377,6 +386,8 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         let mut note = String::new();
         let begun = std::mem::take(&mut self.begun);
         let stopped = self.control.ended.swap(0, SeqCst) > 0;
+        let ended = std::mem::take(&mut self.denied) || stopped;
+        let task = std::mem::take(&mut self.task) && !ended;
         if begun && !stopped {
             let done = std::mem::take(&mut self.undelivered);
             if !done.is_empty() {
@@ -385,7 +396,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                 note.push('\n');
             }
         } else if std::mem::take(&mut self.interrupted) {
-            note.push_str(INTERRUPTION);
+            note.push_str(if ended { ENDED } else { INTERRUPTION });
             let done = std::mem::take(&mut self.undelivered);
             note.push_str(&if done.is_empty() {
                 "nothing".into()
@@ -409,8 +420,9 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             Said::Unfinished => "Speaking",
         };
         note.push_str(&format!("{who}: {request}"));
-        let outcome = self.work(note, request, epoch, said);
+        let outcome = self.work(note, request, epoch, said, task);
         if said == Said::Unfinished {
+            self.task = task;
             self.begun = true;
             if let Err(error) = outcome {
                 self.tell(Event::Failed(error));
@@ -423,9 +435,12 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                 self.tell(Event::Ignored);
                 return;
             }
-            Ok(Next::Stopped) => self.interrupted = true,
-            Ok(Next::Denied) => {
+            Ok(Next::Stopped) => {
                 self.interrupted = true;
+                self.task = task || said == Said::Whole || !self.undelivered.is_empty();
+            }
+            Ok(Next::Denied) => {
+                (self.interrupted, self.denied) = (true, true);
                 self.target = None;
             }
             Ok(_) => {}
@@ -444,10 +459,9 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         request: &str,
         epoch: u64,
         said: Said,
+        task: bool,
     ) -> Result<Next, String> {
         let mut image = false;
-        // A task that was interrupted goes on when the words were not for it.
-        let task = note.contains(INTERRUPTION);
         for _ in 0..ROUNDS {
             // Nothing is read or sent while the user types or dictates.
             if clear(&self.control, &self.host, epoch).is_none() {
@@ -667,7 +681,7 @@ struct Hands<'a, D: Desktop> {
     request: &'a str,
     epoch: u64,
     said: Said,
-    /// Whether the request interrupted a task.
+    /// Whether the request interrupted a task that goes on.
     task: bool,
 }
 impl<D: Desktop> Hands<'_, D> {
@@ -791,6 +805,10 @@ impl<D: Desktop> Hands<'_, D> {
                 }
             }
         };
+        if early && kind == "press" && !row.as_ref().is_some_and(safety::easy_to_undo) {
+            result("NOT DONE", LATER);
+            return Next::Done;
+        }
         let step = describe(&action, row.as_ref().map(safety::Row::name));
         if kind != "point" && !elsewhere {
             // The marks show how things are, and this can change them.
@@ -806,6 +824,11 @@ impl<D: Desktop> Hands<'_, D> {
             app: &app,
             title: &title,
             request: self.request,
+            players: if kind == "media" {
+                self.desktop.players()
+            } else {
+                None
+            },
         };
         match safety::review(&action, &scene, &rules) {
             Verdict::Allow => self.step(&step, StepState::Running),
@@ -1116,18 +1139,43 @@ impl<D: Desktop> Hands<'_, D> {
     }
 }
 
-/// `text` of a window that can play something, without what changes by itself meanwhile: the
-/// position, the memory that a tab uses, and whether it is heard.
+/// How many elements before and after the position of a player can belong to it.
+const PLAYER: usize = 15;
+/// `text` of a window without what changes by itself while something plays: the position, the
+/// times next to it, and what a browser adds to the name of a tab. Any other slider is a choice
+/// of the user and stays.
 fn still(text: &str) -> String {
-    static MOVING: LazyLock<Regex> = LazyLock::new(|| {
+    static TAB: LazyLock<Regex> = LazyLock::new(|| {
+        let added = r" - Audio (?:playing|muted)| - (?:High m|M)emory usage - [\d.,]+ [KMG]B";
+        Regex::new(added).unwrap()
+    });
+    static POSITION: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r#"^AX(?:Slider|ProgressIndicator|ValueIndicator|LevelIndicator)\b.*$"#,
-            r#"|(?:= |^)"-?\d{1,2}(?::\d{2}){1,2}(?: (?:/|of) \d{1,2}(?::\d{2}){1,2})?""#,
-            r"| - Audio (?:playing|muted)| - (?:High m|M)emory usage - [\d.,]+ [KMG]B",
+            r#"(?i)^AXSlider\b(?: "[^"]*\b(?:seek|scrub\w*|timeline|playhead|position|progress|elapsed)\b"#,
+            r#"|[^=]*= "-?\d{1,2}(?::\d{2}){1,2}\b)"#,
         ))
         .unwrap()
     });
-    MOVING.replace_all(text, "").into_owned()
+    static NEXT_TO_IT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r#"^AX(?:ProgressIndicator|ValueIndicator|LevelIndicator)\b.*$"#,
+            r#"|(?:= |^)"-?\d{1,2}(?::\d{2}){1,2}(?: (?:/|of) \d{1,2}(?::\d{2}){1,2})?""#,
+        ))
+        .unwrap()
+    });
+    let lines: Vec<_> = text.lines().map(|line| TAB.replace_all(line, "")).collect();
+    let plays: Vec<_> = lines.iter().map(|line| POSITION.is_match(line)).collect();
+    let still = lines.iter().enumerate().map(|(index, line)| {
+        let near = index.saturating_sub(PLAYER)..(index + PLAYER + 1).min(lines.len());
+        if plays[index] {
+            "".into()
+        } else if plays[near].contains(&true) {
+            NEXT_TO_IT.replace_all(line, "")
+        } else {
+            line.clone()
+        }
+    });
+    still.collect::<Vec<_>>().join("\n")
 }
 
 /// What a window shows, without the parts that differ between two readings of the same thing.
@@ -1143,16 +1191,11 @@ impl Print {
     fn of(window: &Window, view: &View) -> Self {
         let rows = view.rows.iter();
         let contents = view.tree.lines();
-        let plays = view.rows.iter().any(|row| row.role == "AXSlider");
-        let still = |text: &str| -> String { if plays { still(text) } else { text.into() } };
+        let contents = contents.map(|line| line.split_once("] ").map_or(line, |(_, rest)| rest));
         Self {
             app: window.app.clone(),
             title: still(&window.title),
-            contents: contents
-                .map(|line| line.split_once("] ").map_or(line, |(_, rest)| rest))
-                .map(still)
-                .collect::<Vec<_>>()
-                .join("\n"),
+            contents: still(&contents.collect::<Vec<_>>().join("\n")),
             fields: rows
                 .filter(|row| safety::text_field(&row.role) && !row.value.is_empty())
                 .map(|row| format!("{}: {}", row.name(), row.value))

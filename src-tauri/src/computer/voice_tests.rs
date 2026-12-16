@@ -353,24 +353,29 @@ fn a_wake_word_model_decides_without_words_and_marks_where_the_request_begins() 
     room.voice.configure(options);
     room.acts();
     let wake = |room: &mut Room| {
-        room.hear([quiet(1.0), speech_for(0.8), quiet(0.5)].concat());
+        // What was said right before the wake word is for someone else.
+        room.hear([quiet(1.0), speech_for(2.8), quiet(0.5)].concat());
         let job = room.jobs.last().unwrap();
         assert!(job.wake && !job.words);
         let text = Text {
             words: String::new(),
             // The speech starts after the lead.
-            woken: Some(LEAD + samples(800)),
+            woken: Some(LEAD + samples(2800)),
         };
         let acts = room.voice.recognized(job.number, Ok(text));
         room.take(acts);
         assert_eq!(room.acts(), begun());
     };
     wake(&mut room);
-    // The name is no request, whatever a recognizer would write for it.
-    assert_eq!(room.jobs.len(), 1);
+    let before = room.jobs.len();
+    // The request holds neither the wake word nor what came before it, so nothing is taken off
+    // words that only sound like one.
     (room.slow, room.texts) = (false, vec!["Hey Jarviz, open Mail."]);
     room.hear([speech_for(1.0), quiet(1.0)].concat());
     assert_eq!(room.acts(), sent("Hey Jarviz, open Mail."));
+    for job in &room.jobs[before..] {
+        assert!(job.audio.len() < samples(2600), "{}", job.audio.len());
+    }
     room.slow = true;
     wake(&mut room);
     room.hear(quiet(8.0));
@@ -440,6 +445,20 @@ fn an_open_microphone_and_a_wake_word_work_together() {
     assert_eq!(room.voice.hidden(), []);
     assert_eq!(room.state(), State::Waiting);
     assert_eq!(room.voice.hidden(), []);
+}
+#[test]
+fn closing_the_widget_calls_off_a_wake_word_that_is_still_being_recognized() {
+    let mut room = room(WAKE, &[]);
+    room.slow = true;
+    room.acts();
+    room.hear([quiet(1.0), speech_for(1.0), quiet(0.5)].concat());
+    assert_eq!(room.voice.hidden(), []);
+    room.answer("Hey Jarvis, open Mail.");
+    assert_eq!((room.acts(), room.state()), (vec![], State::Waiting));
+    // The next one works.
+    (room.slow, room.texts) = (false, vec!["Hey Jarvis, open Mail."]);
+    room.hear([speech_for(1.0), quiet(1.0)].concat());
+    assert!(room.acts().ends_with(&sent("open Mail.")));
 }
 #[test]
 fn a_noise_in_the_room_interrupts_nothing() {
@@ -563,6 +582,51 @@ fn the_judge_keeps_what_is_said_to_others_from_the_assistant() {
     room.texts = vec!["Reply to him."];
     room.hear([speech_for(1.0), quiet(1.0)].concat());
     assert!(room.acts().contains(&submit("Reply to him.", false)));
+}
+#[test]
+fn a_yes_or_no_without_a_question_is_judged_like_other_words() {
+    for (meant, expected) in [(0.01, None), (0.7, Some(true)), (0.9, Some(false))] {
+        for words in ["Send it.", "No."] {
+            let mut room = judging(&[words], Some(Verdict { meant, ..SURE }));
+            room.hear([speech_for(1.0), quiet(2.0)].concat());
+            let found = room.acts().into_iter().find_map(|act| match act {
+                Act::Submit { overheard, .. } => Some(overheard),
+                _ => None,
+            });
+            assert_eq!(found, expected, "{words} {meant}");
+        }
+    }
+}
+#[test]
+fn only_words_that_are_surely_for_conch_are_acted_on_early() {
+    // After the shortcut and after a wake word all of them are.
+    let mut by_hand = room(HAND, &["Open Mail and"]);
+    by_hand.press(0.1);
+    by_hand.hear(speech_for(1.0));
+    assert_eq!(by_hand.voice.sight().early, "Open Mail and");
+    let mut woken = live(&["Hey Jarvis, open Mail and"]);
+    woken.hear(speech_for(1.0));
+    assert_eq!(woken.voice.sight().early, "open Mail and");
+    // Without a judge nobody knows whom other words in the room are for.
+    let mut overheard = live(&["Open Mail and"]);
+    overheard.hear(speech_for(1.0));
+    assert_eq!(overheard.voice.sight().words, "Open Mail and");
+    assert_eq!(overheard.voice.sight().early, "");
+    let mut room = judging(&["Can you open"], None);
+    let unfinished = |meant| {
+        Some(Verdict {
+            meant,
+            finished: 0.3,
+        })
+    };
+    room.verdict = unfinished(0.9);
+    room.hear(speech_for(0.8));
+    assert_eq!(room.voice.sight().early, "Can you open");
+    // Words that were accepted lose that with the words that follow.
+    room.texts = vec!["Can you open the door for grandma"];
+    room.verdict = unfinished(0.1);
+    room.hear(speech_for(1.0));
+    assert_eq!(room.voice.sight().early, "");
 }
 #[test]
 fn words_that_turn_out_to_be_for_others_release_the_running_request() {

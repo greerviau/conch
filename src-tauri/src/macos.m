@@ -4,6 +4,8 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreAudio/CoreAudio.h>
 #import <QuartzCore/QuartzCore.h>
+#import <dlfcn.h>
+#import <libproc.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -178,28 +180,58 @@ void conch_media_key(int key) {
         }
     }
 }
-// Returns whether another process plays sound, or -1 when macOS does not tell.
-int conch_media_playing(void) {
-    if (@available(macOS 14.4, *)) {
-        AudioObjectPropertyAddress address = {kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-        UInt32 size = 0;
-        if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, NULL, &size)) return -1;
-        NSMutableData *list = [NSMutableData dataWithLength:size];
-        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &size, list.mutableBytes)) return -1;
-        const AudioObjectID *processes = list.bytes;
-        for (UInt32 i = 0; i < size / sizeof(AudioObjectID); i++) {
-            AudioObjectPropertyAddress of = {kAudioProcessPropertyPID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-            pid_t pid = 0;
-            UInt32 running = 0, length = sizeof pid;
-            AudioObjectGetPropertyData(processes[i], &of, 0, NULL, &length, &pid);
-            of.mSelector = kAudioProcessPropertyIsRunningOutput;
-            length = sizeof running;
-            AudioObjectGetPropertyData(processes[i], &of, 0, NULL, &length, &running);
-            if (running && pid != getpid()) return 1;
-        }
-        return 0;
+// The name of the app that a process belongs to. A browser plays sound in a helper inside of its
+// own bundle, and an app made of web pages in a process of macOS that answers to the app. Whoever
+// is responsible comes second, because for an app started in a terminal that is the terminal.
+static NSString *conch_process_app(pid_t pid) {
+    static pid_t (*responsible)(pid_t);
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        responsible = dlsym(RTLD_DEFAULT, "responsibility_get_pid_responsible_for_pid");
+    });
+    pid_t owners[] = {pid, responsible ? responsible(pid) : pid};
+    for (int i = 0; i < 2; i++) {
+        char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
+        if (proc_pidpath(owners[i], path, sizeof path) <= 0) continue;
+        NSString *program = @(path);
+        NSRange bundle = [program rangeOfString:@".app/"];
+        if (bundle.location == NSNotFound) continue;
+        NSString *app = [program substringToIndex:NSMaxRange(bundle) - 1];
+        NSString *shown = [NSFileManager.defaultManager displayNameAtPath:app];
+        return [shown hasSuffix:@".app"] ? shown.stringByDeletingPathExtension : shown;
     }
-    return -1;
+    char name[256] = {0};
+    proc_name(pid, name, sizeof name);
+    return @(name) ?: @"";
+}
+// Writes the names of the other apps that play sound, one on each line. Returns false when macOS
+// does not tell.
+bool conch_media_players(char *names, size_t size) {
+    @autoreleasepool {
+        names[0] = 0;
+        if (@available(macOS 14.4, *)) {
+            AudioObjectPropertyAddress address = {kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+            UInt32 bytes = 0;
+            if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, NULL, &bytes)) return false;
+            NSMutableData *list = [NSMutableData dataWithLength:bytes];
+            if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &bytes, list.mutableBytes)) return false;
+            const AudioObjectID *processes = list.bytes;
+            NSMutableOrderedSet<NSString *> *found = [NSMutableOrderedSet orderedSet];
+            for (UInt32 i = 0; i < bytes / sizeof(AudioObjectID); i++) {
+                AudioObjectPropertyAddress of = {kAudioProcessPropertyPID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+                pid_t pid = 0;
+                UInt32 running = 0, length = sizeof pid;
+                AudioObjectGetPropertyData(processes[i], &of, 0, NULL, &length, &pid);
+                of.mSelector = kAudioProcessPropertyIsRunningOutput;
+                length = sizeof running;
+                AudioObjectGetPropertyData(processes[i], &of, 0, NULL, &length, &running);
+                if (running && pid > 0 && pid != getpid()) [found addObject:[conch_process_app(pid) stringByReplacingOccurrencesOfString:@"\n" withString:@" "]];
+            }
+            // A list that does not fit is worse than none, because a rule could be missed.
+            return [[found.array componentsJoinedByString:@"\n"] getCString:names maxLength:size encoding:NSUTF8StringEncoding];
+        }
+        return false;
+    }
 }
 
 int conch_screen_geometry(double *values) {

@@ -254,6 +254,21 @@ fn a_voice_that_hangs_or_ends_fails() {
     let asked = process.ask("one", &|| true, Duration::from_secs(10));
     assert!(asked.is_err());
 }
+#[cfg(unix)]
+#[test]
+fn a_voice_that_reads_nothing_holds_up_no_answer_and_fails_after_a_while() {
+    let mut process = Process::start(Command::new("/bin/sleep").arg("30")).unwrap();
+    // More than fits between two processes.
+    let long = "a".repeat(200_000);
+    let (start, patience) = (Instant::now(), Duration::from_millis(400));
+    let asked = (0..40).find_map(|_| {
+        let called_off = Instant::now() + Duration::from_millis(25);
+        let wanted = || Instant::now() < called_off;
+        process.ask(&long, &wanted, patience).err()
+    });
+    assert!(asked.is_some());
+    assert!(start.elapsed() < Duration::from_secs(3));
+}
 
 /// Speaks with the downloaded voice: `CONCH_VOICE=<data folder> cargo test -- --ignored voice`.
 #[cfg(target_os = "macos")]

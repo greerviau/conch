@@ -121,6 +121,10 @@ static WORDS: LazyLock<Regex> = LazyLock::new(|| {
 });
 static LEAVING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(log|sign)-?(out|off)|redirect|\bclose\b").unwrap());
+/// Parts of an address that bring a file instead of a page.
+static FILE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(downloads?|dl|raw|archive|zipball|tarball|export|attachments?)\b").unwrap()
+});
 static TRASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\btrash\b").unwrap());
 static SEARCH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(search|find|filter|address bar|url)\b").unwrap());
@@ -248,7 +252,7 @@ const KNOWN: [&str; 44] = [
     "x.com",
     "youtube.com",
 ];
-/// Whether an address on a known site only shows a page there: it names no action,
+/// Whether an address on a known site only shows a page there: it names no action and no file,
 /// and nothing in it can send the browser on to another site.
 fn shows_page(url: &tauri::Url) -> bool {
     let path = format!("{}#{}", url.path(), url.fragment().unwrap_or_default());
@@ -257,12 +261,21 @@ fn shows_page(url: &tauri::Url) -> bool {
         let dotted = value.contains('.') && !value.contains(char::is_whitespace);
         dotted || value.contains(['/', '\\', '%'])
     };
-    !WORDS.is_match(&path)
-        && !LEAVING.is_match(&path)
+    let acts = |text: &str| {
+        let text = text.replace('_', " ");
+        [&WORDS, &LEAVING, &FILE].iter().any(|w| w.is_match(&text))
+    };
+    let mut parts = url.path_segments().into_iter().flatten();
+    // The name of an article can hold a dot, and so can a file that the site shows as a page.
+    let article = matches!(parts.next(), Some("wiki" | "title")) || parts.any(|p| p == "blob");
+    let last = url.path().rsplit('/').next().unwrap_or_default();
+    let file = last.contains('.') && !last.ends_with(".html") && !article;
+    !acts(&path)
+        && !file
         && !path.contains("//")
         && !url
             .query_pairs()
-            .any(|(_, value)| onward(&value) || WORDS.is_match(&value))
+            .any(|(name, value)| onward(&value) || acts(&name) || acts(&value))
 }
 /// Whether opening `url` needs no approval. An address can carry what was read on the screen
 /// to whoever owns it, so only a web search, a page of a known site, the start page of any
@@ -308,6 +321,19 @@ fn plain_link(url: &tauri::Url, request: &str) -> bool {
         && (url.path() == "/" && host.split('.').count() == 2 || named())
 }
 
+/// Whether pressing `row` only shows or selects something, so it can happen before the user has
+/// finished. A button can do anything, whatever its name is.
+pub fn easy_to_undo(row: &Row) -> bool {
+    const SHOWING: [&str; 6] = [
+        "AXRow",
+        "AXCell",
+        "AXLink",
+        "AXPopUpButton",
+        "AXMenuButton",
+        "AXDisclosureTriangle",
+    ];
+    text_field(&row.role) || SHOWING.contains(&&*row.role)
+}
 pub fn text_field(role: &str) -> bool {
     matches!(
         role,
@@ -384,6 +410,15 @@ pub struct Scene<'a> {
     pub title: &'a str,
     /// What the user asked for.
     pub request: &'a str,
+    /// The apps that play sound, for an action that goes to them. Nothing when that is unknown.
+    pub players: Option<Vec<String>>,
+}
+/// What a media key may do. macOS gives it to the app that plays, so the rules of those count.
+/// Nothing when none is known to play and one has a stricter rule, because the key could reach it.
+fn media_access(players: &[String], rules: &Rules) -> Option<Access> {
+    let strict = rules.apps.iter().any(|rule| rule.access > rules.access);
+    let each = players.iter().map(|player| rules.access(player));
+    each.max().or((!strict).then_some(rules.access))
 }
 pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
     use Verdict::*;
@@ -419,12 +454,14 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
             Access::Sensitive => risk.map_or(Allow, |risk| Ask(risk.into())),
         };
     }
-    // The keys go to whatever plays, so the window in front says nothing about them.
     if kind == "media" {
-        return match rules.access {
-            Access::Blocked => Refuse("every app is blocked in Conch".into()),
-            Access::Every => Ask("control what plays".into()),
-            Access::Sensitive => Allow,
+        return match media_access(scene.players.as_deref().unwrap_or_default(), rules) {
+            Some(Access::Blocked) => Refuse("the app that plays is blocked in Conch".into()),
+            Some(Access::Every) => Ask("control what plays".into()),
+            Some(Access::Sensitive) => Allow,
+            None => {
+                Refuse("Conch cannot tell which app would get it. Use the player itself".into())
+            }
         };
     }
     if rules.blocked(app) {
@@ -561,6 +598,7 @@ mod tests {
             app,
             title: "",
             request: "open my GitHub notifications and tides.example.org/today",
+            players: None,
         };
         review(&action, &scene, rules)
     }
@@ -861,6 +899,31 @@ mod tests {
         ));
     }
     #[test]
+    fn playing_and_pausing_follows_the_rules_of_the_apps_that_play() {
+        let pause = |players: &[&str], rules: &Rules| {
+            let scene = Scene {
+                row: None,
+                app: "Mail",
+                title: "",
+                request: "pause it",
+                players: Some(players.iter().map(|name| name.to_string()).collect()),
+            };
+            review(&json!({"do":"media","action":"pause"}), &scene, rules)
+        };
+        let set = |access| rules(Access::Sensitive, &[("Music", access)]);
+        let (every, blocked) = (set(Access::Every), set(Access::Blocked));
+        assert_eq!(pause(&["Safari"], &blocked), Verdict::Allow);
+        assert!(matches!(pause(&["Music"], &every), Verdict::Ask(_)));
+        for players in [&["Music"][..], &["Safari", "Music"]] {
+            assert!(matches!(pause(players, &blocked), Verdict::Refuse(_)));
+        }
+        // The key could reach Music when nobody is known to play.
+        assert!(matches!(pause(&[], &every), Verdict::Refuse(_)));
+        assert_eq!(pause(&[], &Rules::default()), Verdict::Allow);
+        let all = rules(Access::Every, &[("Music", Access::Every)]);
+        assert!(matches!(pause(&[], &all), Verdict::Ask(_)));
+    }
+    #[test]
     fn an_address_that_could_carry_data_asks() {
         let open = |url: &str| plain(json!({"do":"open","url":url}), None, "Mail");
         for url in [
@@ -893,6 +956,8 @@ mod tests {
             "https://www.youtube.com/watch?v=abc_DEF-123",
             "https://mail.google.com/mail/u/0/#inbox",
             "https://en.wikipedia.org/wiki/Tide",
+            "https://en.wikipedia.org/wiki/Node.js",
+            "https://github.com/tides/app/blob/main/README.md",
         ] {
             assert_eq!(open(url), Verdict::Allow, "{url}");
         }
@@ -905,6 +970,12 @@ mod tests {
             "https://github.com/logout",
             "https://github.com/tides/delete",
             "https://github.com/search?q=example.net",
+            "https://github.com/tides/app/releases/download/v1/app.dmg",
+            "https://github.com/tides/app/archive/main.zip",
+            "https://github.com/tides/app/raw/main/install",
+            "https://www.apple.com/files/app.pkg",
+            "https://github.com/tides?delete=1",
+            "https://github.com/tides?download=1",
             "http://github.com/notifications",
             "https://docs.google.com/forms/d/1/formResponse?entry=secret",
             "https://sites.google.com/view/tides",

@@ -40,11 +40,21 @@ fn verdict(answer: &Value) -> Option<Verdict> {
         .zip(noul("finished"))
         .map(|(meant, finished)| Verdict { meant, finished })
 }
-/// What Jev says about `words`, or nothing when it does not answer in time.
-pub fn ask(words: &str, before: &str) -> Option<Verdict> {
-    ask_at(ADDRESS, &keys::known(VARIABLE)?, words, before)
+/// What Jev says about `words`, or nothing when it does not answer in time. Nothing is sent
+/// unless the words are still `wanted` once the key is found.
+pub fn ask(words: &str, before: &str, wanted: &dyn Fn() -> bool) -> Option<Verdict> {
+    ask_at(ADDRESS, &keys::known(VARIABLE)?, words, before, wanted)
 }
-fn ask_at(address: &str, key: &str, words: &str, before: &str) -> Option<Verdict> {
+fn ask_at(
+    address: &str,
+    key: &str,
+    words: &str,
+    before: &str,
+    wanted: &dyn Fn() -> bool,
+) -> Option<Verdict> {
+    if !wanted() {
+        return None;
+    }
     let request = client()?.post(format!("{address}/systemone"));
     let request = request.bearer_auth(key).json(&question(words, before));
     let answer = block_on(async {
@@ -121,7 +131,7 @@ mod tests {
     fn a_verdict_is_two_probabilities_about_the_words() {
         let answer = r#"{"answers":{"meant":{"type":"noul","noul":0.9},"finished":{"type":"noul","noul":0.25}}}"#;
         let (address, asked) = serve(200, Some(answer));
-        let found = ask_at(&address, "secret", "open it", "find the invoice");
+        let found = ask_at(&address, "secret", "open it", "find the invoice", &|| true);
         let expected = Verdict {
             meant: 0.9,
             finished: 0.25,
@@ -137,9 +147,17 @@ mod tests {
         for (status, answer) in [(500, Some("{}")), (200, Some("{}")), (200, None)] {
             let (address, _) = serve(status, answer);
             let start = Instant::now();
-            assert_eq!(ask_at(&address, "secret", "open it", ""), None);
+            assert_eq!(ask_at(&address, "secret", "open it", "", &|| true), None);
             assert!(start.elapsed() < PATIENCE * 2);
         }
+    }
+    #[test]
+    fn words_that_were_called_off_are_never_sent() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        assert_eq!(ask_at(&address, "secret", "open it", "", &|| false), None);
+        assert!(listener.accept().is_err());
     }
     #[test]
     fn a_refused_key_is_named() {

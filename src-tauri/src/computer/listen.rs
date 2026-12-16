@@ -19,7 +19,7 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{
     Arc,
-    atomic::{AtomicU32, Ordering::SeqCst},
+    atomic::{AtomicU32, AtomicU64, Ordering::SeqCst},
 };
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -60,6 +60,10 @@ pub struct Situation {
 /// What listening needs from the rest of Conch.
 pub trait Room {
     fn situation(&self) -> Situation;
+    /// Nobody speaks now. What comes next is called off by what the user does from here on.
+    fn silent(&mut self);
+    /// The number of the verdict that is still of use.
+    fn judging(&mut self, number: Option<u64>);
     /// Starts or stops the microphone. `open` is for one that stays on, which hears while Conch
     /// speaks.
     fn microphone(&mut self, capture: u64, on: bool, open: bool);
@@ -87,6 +91,9 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         };
+        if !voice.underway() {
+            room.silent();
+        }
         let now = room.situation();
         voice.situation(now.busy, now.asking);
         let mut acts = vec![];
@@ -128,6 +135,7 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
         for act in acts {
             perform(act, room, &mut capture, open);
         }
+        room.judging(voice.judging());
         let sight = voice.sight();
         if sight != shown {
             room.show(&sight);
@@ -374,14 +382,18 @@ struct Conch {
     notes: Sender<Note>,
     work: Sender<Work>,
     stop: Option<Sender<bool>>,
-    open: bool,
     /// Whether a request is being spoken, for which Escape is taken.
     escape: Option<Sender<()>>,
     apps: Vec<String>,
     /// Whether this request already opened an app or tried to.
     opened: bool,
-    /// The withdrawals when the user began to speak, so a later one calls the request off.
+    /// The withdrawals right before the user began to speak, so a later one calls the request off.
     withdrawals: u64,
+    /// Whether the next words need a recognizer that follows the settings and detects the
+    /// language again.
+    fresh: bool,
+    /// The number of the verdict that is still of use, or 0.
+    judging: Arc<AtomicU64>,
     /// The last reading of the unfinished request, and what the assistant has of it.
     read: String,
     sent: String,
@@ -389,7 +401,13 @@ struct Conch {
 impl Conch {
     fn early(&self) -> Early {
         let state = self.app.state::<AppState>();
-        state.inner.locked().settings.computer_use.early
+        state.inner.locked().settings.computer_use.early()
+    }
+    /// Gets a recognizer for words that begin now.
+    fn renew(&mut self) {
+        if std::mem::take(&mut self.fresh) {
+            let _ = self.work.send(Work::Begin);
+        }
     }
     fn working(&self) -> bool {
         let computer = self.app.state::<Computer>();
@@ -414,7 +432,8 @@ impl Conch {
             Err(_) => {}
         }
     }
-    /// Does what is possible before the request is finished, whose words so far are `words`.
+    /// Does what is possible before the request is finished. `words` are those so far that are
+    /// surely meant for Conch.
     fn begin(&mut self, words: &str) {
         let early = self.early();
         if early == Early::Nothing || words.is_empty() {
@@ -438,6 +457,13 @@ impl Conch {
     }
 }
 impl Room for Conch {
+    fn silent(&mut self) {
+        self.withdrawals = self.app.state::<Computer>().control.withdrawals();
+        self.fresh = true;
+    }
+    fn judging(&mut self, number: Option<u64>) {
+        self.judging.store(number.unwrap_or_default(), SeqCst);
+    }
     fn situation(&self) -> Situation {
         let computer = self.app.state::<Computer>();
         let (working, asking) = {
@@ -463,11 +489,8 @@ impl Room for Conch {
             return;
         }
         let (stop, stopped) = channel();
-        (self.stop, self.open) = (Some(stop), open);
+        self.stop = Some(stop);
         let (app, notes) = (self.app.clone(), self.notes.clone());
-        if !open {
-            let _ = self.work.send(Work::Begin);
-        }
         std::thread::spawn(move || {
             let error = hear(&app, capture, &notes, stopped, open).err();
             if let Some(error) = &error {
@@ -481,21 +504,21 @@ impl Room for Conch {
         match act {
             Act::Microphone(_) => {}
             Act::Recognize(job) => {
+                if !job.wake {
+                    self.renew();
+                }
                 let _ = self.work.send(Work::Job(job));
             }
             Act::Speaking(true) => {
                 computer.control.speaking(true);
                 computer.hush();
-                self.withdrawals = computer.control.withdrawals();
                 self.opened = false;
                 (self.read, self.sent) = (String::new(), String::new());
                 self.escape = Some(hold_escape(&self.app));
                 if self.early() != Early::Nothing && !self.working() {
                     self.warm(None);
                 }
-                if self.open {
-                    let _ = self.work.send(Work::Begin);
-                }
+                self.renew();
             }
             Act::Speaking(false) => {
                 if let Some(board) = computer.drop_unfinished() {
@@ -503,12 +526,18 @@ impl Room for Conch {
                 }
                 computer.control.speaking(false);
                 self.escape = None;
+                self.fresh = true;
             }
             Act::Judge(number, words) => {
                 let before = computer.last.locked().clone();
-                let notes = self.notes.clone();
+                let (notes, control) = (self.notes.clone(), computer.control.clone());
+                let (judging, withdrawals) = (self.judging.clone(), self.withdrawals);
+                judging.store(number, SeqCst);
                 std::thread::spawn(move || {
-                    let verdict = judge::ask(&words, &before);
+                    // Finding the key can take seconds. Words that were called off stay here.
+                    let wanted =
+                        || judging.load(SeqCst) == number && control.withdrawals() == withdrawals;
+                    let verdict = judge::ask(&words, &before, &wanted);
                     let _ = notes.send(Note::Judged(number, verdict));
                 });
             }
@@ -532,7 +561,7 @@ impl Room for Conch {
         *computer.sight.locked() = sight.clone();
         let _ = self.app.emit("computer-voice", sight);
         if sight.state == State::Listening {
-            self.begin(&sight.words);
+            self.begin(&sight.early);
         }
     }
 }
@@ -592,11 +621,12 @@ pub fn start(app: &AppHandle, notes: Sender<Note>, inbox: Receiver<Note>) {
         notes,
         work,
         stop: None,
-        open: false,
         escape: None,
         apps: vec![],
         opened: false,
         withdrawals: 0,
+        fresh: true,
+        judging: Arc::default(),
         read: String::new(),
         sent: String::new(),
     };

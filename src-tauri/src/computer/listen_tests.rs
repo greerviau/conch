@@ -7,6 +7,7 @@ enum Seen {
     Microphone { capture: u64, on: bool, open: bool },
     Act(Act),
     State(State),
+    CalledOff,
 }
 /// A room in which recognition answers at once and the microphone closes when it is told to.
 #[derive(Clone)]
@@ -15,10 +16,22 @@ struct Fake {
     seen: Arc<Mutex<Vec<Seen>>>,
     now: Arc<Mutex<Situation>>,
     text: &'static str,
+    /// How often the user called something off, and that number when it was last silent.
+    withdrawn: Arc<Mutex<(u64, u64)>>,
+    /// Whether the user calls it off while the first words are recognized.
+    hasty: bool,
+    judging: Arc<Mutex<Option<u64>>>,
 }
 impl Room for Fake {
     fn situation(&self) -> Situation {
         *self.now.locked()
+    }
+    fn silent(&mut self) {
+        let mut withdrawn = self.withdrawn.locked();
+        withdrawn.1 = withdrawn.0;
+    }
+    fn judging(&mut self, number: Option<u64>) {
+        *self.judging.locked() = number;
     }
     fn microphone(&mut self, capture: u64, on: bool, open: bool) {
         let seen = Seen::Microphone { capture, on, open };
@@ -28,7 +41,14 @@ impl Room for Fake {
         }
     }
     fn act(&mut self, act: Act) {
+        if let Act::Submit { .. } = act {
+            let withdrawn = self.withdrawn.locked();
+            if withdrawn.0 != withdrawn.1 {
+                return self.seen.locked().push(Seen::CalledOff);
+            }
+        }
         if let Act::Recognize(job) = act {
+            self.withdrawn.locked().0 += u64::from(std::mem::take(&mut self.hasty));
             let text = Ok(self.text.to_string().into());
             let _ = self.notes.send(Note::Recognized(job.number, text));
         } else {
@@ -48,20 +68,27 @@ impl Room for Fake {
     }
 }
 fn listening(keep_open: bool, text: &'static str) -> Fake {
+    let options = Options {
+        keep_open,
+        phrases: Phrase::new("Hey Jarvis").into_iter().collect(),
+        ..Options::default()
+    };
+    room(options, text, false)
+}
+fn room(options: Options, text: &'static str, hasty: bool) -> Fake {
     let (notes, inbox) = channel();
     let fake = Fake {
         notes,
         seen: Arc::default(),
         now: Arc::default(),
         text,
+        withdrawn: Arc::default(),
+        hasty,
+        judging: Arc::default(),
     };
     let mut room = fake.clone();
     std::thread::spawn(move || serve(&inbox, &mut room));
-    fake.send(Note::Configure(Some(Options {
-        keep_open,
-        phrases: Phrase::new("Hey Jarvis").into_iter().collect(),
-        ..Options::default()
-    })));
+    fake.send(Note::Configure(Some(options)));
     fake
 }
 impl Fake {
@@ -118,6 +145,53 @@ fn a_request_goes_from_the_shortcut_to_the_agent() {
     fake.wait(&microphone(2, false, false));
     std::thread::sleep(TICK * 3);
     assert_eq!(fake.submitted(), 1);
+}
+#[test]
+fn words_that_are_called_off_while_they_are_recognized_are_not_sent() {
+    let options = Options {
+        wake: true,
+        phrases: Phrase::new("Hey Jarvis").into_iter().collect(),
+        ..Options::default()
+    };
+    let fake = room(options, "Hey Jarvis, open Mail", true);
+    fake.wait(&microphone(1, true, true));
+    let say = || {
+        fake.speak(1);
+        fake.send(Note::Audio(1, vec![0.0; 24_000]));
+    };
+    say();
+    fake.wait(&Seen::CalledOff);
+    assert_eq!(fake.submitted(), 0);
+    // What the user says afterwards counts again.
+    std::thread::sleep(TICK * 3);
+    say();
+    fake.wait(&Seen::Act(Act::Submit {
+        words: "open Mail".into(),
+        overheard: false,
+    }));
+}
+#[test]
+fn a_verdict_is_of_no_use_once_the_microphone_is_muted() {
+    let options = Options {
+        keep_open: true,
+        judge: true,
+        ..Options::default()
+    };
+    let fake = room(options, "Open Mail", false);
+    fake.send(Note::Key(true));
+    fake.send(Note::Key(false));
+    fake.wait(&microphone(1, true, true));
+    fake.speak(1);
+    let until = |wanted: fn(&Option<u64>) -> bool| {
+        let start = Instant::now();
+        while !wanted(&fake.judging.locked()) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(TICK);
+        }
+    };
+    until(Option::is_some);
+    fake.send(Note::Button);
+    until(Option::is_none);
 }
 #[test]
 fn dictation_ends_listening_and_nothing_is_heard_meanwhile() {

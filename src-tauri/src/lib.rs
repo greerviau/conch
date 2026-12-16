@@ -67,6 +67,7 @@ pub fn run() {
             computer::computer_fit,
             computer::computer_state,
             computer::computer_submit,
+            computer::computer_mic_off,
             computer::computer_stop,
             computer::computer_drafting,
             computer::computer_answer,

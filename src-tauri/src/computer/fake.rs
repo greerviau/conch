@@ -34,6 +34,10 @@ pub struct Fake {
     /// The position of a song that plays in the mail window.
     pub song: Arc<Mutex<Option<u32>>>,
     pub media: Arc<Mutex<Vec<String>>>,
+    /// How many the user chose with a slider in the mail window.
+    pub quantity: Arc<Mutex<Option<u32>>>,
+    /// The apps that play sound.
+    pub players: Arc<Mutex<Vec<String>>>,
     reads: u32,
 }
 
@@ -119,6 +123,11 @@ impl Desktop for Fake {
             position = format!("0:{seconds:02}");
             elements.push(("AXSlider", "Position", &position));
             elements.push(("AXStaticText", "", &position));
+        }
+        let quantity = *self.quantity.lock().unwrap();
+        let quantity = quantity.map(|number| number.to_string());
+        if let Some(quantity) = &quantity {
+            elements.push(("AXSlider", "Quantity", quantity));
         }
         for (id, (role, label, value)) in elements.into_iter().enumerate() {
             view.tree
@@ -214,6 +223,9 @@ impl Desktop for Fake {
     fn media(&mut self, action: &str) -> Result<String, String> {
         self.media.lock().unwrap().push(action.into());
         Ok("sent, not confirmed".into())
+    }
+    fn players(&mut self) -> Option<Vec<String>> {
+        Some(self.players.lock().unwrap().clone())
     }
     fn menu(&mut self, _: &Window, _: &[String]) -> Result<String, String> {
         Err("no such menu".into())
