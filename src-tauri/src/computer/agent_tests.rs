@@ -1090,6 +1090,37 @@ fn a_yes_counts_while_something_plays_in_the_window() {
     assert_eq!(session.sent(), 1);
 }
 #[test]
+fn a_refusal_stays_one_when_the_next_words_come_right_after_it() {
+    const IGNORE: &str = r#"{"do":"ignore"}"#;
+    let mut session = session(vec![vec![SEND], vec![IGNORE], vec![DONE]]);
+    let task = session.start("send it");
+    let question = session.question();
+    session.control.answer(question.number, false);
+    let epoch = session.control.interrupt();
+    let mut agent = task.join().unwrap();
+    agent.run("did you feed the cat", epoch, Said::Overheard);
+    assert_eq!(session.script.heard.locked().len(), 2);
+    assert!(session.heard(1).contains("Do not go on with it"));
+}
+#[test]
+fn a_yes_for_one_player_never_reaches_another() {
+    const PAUSE: &str = r#"{"do":"media","action":"pause"}"#;
+    for changed in [false, true] {
+        let mut session = session(vec![vec![PAUSE, DONE], vec![DONE]]);
+        session.rules.locked().access = Access::Every;
+        *session.fake.players.locked() = vec!["Safari".into()];
+        let task = session.start("pause it");
+        let question = session.question();
+        if changed {
+            *session.fake.players.locked() = vec!["Music".into()];
+        }
+        session.control.answer(question.number, true);
+        task.join().unwrap();
+        let sent = session.fake.media.locked().len();
+        assert_eq!(sent, usize::from(!changed));
+    }
+}
+#[test]
 fn a_yes_does_not_count_after_a_choice_changes_next_to_a_player() {
     let mut session = session(vec![vec![SEND, DONE], vec![DONE]]);
     *session.fake.song.locked() = Some(1);
@@ -1112,10 +1143,14 @@ fn only_what_moves_by_itself_is_left_out_of_the_comparison() {
             "AXStaticText = \"0:05 / 2:10\"",
         ),
         ("AXSlider \"Seek\" = \"4\"", "AXSlider \"Seek\" = \"5\""),
-        ("AXSlider = \"0:04\"", "AXSlider = \"0:05\""),
     ] {
         assert_eq!(beside(one), beside(other), "{one}");
     }
+    // Some players give their position no name. The button next to it tells what it is.
+    let (one, other) = ("AXSlider = \"0:04\"", "AXSlider = \"0:05\"");
+    let player = |line: &str| still(&format!("AXButton \"Pause\"\n{line}"));
+    assert_eq!(player(one), player(other));
+    assert_ne!(still(one), still(other));
     for (one, other) in [
         ("Film - Audio playing - Brave", "Film - Brave"),
         (
@@ -1141,6 +1176,14 @@ fn only_what_moves_by_itself_is_left_out_of_the_comparison() {
             "AXSlider \"Quantity\" = \"40\"",
         ),
         ("AXSlider = \"1\"", "AXSlider = \"40\""),
+        (
+            "AXSlider \"Departure time\" = \"7:00\"",
+            "AXSlider \"Departure time\" = \"8:00\"",
+        ),
+        (
+            "AXTextField \"Time\" = \"7:00\"",
+            "AXTextField \"Time\" = \"8:00\"",
+        ),
     ] {
         assert_ne!(beside(one), beside(other), "{one}");
     }

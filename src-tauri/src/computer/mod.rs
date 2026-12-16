@@ -445,10 +445,13 @@ pub fn shutdown(app: &AppHandle) {
 /// Carries out orders one after the other until Conch quits.
 fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: &mut Agent<D, B>) {
     let computer = app.state::<Computer>();
-    let mut used = false;
+    // When the conversation is over. Only a request moves it.
+    let mut until: Option<Instant> = None;
     let mut escape = None;
     loop {
-        let wait = if used { REST } else { Duration::MAX };
+        let wait = until.map_or(Duration::MAX, |at| {
+            at.saturating_duration_since(Instant::now())
+        });
         let order = match orders.recv_timeout(wait) {
             Ok(order) => order,
             Err(RecvTimeoutError::Timeout) => Order::Rest,
@@ -471,7 +474,7 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
                 if !wanted() {
                     continue;
                 }
-                used = true;
+                until.get_or_insert_with(|| Instant::now() + REST);
                 agent.brain.choose(&settings.computer_use);
                 let warm = std::panic::AssertUnwindSafe(|| agent.warm(name.as_deref(), &wanted));
                 let _ = std::panic::catch_unwind(warm);
@@ -480,11 +483,17 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             Order::Rest => {
                 agent.rest();
                 computer.last.locked().clear();
-                used = false;
+                until = None;
                 continue;
             }
         };
-        used = true;
+        // The assistant or the choice can have changed since the words were sent.
+        if said == Said::Unfinished && settings.computer_use.early() != Early::Act {
+            if let Some(board) = computer.drop_unfinished() {
+                show(app, &board);
+            }
+            continue;
+        }
         agent.brain.choose(&settings.computer_use);
         if settings.computer_use.speak
             && let Some(speaker) = computer.speaker.get()
@@ -511,7 +520,9 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             );
             continue;
         }
-        if !run(agent, &request, epoch, said) {
+        let finished = run(agent, &request, epoch, said);
+        until = Some(Instant::now() + REST);
+        if !finished {
             fail("Computer use failed. Send the request again.");
         }
         let state = computer.board.locked().clone();

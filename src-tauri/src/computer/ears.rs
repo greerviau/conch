@@ -17,6 +17,7 @@ pub fn listen(
         fn conch_ears_start(device: *const std::ffi::c_char) -> f64;
         fn conch_ears_read(samples: *mut f32, most: usize) -> usize;
         fn conch_ears_changed() -> bool;
+        fn conch_ears_resume() -> f64;
         fn conch_ears_stop();
     }
     /// The longest wait for audio before the microphone is opened again.
@@ -32,13 +33,21 @@ pub fn listen(
     let mut samples = vec![0.0; 48_000];
     let mut result = Ok(());
     'open: while result.is_ok() {
-        let rate = unsafe { conch_ears_start(name.as_ptr()) };
+        let mut rate = unsafe { conch_ears_start(name.as_ptr()) };
         let mut resampler = Resampler::new(rate);
         let mut last = Instant::now();
-        while rate > 0.0 && !unsafe { conch_ears_changed() } && last.elapsed() < SILENT {
+        while rate > 0.0 && last.elapsed() < SILENT {
             match stop.recv_timeout(Duration::from_millis(50)) {
                 Err(RecvTimeoutError::Timeout) => {}
                 _ => break 'open,
+            }
+            if unsafe { conch_ears_changed() } {
+                let next = unsafe { conch_ears_resume() };
+                if next != rate {
+                    resampler = Resampler::new(next);
+                }
+                rate = next;
+                continue;
             }
             let count = unsafe { conch_ears_read(samples.as_mut_ptr(), samples.len()) };
             if count > 0 {
@@ -74,4 +83,33 @@ pub fn listen(
 #[cfg(not(target_os = "macos"))]
 pub fn listen(_: &str, _: &Receiver<bool>, _: impl FnMut(&[f32])) -> Result<(), String> {
     Err("Keep mic open needs a Mac".into())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    /// Opens each of the microphones in `CONCH_MICROPHONES`, separated by commas. An empty name is
+    /// the one of macOS. Name at least one that macOS does not use now, because macOS stops that
+    /// one once.
+    #[test]
+    #[ignore]
+    fn every_microphone_stays_on() {
+        let names = std::env::var("CONCH_MICROPHONES").unwrap();
+        for name in names.split(',') {
+            let (stop, stopped) = channel();
+            let timer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(6));
+                let _ = stop.send(true);
+            });
+            let mut heard = 0;
+            let result = listen(name, &stopped, |samples| heard += samples.len());
+            println!("{name}: {:.1} s of audio", heard as f32 / 16_000.0);
+            assert_eq!(result, Ok(()), "{name}");
+            assert!(heard > 3 * 16_000, "{name}: {heard}");
+            timer.join().unwrap();
+        }
+    }
 }

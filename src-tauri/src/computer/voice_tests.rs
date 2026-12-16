@@ -598,6 +598,58 @@ fn a_yes_or_no_without_a_question_is_judged_like_other_words() {
     }
 }
 #[test]
+fn no_verdict_is_wanted_once_the_judge_is_turned_off() {
+    let mut room = judging(&["Open Mail."], None);
+    room.silent_judge = true;
+    room.hear(speech_for(1.0));
+    assert!(room.voice.judging().is_some());
+    room.voice.configure(options(true, false));
+    assert_eq!(room.voice.judging(), None);
+    room.hear(quiet(1.0));
+    assert!(room.acts().contains(&submit("Open Mail.", true)));
+}
+#[test]
+fn the_shortcut_sends_nothing_that_the_judge_kept_back() {
+    let others = Verdict { meant: 0.1, ..SURE };
+    // Nothing was shown yet, so the press begins a request.
+    let mut room = judging(&["Send it."], Some(others));
+    room.hear(speech_for(1.0));
+    room.key(true);
+    assert_eq!((room.acts(), room.state()), (begun(), State::Listening));
+    // The first words were accepted and shown, and the rest was for someone else.
+    let mut room = judging(&["Can you open"], None);
+    room.verdict = Some(Verdict {
+        finished: 0.3,
+        ..SURE
+    });
+    room.hear(speech_for(0.8));
+    room.texts = vec!["Can you open the door for grandma"];
+    room.verdict = Some(others);
+    room.hear(speech_for(1.0));
+    room.key(true);
+    room.hear(quiet(0.5));
+    let acts = room.acts();
+    assert!(!submits(&acts), "{acts:?}");
+    assert_eq!(room.state(), State::Live);
+}
+#[test]
+fn each_stretch_of_speech_begins_with_a_new_recognizer() {
+    let firsts = |room: &Room| room.jobs.iter().filter(|job| job.first).count();
+    let mut room = judging(&["Did you feed the dog?"], None);
+    room.silent_judge = true;
+    // The judge answers only after the next words were spoken too.
+    room.hear([speech_for(1.0), quiet(1.0), speech_for(1.0)].concat());
+    assert_eq!(firsts(&room), 1);
+    let (number, _) = room.judged[0].clone();
+    let acts = room
+        .voice
+        .judged(number, Some(Verdict { meant: 0.1, ..SURE }));
+    room.take(acts);
+    room.hear(quiet(0.5));
+    assert_eq!(firsts(&room), 2);
+    assert!(room.jobs[0].first);
+}
+#[test]
 fn only_words_that_are_surely_for_conch_are_acted_on_early() {
     // After the shortcut and after a wake word all of them are.
     let mut by_hand = room(HAND, &["Open Mail and"]);

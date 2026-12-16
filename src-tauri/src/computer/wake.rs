@@ -2,11 +2,9 @@
 //! Two models that every such file shares turn sound into features. They are downloaded with the
 //! first file.
 
-use super::phrase::Sensitivity;
 use crate::inference::{Remote, fetch};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 /// The largest file that can be a wake word. They have about 1 MB.
 const LARGEST: u64 = 20_000_000;
@@ -25,9 +23,6 @@ const SHARED: [Remote; 2] = [
     },
 ];
 
-/// How long a wake word may take for a second of sound.
-const SLOW: Duration = Duration::from_secs(1);
-
 /// A wake word that comes from a file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WakeModel {
@@ -45,7 +40,7 @@ impl WakeModel {
 /// Whether `file` is a name that Conch gives to its copies.
 fn copy(file: &str) -> bool {
     let id = file.strip_suffix(".onnx").unwrap_or_default();
-    uuid::Uuid::parse_str(id).is_ok()
+    uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id)
 }
 fn folder(data: &Path) -> PathBuf {
     data.join("wake")
@@ -111,7 +106,8 @@ pub fn sweep(data: &Path, kept: &[WakeModel]) {
 pub use native::Detector;
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{Instant, SLOW, Sensitivity, WakeModel, folder};
+    use super::super::phrase::Sensitivity;
+    use super::{WakeModel, folder};
     use crate::chunk::RATE;
     use ort::{
         environment::Environment,
@@ -122,8 +118,11 @@ mod native {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
 
     type Failure = Box<dyn std::error::Error>;
+    /// How long a wake word may take for a second of sound.
+    const SLOW: Duration = Duration::from_secs(1);
     /// The frames of sound in one feature, between two features, and bands of each frame.
     const WINDOW: usize = 76;
     const STEP: usize = 8;
@@ -323,7 +322,12 @@ mod tests {
         let copy = || format!("{}.onnx", uuid::Uuid::new_v4());
         let (saved, old) = (copy(), copy());
         // What the user put there is not Conch's to remove.
-        let own = ["melspectrogram.onnx", "notes.txt", "take 1.onnx"];
+        let own = [
+            "melspectrogram.onnx",
+            "notes.txt",
+            "take 1.onnx",
+            "00000000000000000000000000000000.onnx",
+        ];
         for name in own.into_iter().chain([&*saved, &*old]) {
             std::fs::write(folder.join(name), "x").unwrap();
         }

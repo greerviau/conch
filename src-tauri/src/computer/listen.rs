@@ -389,9 +389,10 @@ struct Conch {
     opened: bool,
     /// The withdrawals right before the user began to speak, so a later one calls the request off.
     withdrawals: u64,
-    /// Whether the next words need a recognizer that follows the settings and detects the
-    /// language again.
-    fresh: bool,
+    /// Whether a recognizer waits for the first words, and whether any words of this request were
+    /// recognized. Each request gets one that follows the settings and detects the language again.
+    ready: bool,
+    heard: bool,
     /// The number of the verdict that is still of use, or 0.
     judging: Arc<AtomicU64>,
     /// The last reading of the unfinished request, and what the assistant has of it.
@@ -402,12 +403,6 @@ impl Conch {
     fn early(&self) -> Early {
         let state = self.app.state::<AppState>();
         state.inner.locked().settings.computer_use.early()
-    }
-    /// Gets a recognizer for words that begin now.
-    fn renew(&mut self) {
-        if std::mem::take(&mut self.fresh) {
-            let _ = self.work.send(Work::Begin);
-        }
     }
     fn working(&self) -> bool {
         let computer = self.app.state::<Computer>();
@@ -459,7 +454,7 @@ impl Conch {
 impl Room for Conch {
     fn silent(&mut self) {
         self.withdrawals = self.app.state::<Computer>().control.withdrawals();
-        self.fresh = true;
+        self.heard = false;
     }
     fn judging(&mut self, number: Option<u64>) {
         self.judging.store(number.unwrap_or_default(), SeqCst);
@@ -504,8 +499,11 @@ impl Room for Conch {
         match act {
             Act::Microphone(_) => {}
             Act::Recognize(job) => {
-                if !job.wake {
-                    self.renew();
+                if job.first {
+                    if !std::mem::take(&mut self.ready) {
+                        let _ = self.work.send(Work::Begin);
+                    }
+                    self.heard = true;
                 }
                 let _ = self.work.send(Work::Job(job));
             }
@@ -518,7 +516,9 @@ impl Room for Conch {
                 if self.early() != Early::Nothing && !self.working() {
                     self.warm(None);
                 }
-                self.renew();
+                if !self.heard && !std::mem::replace(&mut self.ready, true) {
+                    let _ = self.work.send(Work::Begin);
+                }
             }
             Act::Speaking(false) => {
                 if let Some(board) = computer.drop_unfinished() {
@@ -526,7 +526,8 @@ impl Room for Conch {
                 }
                 computer.control.speaking(false);
                 self.escape = None;
-                self.fresh = true;
+                // One that nobody used can be old by the next request.
+                (self.ready, self.heard) = (false, false);
             }
             Act::Judge(number, words) => {
                 let before = computer.last.locked().clone();
@@ -625,7 +626,8 @@ pub fn start(app: &AppHandle, notes: Sender<Note>, inbox: Receiver<Note>) {
         apps: vec![],
         opened: false,
         withdrawals: 0,
-        fresh: true,
+        ready: false,
+        heard: false,
         judging: Arc::default(),
         read: String::new(),
         sent: String::new(),

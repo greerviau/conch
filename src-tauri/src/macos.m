@@ -303,6 +303,8 @@ static AVAudioEngine *conch_ears;
 static id conch_ears_observer;
 static NSMutableData *conch_ears_audio;
 static _Atomic bool conch_ears_stale;
+// Whether the microphone was chosen by name and does not follow the one of macOS.
+static bool conch_ears_named;
 static AudioDeviceID conch_input_named(NSString *name) {
     AudioObjectPropertyAddress address = {kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
     UInt32 size = 0;
@@ -331,6 +333,31 @@ void conch_ears_stop(void) {
         conch_ears = nil;
     }
 }
+// Starts `engine` and returns the rate of its audio, or 0.
+static double conch_ears_run(AVAudioEngine *engine, NSMutableData *audio) {
+    AVAudioInputNode *input = engine.inputNode;
+    AVAudioFormat *format = [input outputFormatForBus:0];
+    if (format.sampleRate <= 0 || !format.channelCount) return 0;
+    [input removeTapOnBus:0];
+    // The replacement needs macOS 27.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [input installTapOnBus:0 bufferSize:1024 format:format block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+        (void)when;
+        if (!buffer.floatChannelData) return;
+        // With voice processing only the first channel is the cleaned voice.
+        const float *samples = buffer.floatChannelData[0];
+        NSUInteger stride = buffer.stride;
+        @synchronized(audio) {
+            // Nobody reads while the app is suspended, and old audio is of no use then.
+            if (audio.length > 4 * 1024 * 1024) audio.length = 0;
+            for (AVAudioFrameCount i = 0; i < buffer.frameLength; i++) [audio appendBytes:&samples[i * stride] length:sizeof(float)];
+        }
+    }];
+#pragma clang diagnostic pop
+    [engine prepare];
+    return [engine startAndReturnError:nil] ? format.sampleRate : 0;
+}
 // Returns the rate of the audio, or 0 when the microphone does not start.
 double conch_ears_start(const char *device) {
     @autoreleasepool {
@@ -348,42 +375,39 @@ double conch_ears_start(const char *device) {
             }
             NSString *name = @(device);
             AudioDeviceID chosen = name.length ? conch_input_named(name) : 0;
+            conch_ears_named = chosen != 0;
             if (chosen) {
                 OSStatus set = AudioUnitSetProperty(input.audioUnit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 1, &chosen, sizeof(chosen));
                 if (set) return 0;
             }
-            AVAudioFormat *format = [input outputFormatForBus:0];
-            if (format.sampleRate <= 0 || !format.channelCount) return 0;
-            // The replacement needs macOS 27.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-            [input installTapOnBus:0 bufferSize:1024 format:format block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
-                (void)when;
-                if (!buffer.floatChannelData) return;
-                // With voice processing only the first channel is the cleaned voice.
-                const float *samples = buffer.floatChannelData[0];
-                NSUInteger stride = buffer.stride;
-                @synchronized(audio) {
-                    // Nobody reads while the app is suspended, and old audio is of no use then.
-                    if (audio.length > 4 * 1024 * 1024) audio.length = 0;
-                    for (AVAudioFrameCount i = 0; i < buffer.frameLength; i++) [audio appendBytes:&samples[i * stride] length:sizeof(float)];
-                }
-            }];
-#pragma clang diagnostic pop
-            [engine prepare];
-            if (![engine startAndReturnError:nil]) return 0;
             conch_ears_observer = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification object:engine queue:nil usingBlock:^(NSNotification *note) {
                 (void)note;
                 conch_ears_stale = true;
             }];
             conch_ears = engine;
-            return format.sampleRate;
+            return conch_ears_run(engine, audio);
         } @catch (NSException *exception) {
             return 0;
         }
     }
 }
-bool conch_ears_changed(void) { return conch_ears_stale; }
+// Goes on after a change of the sound devices and returns the rate, or 0 when the microphone has
+// to be opened again. The choice of another microphone than the one of macOS is such a change
+// itself: it stops the engine once, right after the start, and a new engine would stop the same way.
+double conch_ears_resume(void) {
+    @autoreleasepool {
+        conch_ears_stale = false;
+        if (!conch_ears || !conch_ears_named) return 0;
+        @try {
+            if (conch_ears.running) return [conch_ears.inputNode outputFormatForBus:0].sampleRate;
+            return conch_ears_run(conch_ears, conch_ears_audio);
+        } @catch (NSException *exception) {
+            return 0;
+        }
+    }
+}
+// Whether the sound devices changed. The engine can stop a moment after it said so.
+bool conch_ears_changed(void) { return conch_ears_stale || (conch_ears && !conch_ears.running); }
 size_t conch_ears_read(float *samples, size_t most) {
     NSMutableData *audio = conch_ears_audio;
     @synchronized(audio) {

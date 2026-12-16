@@ -103,6 +103,8 @@ pub struct Job {
     pub wake: bool,
     /// Whether the words count too. A wake word model needs none.
     pub words: bool,
+    /// Whether it is the first one of a request or of what can become one.
+    pub first: bool,
     pub audio: Vec<f32>,
 }
 /// What a recognizer heard.
@@ -246,6 +248,8 @@ struct Talk {
     /// The text of the open part, and where the audio it covers ends.
     latest: Option<(String, usize)>,
     pending: Option<Pending>,
+    /// Whether any recognition was started.
+    asked: bool,
     /// The words that are judged now, and the latest ones that were. No verdict means that none
     /// could be had.
     judging: Option<(u64, String)>,
@@ -274,6 +278,7 @@ impl Talk {
             done: vec![],
             latest: None,
             pending: None,
+            asked: false,
             judging: None,
             judged: None,
             patience: END,
@@ -390,6 +395,11 @@ impl Voice {
     /// Uses `options` from now on. Returns what that changes about the microphone.
     pub fn configure(&mut self, options: Options) -> Vec<Act> {
         let before = std::mem::replace(&mut self.options, options);
+        if !self.options.judge
+            && let Mind::Talking(talk) = &mut self.mind
+        {
+            (talk.judging, talk.judged) = (None, None);
+        }
         if (before.keep_open, before.wake) == (self.options.keep_open, self.options.wake) {
             return vec![];
         }
@@ -550,6 +560,12 @@ impl Voice {
     pub fn key(&mut self, down: bool, now: Instant) -> Vec<Act> {
         if down {
             let begun = match &self.mind {
+                // Words that Conch did not take for its own are not sent by hand either.
+                Mind::Talking(talk) if !talk.told && talk.begun() => {
+                    let acts = self.begin();
+                    self.pressed = Some(now);
+                    return acts;
+                }
                 Mind::Talking(talk) => talk.begun(),
                 _ => {
                     let acts = self.begin();
@@ -711,6 +727,7 @@ impl Voice {
                     || self.muted
                     || self.asking.is_some()
                     || !self.options.phrases.is_empty(),
+                first: false,
                 audio: air.heard.audio[start..seen].to_vec(),
             })];
         }
@@ -894,6 +911,7 @@ impl Voice {
             return vec![];
         };
         self.numbers += 1;
+        let first = !std::mem::replace(&mut talk.asked, true);
         let audio = talk.heard.audio[range.clone()].to_vec();
         talk.pending = Some(Pending {
             number: self.numbers,
@@ -904,6 +922,7 @@ impl Voice {
             number: self.numbers,
             wake: false,
             words: true,
+            first,
             audio,
         })]
     }
@@ -993,6 +1012,7 @@ impl Voice {
         let (by, asking) = (talk.by, talk.asking);
         let (words, woken) = self.request(talk);
         let verdict = talk.verdict(&words).flatten();
+        let others = self.meant(talk, &words, woken) == Some(false);
         let certain = woken || verdict.is_some_and(|verdict| verdict.meant >= CERTAIN);
         let later = talk.heard.audio[talk.end()..].to_vec();
         // What the user asks for replaces the request that runs before that one may go on.
@@ -1016,6 +1036,7 @@ impl Voice {
                     self.notice = UNHEARD.into();
                 }
             }
+            _ if others => {}
             _ => {
                 self.tell(&mut acts);
                 let overheard = by == By::Live && !certain;

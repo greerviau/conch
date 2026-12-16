@@ -9,6 +9,7 @@ use crate::lock::Locked;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -502,6 +503,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     view: view.clone(),
                     // The user can have changed the window while the model was thinking.
                     stale: true,
+                    players: None,
                     acted: false,
                     request,
                     epoch,
@@ -521,6 +523,10 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             } else {
                 self.undelivered = results.clone();
             }
+            // A refusal stays one, whatever the user said right after it.
+            if next == Next::Denied {
+                return Ok(next);
+            }
             if !self.control.current(epoch) {
                 return Ok(Next::Stopped);
             }
@@ -532,9 +538,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     }
                     return Ok(Next::Done);
                 }
-                Next::Stopped => return Ok(Next::Stopped),
-                Next::Denied => return Ok(Next::Denied),
-                Next::Ignored => return Ok(Next::Ignored),
+                Next::Stopped | Next::Denied | Next::Ignored => return Ok(next),
                 Next::Look { image: picture } => image = picture,
                 Next::Continue => image = false,
             }
@@ -651,7 +655,7 @@ impl<D: Desktop> Follow for Reader<'_, D> {
         self.hands.step(step, state);
         *self.next = match answer {
             Ok(true) => Next::Continue,
-            Ok(false) if !self.hands.alive() => Next::Stopped,
+            Ok(false) if !self.hands.refused() => Next::Stopped,
             Ok(false) => self.hands.denied(step),
             Err(problem) => {
                 self.results.push(format!("NOT DONE: {problem}"));
@@ -676,6 +680,8 @@ struct Hands<'a, D: Desktop> {
     view: View,
     /// Whether an action since `view` can have changed the window.
     stale: bool,
+    /// The apps that played sound when the action was judged.
+    players: Option<Vec<String>>,
     /// Whether an action ran since `shown`, which can explain a difference from it.
     acted: bool,
     request: &'a str,
@@ -708,6 +714,10 @@ impl<D: Desktop> Hands<'_, D> {
     }
     fn alive(&self) -> bool {
         self.control.current(self.epoch)
+    }
+    /// Whether the user said no to the last question.
+    fn refused(&self) -> bool {
+        self.control.asked.locked().answer == Some(false)
     }
     fn ready(&self, rules: &Rules) -> Result<(), String> {
         ready(self.control, self.host, self.epoch, rules)
@@ -819,16 +829,17 @@ impl<D: Desktop> Hands<'_, D> {
             .as_ref()
             .map(|window| (window.app.clone(), window.title.clone()))
             .unwrap_or_default();
+        self.players = if kind == "media" {
+            self.desktop.players()
+        } else {
+            None
+        };
         let scene = Scene {
             row: row.as_ref(),
             app: &app,
             title: &title,
             request: self.request,
-            players: if kind == "media" {
-                self.desktop.players()
-            } else {
-                None
-            },
+            players: self.players.clone(),
         };
         match safety::review(&action, &scene, &rules) {
             Verdict::Allow => self.step(&step, StepState::Running),
@@ -842,7 +853,7 @@ impl<D: Desktop> Hands<'_, D> {
             }
             Verdict::Ask(reason) => match self.confirm(&step, &reason, !elsewhere) {
                 Ok(true) => {}
-                Ok(false) if !self.alive() => return Next::Stopped,
+                Ok(false) if !self.refused() => return Next::Stopped,
                 Ok(false) => {
                     result("NOT DONE", "the user said no");
                     return self.denied(&step);
@@ -994,6 +1005,10 @@ impl<D: Desktop> Hands<'_, D> {
             return Ok("ok".into());
         }
         if kind == "media" {
+            // The key goes to whatever plays now.
+            if self.desktop.players() != self.players {
+                return Err("another app plays now".into());
+            }
             self.ready(rules)?;
             return self
                 .desktop
@@ -1142,34 +1157,40 @@ impl<D: Desktop> Hands<'_, D> {
 /// How many elements before and after the position of a player can belong to it.
 const PLAYER: usize = 15;
 /// `text` of a window without what changes by itself while something plays: the position, the
-/// times next to it, and what a browser adds to the name of a tab. Any other slider is a choice
-/// of the user and stays.
+/// times next to it, and what a browser adds to the name of a tab. A slider counts as the position
+/// by its name, or without one by its time and a button that plays or pauses. Any other slider is
+/// a choice of the user and stays.
 fn still(text: &str) -> String {
     static TAB: LazyLock<Regex> = LazyLock::new(|| {
         let added = r" - Audio (?:playing|muted)| - (?:High m|M)emory usage - [\d.,]+ [KMG]B";
         Regex::new(added).unwrap()
     });
     static POSITION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r#"(?i)^AXSlider\b(?: "[^"]*\b(?:seek|scrub\w*|timeline|playhead|position|progress|elapsed)\b"#,
-            r#"|[^=]*= "-?\d{1,2}(?::\d{2}){1,2}\b)"#,
-        ))
-        .unwrap()
+        let name = r#"(?i)^AXSlider "[^"]*\b(?:seek|scrub\w*|timeline|playhead|position|progress|elapsed)\b"#;
+        Regex::new(name).unwrap()
     });
+    static UNNAMED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"^AXSlider(?: "")? = "-?\d{1,2}(?::\d{2}){1,2}\b"#).unwrap());
+    static BUTTON: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)^AXButton "(?:play|pause)\b"#).unwrap());
     static NEXT_TO_IT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r#"^AX(?:ProgressIndicator|ValueIndicator|LevelIndicator)\b.*$"#,
-            r#"|(?:= |^)"-?\d{1,2}(?::\d{2}){1,2}(?: (?:/|of) \d{1,2}(?::\d{2}){1,2})?""#,
+            r#"|^AXStaticText(?: "[^"]*")? = "-?\d{1,2}(?::\d{2}){1,2}(?: (?:/|of) \d{1,2}(?::\d{2}){1,2})?""#,
         ))
         .unwrap()
     });
     let lines: Vec<_> = text.lines().map(|line| TAB.replace_all(line, "")).collect();
-    let plays: Vec<_> = lines.iter().map(|line| POSITION.is_match(line)).collect();
+    let near = |index: usize| index.saturating_sub(PLAYER)..(index + PLAYER + 1).min(lines.len());
+    let position = |(index, line): (usize, &Cow<str>)| {
+        let beside = || lines[near(index)].iter().any(|line| BUTTON.is_match(line));
+        POSITION.is_match(line) || UNNAMED.is_match(line) && beside()
+    };
+    let plays: Vec<_> = lines.iter().enumerate().map(position).collect();
     let still = lines.iter().enumerate().map(|(index, line)| {
-        let near = index.saturating_sub(PLAYER)..(index + PLAYER + 1).min(lines.len());
         if plays[index] {
             "".into()
-        } else if plays[near].contains(&true) {
+        } else if plays[near(index)].contains(&true) {
             NEXT_TO_IT.replace_all(line, "")
         } else {
             line.clone()
