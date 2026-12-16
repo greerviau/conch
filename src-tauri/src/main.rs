@@ -1,4 +1,4 @@
-use conch_lib::computer::speech;
+use conch_lib::computer::{keys, speech};
 
 fn main() {
     let mut arguments = std::env::args_os().skip(1);
@@ -11,5 +11,6 @@ fn main() {
         }
         return;
     }
+    keys::take();
     conch_lib::run();
 }

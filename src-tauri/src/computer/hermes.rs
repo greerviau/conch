@@ -4,38 +4,52 @@
 //! which run on its server: Conch shows their names and passes on the approvals that Hermes asks
 //! for, but cannot check what they do.
 
-use super::ComputerUse;
 use super::brain::{Brain, Follow, INTERRUPTED, Lines, Message, SILENCE, prompt};
+use super::{ComputerUse, keys};
 use crate::lock::Locked;
-use reqwest::blocking::{Client, RequestBuilder, Response};
+use reqwest::{Client, RequestBuilder, Response};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read};
-use std::net::IpAddr;
-use std::process::{Command, Stdio};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tauri::async_runtime::{JoinHandle, block_on, spawn};
 
-/// The environment variable that holds the key. Conch never saves the key.
 const VARIABLE: &str = "HERMES_API_KEY";
 /// The longest wait for an answer that needs no model.
 const ANSWER: Duration = Duration::from_secs(10);
 /// What `prompt` cannot say for an assistant with tools of its own.
 const OWN_TOOLS: &str = "You also have tools of your own, such as search and smart home control. They run on your server, not on the user's Mac. Use the actions above for anything on this Mac, and your own tools only when the user asks for something outside of it. A browser of your own does not show what the user sees, so never use it to look at their screen. When you are finished, end with a \"done\" line.";
 
-/// The address without its last slash, when Conch may send the key and window text there.
-pub fn address(text: &str) -> Result<String, String> {
-    let url = tauri::Url::parse(text.trim()).map_err(|_| "Enter the address of Hermes")?;
-    let host = url.host_str().ok_or("Enter the address of Hermes")?;
-    let near = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => {
+const OUTSIDE: &str = "Hermes outside of your network needs an https address";
+
+/// Whether `ip` belongs to this Mac or to the user's own network.
+fn near(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
             // 100.64.0.0/10 is what Tailscale uses, which encrypts by itself.
             let shared = ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]);
             ip.is_loopback() || ip.is_private() || ip.is_link_local() || shared
         }
-        Ok(IpAddr::V6(ip)) => {
-            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
-        }
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    }
+}
+/// The addresses in the user's network among those that a name has.
+fn within(found: impl IntoIterator<Item = SocketAddr>) -> Result<Vec<SocketAddr>, String> {
+    let near: Vec<_> = found.into_iter().filter(|at| near(at.ip())).collect();
+    if near.is_empty() {
+        Err(OUTSIDE.into())
+    } else {
+        Ok(near)
+    }
+}
+/// The address without its last slash, when Conch may send the key and window text there.
+pub fn address(text: &str) -> Result<String, String> {
+    let url = tauri::Url::parse(text.trim()).map_err(|_| "Enter the address of Hermes")?;
+    let host = url.host_str().ok_or("Enter the address of Hermes")?;
+    let private = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        Ok(ip) => near(ip),
+        // `Server` looks up where the name leads.
         Err(_) => {
             !host.contains('.')
                 || [".local", ".lan", ".home.arpa", ".internal", ".ts.net"]
@@ -45,51 +59,11 @@ pub fn address(text: &str) -> Result<String, String> {
     };
     match url.scheme() {
         "https" => {}
-        "http" if near => {}
-        "http" => return Err("Hermes outside of your network needs an https address".into()),
+        "http" if private => {}
+        "http" => return Err(OUTSIDE.into()),
         _ => return Err("Enter the address of Hermes".into()),
     }
     Ok(url.as_str().trim_end_matches('/').into())
-}
-
-/// The key from the environment. An application started from the desktop does not get what the
-/// user's shell sets, so the shell is asked too.
-fn key() -> Option<String> {
-    static FOUND: Mutex<Option<String>> = Mutex::new(None);
-    let mut found = FOUND.locked();
-    if found.is_none() {
-        let own = std::env::var(VARIABLE).ok();
-        *found = own.filter(|key| !key.is_empty()).or_else(|| {
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-            shell_value(&shell, Duration::from_secs(5))
-        });
-    }
-    found.clone()
-}
-/// The value that an interactive login shell has for the key.
-fn shell_value(shell: &str, patience: Duration) -> Option<String> {
-    const MARK: &str = "::conch::";
-    let mut child = Command::new(shell)
-        .args(["-ilc", &format!("printf '{MARK}%s{MARK}' \"${VARIABLE}\"")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut output = child.stdout.take()?;
-    let (send, read) = channel();
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = output.read_to_string(&mut text);
-        let _ = send.send(text);
-    });
-    let text = read.recv_timeout(patience);
-    let _ = child.kill();
-    let _ = child.wait();
-    // The startup files of a shell can print too.
-    let text = text.ok()?;
-    let value = text.split(MARK).nth(1)?.trim();
-    (!value.is_empty()).then(|| value.into())
 }
 
 /// A server and the key for it.
@@ -101,16 +75,26 @@ struct Server {
 }
 impl Server {
     fn new(address: &str, key: String) -> Result<Self, String> {
-        let client = Client::builder()
+        let address = self::address(address)?;
+        let silent = || format!("Hermes does not answer at {address}");
+        let mut client = Client::builder()
             // The key goes to no other address.
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
-            .connect_timeout(ANSWER)
-            .timeout(None)
-            .build()
-            .map_err(|_| "Cannot connect to Hermes")?;
+            .connect_timeout(ANSWER);
+        let url = tauri::Url::parse(&address).map_err(|_| silent())?;
+        if url.scheme() == "http"
+            && let Some(name) = url.domain()
+        {
+            // A name that looks local can still lead out of the network, where anyone on the
+            // way could read the key.
+            let port = url.port_or_known_default().unwrap_or(80);
+            let found = (name, port).to_socket_addrs().map_err(|_| silent())?;
+            client = client.resolve_to_addrs(name, &within(found)?);
+        }
+        let client = client.build().map_err(|_| "Cannot connect to Hermes")?;
         Ok(Self {
-            address: self::address(address)?,
+            address,
             key,
             client,
         })
@@ -118,15 +102,16 @@ impl Server {
     fn find(address: &str) -> Result<Self, String> {
         // The address comes first, because reading the key can take seconds.
         self::address(address)?;
-        let key = key().ok_or(format!(
+        let key = keys::find(VARIABLE).ok_or(format!(
             "Set {VARIABLE} in your shell profile to the API_SERVER_KEY of your Hermes server, then quit Conch and open it again"
         ))?;
         Self::new(address, key)
     }
-    fn send(&self, request: RequestBuilder) -> Result<Response, String> {
+    async fn send(&self, request: RequestBuilder) -> Result<Response, String> {
         let response = request
             .bearer_auth(&self.key)
             .send()
+            .await
             .map_err(|_| format!("Hermes does not answer at {}", self.address))?;
         match response.status().as_u16() {
             200..300 => Ok(response),
@@ -136,14 +121,20 @@ impl Server {
             code => Err(format!("Hermes answered with error {code}")),
         }
     }
+    /// Waits for an answer that needs no model. An answer that is no JSON counts as empty.
+    fn call(&self, request: RequestBuilder) -> Result<Value, String> {
+        block_on(async {
+            let response = self.send(request.timeout(ANSWER)).await?;
+            Ok(response.json().await.unwrap_or_default())
+        })
+    }
     fn post(&self, path: &str, body: &Value) -> RequestBuilder {
         let url = format!("{}{path}", self.address);
         self.client.post(url).json(body)
     }
     fn check(&self) -> Result<(), String> {
         let url = format!("{}/v1/capabilities", self.address);
-        let response = self.send(self.client.get(url).timeout(ANSWER))?;
-        let found: Value = response.json().unwrap_or_default();
+        let found = self.call(self.client.get(url))?;
         let features = &found["features"];
         if features["session_chat_streaming"] == true && features["run_stop"] == true {
             Ok(())
@@ -159,39 +150,117 @@ pub fn problem(address: &str) -> Option<String> {
         .err()
 }
 
-/// The events of a reply. Another thread reads them, so a server that sends nothing cannot hold
-/// up a stop.
-fn events(response: Response) -> Receiver<(String, Value)> {
-    let (send, events) = channel();
-    std::thread::spawn(move || {
-        let mut name = String::new();
-        for line in BufReader::new(response).lines().map_while(Result::ok) {
-            let event = if let Some(next) = line.strip_prefix("event:") {
-                name = next.trim().into();
-                continue;
-            } else if let Some(data) = line.strip_prefix("data:") {
-                let data = serde_json::from_str(data.trim()).unwrap_or_default();
-                (std::mem::take(&mut name), data)
-            } else if line.starts_with(':') {
-                // Hermes sends a comment while a long step runs.
-                (String::new(), Value::Null)
-            } else {
-                continue;
+/// What arrives of a reply.
+enum News {
+    /// The name of an event and what it says. Both are empty for a sign of life.
+    Event(String, Value),
+    /// The server refused the message or cannot be reached.
+    Failed(String),
+}
+/// A reply on its way. Dropping it closes the connection, so a server that sends nothing holds
+/// up neither a stop nor a thread.
+struct Reply {
+    news: Receiver<News>,
+    task: JoinHandle<()>,
+}
+impl Reply {
+    fn to(server: &Server, request: RequestBuilder) -> Self {
+        let (send, news) = channel();
+        let server = server.clone();
+        let task = spawn(async move {
+            let mut response = match server.send(request).await {
+                Ok(response) => response,
+                Err(error) => {
+                    let _ = send.send(News::Failed(error));
+                    return;
+                }
             };
-            if send.send(event).is_err() {
-                break;
+            let (mut name, mut rest) = (String::new(), vec![]);
+            while let Ok(Some(part)) = response.chunk().await {
+                rest.extend_from_slice(&part);
+                while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<u8> = rest.drain(..=end).collect();
+                    let line = String::from_utf8_lossy(&line);
+                    let news = if let Some(next) = line.strip_prefix("event:") {
+                        name = next.trim().into();
+                        continue;
+                    } else if let Some(data) = line.strip_prefix("data:") {
+                        let data = serde_json::from_str(data.trim()).unwrap_or_default();
+                        News::Event(std::mem::take(&mut name), data)
+                    } else if line.starts_with(':') {
+                        // Hermes sends a comment while a long step runs.
+                        News::Event(String::new(), Value::Null)
+                    } else {
+                        continue;
+                    };
+                    if send.send(news).is_err() {
+                        return;
+                    }
+                }
             }
-        }
+        });
+        Self { news, task }
+    }
+}
+impl Drop for Reply {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// A conversation on a server.
+struct Talk {
+    server: Server,
+    id: String,
+    /// The reply that Hermes works on.
+    run: Mutex<Option<String>>,
+}
+/// The conversations that still exist. They hold window text, so none may stay on the server
+/// when Conch quits.
+static OPEN: Mutex<Vec<Arc<Talk>>> = Mutex::new(vec![]);
+/// Tells Hermes to stop what it works on, if anything.
+async fn stop(talk: Arc<Talk>) {
+    let run = talk.run.locked().take();
+    if let Some(run) = run {
+        let request = talk
+            .server
+            .post(&format!("/v1/runs/{run}/stop"), &json!({}));
+        let _ = talk.server.send(request.timeout(ANSWER)).await;
+    }
+}
+async fn end(talk: Arc<Talk>) {
+    stop(talk.clone()).await;
+    let url = format!("{}/api/sessions/{}", talk.server.address, talk.id);
+    let request = talk.server.client.delete(url).timeout(ANSWER);
+    let _ = talk.server.send(request).await;
+    OPEN.locked().retain(|open| !Arc::ptr_eq(open, &talk));
+}
+/// Ends every conversation before Conch quits, and waits for that no longer than `patience`.
+pub fn shutdown(patience: Duration) {
+    close(|_| true, patience);
+}
+fn close(chosen: impl Fn(&Talk) -> bool, patience: Duration) {
+    let open = OPEN.locked().clone();
+    let open: Vec<_> = open.into_iter().filter(|talk| chosen(talk)).collect();
+    if open.is_empty() {
+        return;
+    }
+    block_on(async {
+        let tasks: Vec<_> = open.into_iter().map(|talk| spawn(end(talk))).collect();
+        let all = async {
+            for task in tasks {
+                let _ = task.await;
+            }
+        };
+        let _ = tokio::time::timeout(patience, all).await;
     });
-    events
 }
 
 #[derive(Default)]
 pub struct Hermes {
     address: String,
     prompt: String,
-    /// The server and the name of the conversation on it.
-    session: Option<(Arc<Server>, String)>,
+    session: Option<Arc<Talk>>,
     #[cfg(test)]
     key: Option<String>,
 }
@@ -212,22 +281,15 @@ impl Hermes {
             "/api/sessions",
             &json!({"title":format!("Conch {}", uuid::Uuid::new_v4())}),
         );
-        let made: Value = server
-            .send(request.timeout(ANSWER))?
-            .json()
-            .map_err(|_| "Hermes started no conversation")?;
+        let made = server.call(request)?;
         let id = made["session"]["id"].as_str().or(made["id"].as_str());
         let id = id.ok_or("Hermes started no conversation")?.to_string();
-        self.session = Some((Arc::new(server), id));
+        let run = Mutex::default();
+        let talk = Arc::new(Talk { server, id, run });
+        OPEN.locked().push(talk.clone());
+        self.session = Some(talk);
         Ok(())
     }
-}
-/// Sends a request that nobody waits for.
-fn tell(server: &Arc<Server>, request: RequestBuilder) {
-    let server = server.clone();
-    std::thread::spawn(move || {
-        let _ = server.send(request.timeout(ANSWER));
-    });
 }
 /// What the user has to know about an approval, in one line.
 fn question(request: &Value) -> String {
@@ -244,9 +306,8 @@ fn question(request: &Value) -> String {
 impl Brain for Hermes {
     fn rest(&mut self) {
         // The conversation holds window text, so it does not stay on the server.
-        if let Some((server, id)) = self.session.take() {
-            let url = format!("{}/api/sessions/{id}", server.address);
-            tell(&server, server.client.delete(url));
+        if let Some(talk) = self.session.take() {
+            spawn(end(talk));
         }
     }
     fn choose(&mut self, settings: &ComputerUse) {
@@ -269,7 +330,8 @@ impl Brain for Hermes {
         if !follow.alive() {
             return Ok(());
         }
-        let (server, id) = self.session.clone().ok_or("Hermes stopped answering")?;
+        let talk = self.session.clone().ok_or("Hermes stopped answering")?;
+        let server = &talk.server;
         let input = match message.image {
             Some(data) => json!([
                 {"type":"text","text":message.text},
@@ -279,30 +341,25 @@ impl Brain for Hermes {
         };
         let body = json!({"input":input,"instructions":self.prompt});
         let result = (|| {
-            let path = format!("/api/sessions/{id}/chat/stream");
-            let events = events(server.send(server.post(&path, &body))?);
+            let path = format!("/api/sessions/{}/chat/stream", talk.id);
+            let reply = Reply::to(server, server.post(&path, &body));
             let (mut text, mut heard) = (Lines::default(), Instant::now());
-            let mut run: Option<String> = None;
             let (mut stopped, mut told): (Option<Instant>, bool) = (None, false);
             loop {
                 if stopped.is_none() && !follow.alive() {
                     stopped = Some(Instant::now());
                 }
-                if stopped.is_some()
-                    && !told
-                    && let Some(run) = &run
-                {
+                if stopped.is_some() && !told && talk.run.locked().is_some() {
                     told = true;
-                    tell(
-                        &server,
-                        server.post(&format!("/v1/runs/{run}/stop"), &json!({})),
-                    );
+                    spawn(stop(talk.clone()));
                 }
                 if stopped.is_some_and(|at| at.elapsed() > INTERRUPTED) {
                     return Err("Hermes did not stop".to_string());
                 }
-                let (name, data) = match events.recv_timeout(Duration::from_millis(20)) {
-                    Ok(event) => event,
+                let (name, data) = match reply.news.recv_timeout(Duration::from_millis(20)) {
+                    Ok(News::Event(name, data)) => (name, data),
+                    Ok(News::Failed(_)) if stopped.is_some() => return Ok(()),
+                    Ok(News::Failed(error)) => return Err(error),
                     Err(RecvTimeoutError::Timeout) if heard.elapsed() < SILENCE => continue,
                     Err(RecvTimeoutError::Timeout) => return Err("Hermes did not answer".into()),
                     Err(RecvTimeoutError::Disconnected) if stopped.is_some() => return Ok(()),
@@ -311,18 +368,22 @@ impl Brain for Hermes {
                     }
                 };
                 heard = Instant::now();
-                if let Some(id) = data["run_id"].as_str() {
-                    run.get_or_insert_with(|| id.into());
+                if let Some(id) = data["run_id"].as_str()
+                    && !told
+                {
+                    *talk.run.locked() = Some(id.into());
                 }
                 let go_on = match name.as_str() {
                     "run.completed" | "run.cancelled" | "done" if stopped.is_some() => {
                         return Ok(());
                     }
                     "run.completed" | "done" => {
+                        *talk.run.locked() = None;
                         text.end(follow);
                         return Ok(());
                     }
                     "run.failed" | "run.cancelled" | "run.interrupted" | "error" => {
+                        *talk.run.locked() = None;
                         let error = data["error"]["message"].as_str();
                         let error = error
                             .or(data["error"].as_str())
@@ -343,7 +404,8 @@ impl Brain for Hermes {
                         go_on
                     }
                     "approval.request" => {
-                        let yes = follow.ask(&question(&data));
+                        // A stop can come at the same moment as the yes.
+                        let yes = follow.ask(&question(&data)) && follow.alive();
                         let mut answer = json!({"choice": if yes { "once" } else { "deny" }});
                         for key in ["request_id", "execution_generation"] {
                             if !data[key].is_null() {
@@ -353,9 +415,8 @@ impl Brain for Hermes {
                         if data["request_id"].is_null() && !data["prompt_id"].is_null() {
                             answer["request_id"] = data["prompt_id"].clone();
                         }
-                        let run = run.as_deref().unwrap_or_default();
-                        let request = server.post(&format!("/v1/runs/{run}/approval"), &answer);
-                        server.send(request.timeout(ANSWER))?;
+                        let run = talk.run.locked().clone().unwrap_or_default();
+                        server.call(server.post(&format!("/v1/runs/{run}/approval"), &answer))?;
                         // The user can take longer than Hermes is allowed to be silent.
                         heard = Instant::now();
                         yes
@@ -378,10 +439,13 @@ impl Brain for Hermes {
 mod tests {
     use super::super::brain::tests::{Listener, message};
     use super::*;
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
     type Seen = Arc<Mutex<Vec<(String, String)>>>;
+    /// Not even the start of an answer, and an answer that stays open after its events.
+    const SILENT: &str = ": open\n\n";
+    const OPEN_RUN: &str = "event: run.started\ndata: {\"run_id\":\"r1\"}\n\n: open\n\n";
     /// A server that answers `turn` to each message and records each request with its body.
     fn serve(turn: &'static str, status: u16) -> (Hermes, Seen) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -390,32 +454,42 @@ mod tests {
         let record = seen.clone();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().map_while(Result::ok) {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let (mut head, mut length) = (String::new(), 0);
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) < 3 {
-                        break;
+                let record = record.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut head, mut length) = (String::new(), 0);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) < 3 {
+                            break;
+                        }
+                        if let Some(size) = line.to_lowercase().strip_prefix("content-length:") {
+                            length = size.trim().parse().unwrap();
+                        }
+                        head.push_str(&line);
                     }
-                    if let Some(size) = line.to_lowercase().strip_prefix("content-length:") {
-                        length = size.trim().parse().unwrap();
+                    let mut body = vec![0; length];
+                    reader.read_exact(&mut body).unwrap();
+                    let body = String::from_utf8(body).unwrap();
+                    let path = head.lines().next().unwrap_or_default().to_string();
+                    let streams = path.contains("/chat/stream");
+                    assert!(head.contains("Bearer secret"), "{head}");
+                    record.locked().push((path, body));
+                    let answer = if streams {
+                        turn
+                    } else {
+                        r#"{"session":{"id":"s1"}}"#
+                    };
+                    let head = format!("HTTP/1.1 {status} OK\r\nConnection: close\r\n\r\n");
+                    if answer != SILENT {
+                        let _ = stream.write_all(format!("{head}{answer}").as_bytes());
                     }
-                    head.push_str(&line);
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                let body = String::from_utf8(body).unwrap();
-                let path = head.lines().next().unwrap_or_default().to_string();
-                let streams = path.contains("/chat/stream");
-                assert!(head.contains("Bearer secret"), "{head}");
-                record.locked().push((path, body));
-                let answer = if streams {
-                    turn
-                } else {
-                    r#"{"session":{"id":"s1"}}"#
-                };
-                let head = format!("HTTP/1.1 {status} OK\r\nConnection: close\r\n\r\n");
-                let _ = stream.write_all(format!("{head}{answer}").as_bytes());
+                    if answer.ends_with(": open\n\n") {
+                        // The connection stays open until Conch closes it.
+                        let _ = reader.read(&mut [0]);
+                        record.locked().push(("CLOSED".into(), String::new()));
+                    }
+                });
             }
         });
         let mut hermes = Hermes {
@@ -466,26 +540,6 @@ mod tests {
                 (found, _) => panic!("{text}: {found:?}"),
             }
         }
-    }
-    #[test]
-    fn the_key_is_read_from_the_shell_whatever_else_the_shell_prints() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let shell = dir.path().join("shell");
-        let install = |body: &str| {
-            std::fs::write(&shell, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
-            shell.to_str().unwrap().to_string()
-        };
-        let second = Duration::from_secs(1);
-        let noisy = install("echo welcome\nHERMES_API_KEY=abc\neval \"$2\"");
-        assert_eq!(shell_value(&noisy, second).as_deref(), Some("abc"));
-        let unset = install("unset HERMES_API_KEY\neval \"$2\"");
-        assert_eq!(shell_value(&unset, second), None);
-        let stuck = install("exec sleep 60");
-        let start = Instant::now();
-        assert_eq!(shell_value(&stuck, Duration::from_millis(200)), None);
-        assert!(start.elapsed() < Duration::from_secs(20));
     }
     #[test]
     fn a_reply_arrives_as_lines_and_the_conversation_is_deleted_at_the_end() {
@@ -542,6 +596,84 @@ mod tests {
         assert_eq!(hermes.turn(message("Open Mail"), &mut listener), Ok(()));
         assert_eq!(listener.lines, ["{1}"]);
         wait(&seen, "POST /v1/runs/r1/stop");
+    }
+    #[test]
+    fn a_stop_ends_a_turn_whatever_the_server_does_and_closes_the_connection() {
+        for turn in [SILENT, OPEN_RUN] {
+            let (mut hermes, seen) = serve(turn, 200);
+            let start = Instant::now();
+            let mut listener = Listener::new(|| start.elapsed() < Duration::from_millis(300), 9);
+            let _ = hermes.turn(message("Open Mail"), &mut listener);
+            assert!(start.elapsed() < INTERRUPTED * 3);
+            wait(&seen, "CLOSED");
+            wait(&seen, "DELETE /api/sessions/s1");
+            let stopped = |(path, _): &(String, String)| path.contains("/runs/r1/stop");
+            assert_eq!(seen.locked().iter().any(stopped), turn == OPEN_RUN);
+        }
+    }
+    #[test]
+    fn a_yes_that_a_stop_overtook_is_not_passed_on() {
+        /// Says yes and is stopped at the same moment.
+        struct Overtaken(bool);
+        impl Follow for Overtaken {
+            fn alive(&self) -> bool {
+                self.0
+            }
+            fn line(&mut self, _: &str) -> bool {
+                true
+            }
+            fn ask(&mut self, _: &str) -> bool {
+                self.0 = false;
+                true
+            }
+            fn uses(&mut self, _: &str) {}
+        }
+        let asks = "event: approval.request\ndata: {\"run_id\":\"r1\",\"request_id\":\"q1\"}\n\n";
+        let (mut hermes, seen) = serve(asks, 200);
+        let _ = hermes.turn(message("Restart"), &mut Overtaken(true));
+        let answer = wait(&seen, "POST /v1/runs/r1/approval");
+        assert!(answer.contains("deny"), "{answer}");
+    }
+    #[test]
+    fn quitting_stops_the_run_and_deletes_the_conversation_before_it_returns() {
+        let (mut hermes, seen) = serve(OPEN_RUN, 200);
+        let address = hermes.address.clone();
+        let turn = std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut listener = Listener::new(|| start.elapsed() < Duration::from_secs(1), 9);
+            let _ = hermes.turn(message("Open Mail"), &mut listener);
+        });
+        wait(&seen, "POST /api/sessions/s1/chat/stream");
+        std::thread::sleep(Duration::from_millis(200));
+        close(|talk| talk.server.address == address, ANSWER);
+        let paths: Vec<_> = seen.locked().iter().map(|(path, _)| path.clone()).collect();
+        for path in ["POST /v1/runs/r1/stop", "DELETE /api/sessions/s1"] {
+            assert!(paths.iter().any(|seen| seen.starts_with(path)), "{paths:?}");
+        }
+        turn.join().unwrap();
+
+        // A server that does not answer holds up nothing.
+        let (mut hermes, _) = serve("event: run.completed\ndata: {}\n\n", 200);
+        let mut listener = Listener::new(|| true, 9);
+        assert_eq!(hermes.turn(message("Open Mail"), &mut listener), Ok(()));
+        let address = hermes.address.clone();
+        let start = Instant::now();
+        close(|talk| talk.server.address == address, Duration::ZERO);
+        assert!(start.elapsed() < ANSWER);
+    }
+    #[test]
+    fn a_name_without_https_counts_only_where_it_stays_in_the_network() {
+        let at = |ip: &str| std::net::SocketAddr::new(ip.parse().unwrap(), 8642);
+        let mixed = [at("2606:4700::1"), at("10.0.0.4"), at("fe80::1")];
+        assert_eq!(within(mixed), Ok(vec![at("10.0.0.4"), at("fe80::1")]));
+        assert!(within([at("8.8.8.8"), at("2606:4700::1")]).is_err());
+        assert!(within([at("::ffff:8.8.8.8")]).is_err());
+        assert!(within([at("::ffff:10.0.0.4")]).is_ok());
+        // The name is looked up once, and the key goes only there.
+        let server = Server::new("http://localhost:1", "secret".into()).unwrap();
+        assert!(server.check().unwrap_err().contains("does not answer"));
+        let unknown = Server::new("http://no-such-host.invalid", "secret".into());
+        assert!(unknown.is_err());
     }
     #[test]
     fn a_request_that_ended_is_not_sent() {

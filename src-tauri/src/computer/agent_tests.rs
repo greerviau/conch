@@ -21,7 +21,11 @@ impl Brain for Script {
         let lines = self.turns.locked().pop_front().ok_or("the script ended")?;
         for text in lines {
             if let Some(step) = text.strip_prefix("ask ") {
-                self.answers.locked().push(follow.ask(step));
+                let yes = follow.ask(step);
+                self.answers.locked().push(yes);
+                if !yes {
+                    break;
+                }
             } else if !follow.alive() || !follow.line(text) {
                 break;
             }
@@ -104,7 +108,7 @@ impl Session {
         let epoch = self.control.interrupt();
         let mut agent = self.agent.take().unwrap();
         std::thread::spawn(move || {
-            agent.run(request, epoch);
+            agent.run(request, epoch, Said::Whole);
             agent
         })
     }
@@ -192,7 +196,7 @@ fn a_new_message_interrupts_and_says_what_was_done() {
     session.until_typed(1);
     let epoch = session.control.interrupt();
     let mut agent = task.join().unwrap();
-    agent.run("no, make it short", epoch);
+    agent.run("no, make it short", epoch, Said::Whole);
     let heard = session.heard(1);
     assert!(heard.contains("The user interrupted"), "{heard}");
     assert!(
@@ -214,7 +218,7 @@ fn typing_or_speaking_to_the_widget_or_dictating_pauses_the_task() {
         hold(true);
         let epoch = session.control.interrupt();
         let mut agent = session.agent.take().unwrap();
-        let task = std::thread::spawn(move || agent.run("write it", epoch));
+        let task = std::thread::spawn(move || agent.run("write it", epoch, Said::Whole));
         session.phase(phase);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(session.body(), "");
@@ -341,8 +345,8 @@ fn a_message_that_was_already_replaced_never_runs() {
     let old = session.control.interrupt();
     let new = session.control.interrupt();
     let mut agent = session.agent.take().unwrap();
-    agent.run("first", old);
-    agent.run("second", new);
+    agent.run("first", old, Said::Whole);
+    agent.run("second", new, Said::Whole);
     assert_eq!(session.script.heard.locked().len(), 1);
     let heard = session.heard(0);
     assert!(heard.contains("then interrupted: first"), "{heard}");
@@ -357,7 +361,7 @@ fn an_interrupted_task_does_not_report_the_new_one_as_finished() {
     let epoch = session.control.interrupt();
     let mut agent = task.join().unwrap();
     assert!(!session.latest());
-    agent.run("shorter", epoch);
+    agent.run("shorter", epoch, Said::Whole);
     assert!(session.latest());
 }
 
@@ -423,7 +427,7 @@ fn rest_forgets_an_interrupted_task() {
     let epoch = session.control.interrupt();
     let mut agent = task.join().unwrap();
     agent.rest();
-    agent.run("open Safari", epoch);
+    agent.run("open Safari", epoch, Said::Whole);
     let heard = session.heard(1);
     assert!(heard.contains("\nUser: open Safari") && !heard.contains("interrupted"));
 }
@@ -529,7 +533,7 @@ fn the_first_answer_counts_and_a_no_ends_the_request() {
     assert!(session.events.try_iter().any(said));
     // The model hears about the no with the next request.
     let epoch = session.control.interrupt();
-    agent.run("why not?", epoch);
+    agent.run("why not?", epoch, Said::Whole);
     assert!(session.heard(1).contains("the user said no"));
 }
 
@@ -853,9 +857,9 @@ fn a_request_that_was_stopped_before_it_began_never_reaches_the_model() {
     let replaced = session.control.interrupt();
     let stopped = session.control.interrupt();
     session.control.stop();
-    agent.run("the first secret", replaced);
-    agent.run("the second secret", stopped);
-    agent.run("what is this", session.control.interrupt());
+    agent.run("the first secret", replaced, Said::Whole);
+    agent.run("the second secret", stopped, Said::Whole);
+    agent.run("what is this", session.control.interrupt(), Said::Whole);
     let heard = session.heard(0);
     assert!(!heard.contains("secret"), "{heard}");
 }
@@ -872,7 +876,7 @@ fn a_request_after_a_stop_starts_with_the_app_in_front() {
         let epoch = session.control.interrupt();
         let mut agent = task.join().unwrap();
         session.fake.mail.locked().behind = true;
-        agent.run("what is this", epoch);
+        agent.run("what is this", epoch, Said::Whole);
         let app = if stop { "| Safari - " } else { "| Mail - " };
         let heard = session.heard(1);
         assert!(heard.contains("The user interrupted"), "{heard}");
@@ -914,6 +918,43 @@ fn an_assistant_that_acts_elsewhere_gets_the_answer_of_the_user() {
         session.control.answer(question.number, yes);
         task.join().unwrap();
         assert_eq!(*session.script.answers.locked(), [yes]);
+        // A no ends the request: the model gets no turn to try another way.
+        assert_eq!(session.script.heard.locked().len(), 1);
+        let events: Vec<_> = session.events.try_iter().collect();
+        let failed = |event: &Event| matches!(event, Event::Failed(_));
+        assert!(!events.iter().any(failed), "{events:?}");
+        let said = Event::Say("Not done: Unlock the front door".into());
+        assert_eq!(events.contains(&said), !yes);
+    }
+}
+#[test]
+fn a_stop_overrules_a_yes_that_waits_for_the_last_word() {
+    for turn in ["ask Unlock the front door", SEND] {
+        let mut session = session(vec![vec![turn, DONE]]);
+        let task = session.start("send it");
+        let question = session.question();
+        session.control.speaking(true);
+        session.control.answer(question.number, true);
+        session.wait("the end of the question", |event| {
+            matches!(event, Event::Asked(_)).then_some(())
+        });
+        session.control.stop();
+        task.join().unwrap();
+        assert!(!session.script.answers.locked().contains(&true));
+        assert_eq!(session.sent(), 0);
+    }
+}
+#[test]
+fn a_stop_during_the_last_look_at_the_window_overrules_a_yes() {
+    for turn in ["ask Unlock the front door", SEND] {
+        let mut session = session(vec![vec![turn, DONE]]);
+        let control = session.control.clone();
+        session.when_running(move || control.stop());
+        let task = session.start("send it");
+        session.control.answer(session.question().number, true);
+        task.join().unwrap();
+        assert!(!session.script.answers.locked().contains(&true));
+        assert_eq!(session.sent(), 0);
     }
 }
 
@@ -991,7 +1032,7 @@ fn marks_go_when_something_changes_or_another_request_begins() {
         }
         report(event);
     });
-    agent.run("open it", session.control.interrupt());
+    agent.run("open it", session.control.interrupt(), Said::Whole);
     assert_eq!(*session.marks.locked(), []);
 }
 
@@ -1012,9 +1053,172 @@ fn getting_ready_opens_only_an_app_that_needs_no_yes() {
             .into_iter()
             .collect();
         let mut agent = session.agent.take().unwrap();
-        agent.warm(Some("Mail"));
+        agent.warm(Some("Mail"), &|| true);
         assert_eq!(session.fake.mail.locked().open, opened, "{access:?}");
         assert_eq!(*session.script.heard.locked(), ["warm"]);
         assert!(session.events.try_iter().next().is_none());
     }
+}
+#[test]
+fn getting_ready_ends_as_soon_as_it_is_no_longer_wanted() {
+    for (checks, warmed, opened) in [(0, false, false), (1, true, false), (2, true, true)] {
+        let mut session = session(vec![]);
+        session.fake.mail.locked().open = false;
+        let left = AtomicU64::new(checks);
+        let wanted = || {
+            let before = left.load(SeqCst);
+            left.store(before.saturating_sub(1), SeqCst);
+            before > 0
+        };
+        session.agent.take().unwrap().warm(Some("Mail"), &wanted);
+        assert_eq!(!session.script.heard.locked().is_empty(), warmed);
+        assert_eq!(session.fake.mail.locked().open, opened, "{checks}");
+        // Nothing read a window.
+        assert_eq!(*session.fake.looks.locked(), 0);
+    }
+}
+
+#[test]
+fn a_yes_counts_while_something_plays_in_the_window() {
+    let mut session = session(vec![vec![SEND, DONE]]);
+    *session.fake.song.locked() = Some(1);
+    let task = session.start("send it");
+    let question = session.question();
+    session.control.answer(question.number, true);
+    task.join().unwrap();
+    assert_eq!(session.sent(), 1);
+}
+#[test]
+fn only_what_moves_by_itself_is_left_out_of_the_comparison() {
+    for (one, other) in [
+        ("AXStaticText = \"0:04\"", "AXStaticText = \"1:12:09\""),
+        (
+            "AXStaticText = \"0:04 / 2:10\"",
+            "AXStaticText = \"0:05 / 2:10\"",
+        ),
+        ("AXSlider \"Seek\" = \"4\"", "AXSlider \"Seek\" = \"5\""),
+        ("Film - Audio playing - Brave", "Film - Brave"),
+        (
+            "Film - Memory usage - 37.7 MB",
+            "Film - Memory usage - 41 MB",
+        ),
+    ] {
+        assert_eq!(still(one), still(other), "{one}");
+    }
+    for (one, other) in [
+        ("AXStaticText = \"To Maya\"", "AXStaticText = \"To Noah\""),
+        (
+            "AXStaticText = \"Table at 7:00\"",
+            "AXStaticText = \"Table at 8:00\"",
+        ),
+        ("AXButton \"Pay $4\"", "AXButton \"Pay $400\""),
+        (
+            "AXStaticText = \"AXSlider 1\"",
+            "AXStaticText = \"AXSlider 2\"",
+        ),
+    ] {
+        assert_ne!(still(one), still(other), "{one}");
+    }
+}
+#[test]
+fn media_keys_need_no_window_and_wait_for_the_whole_request() {
+    const PAUSE: &str = r#"{"do":"media","action":"pause"}"#;
+    let mut first = session(vec![vec![PAUSE, DONE]]);
+    first.fake.mail.locked().open = false;
+    first.start("pause the movie").join().unwrap();
+    assert_eq!(*first.fake.media.locked(), ["pause"]);
+
+    let early = session(vec![vec![PAUSE]]);
+    let (epoch, mut agent) = (early.control.interrupt(), early.agent.unwrap());
+    agent.run("pause the movie", epoch, Said::Unfinished);
+    assert_eq!(early.fake.media.locked().len(), 0);
+}
+/// Runs each request and returns whether Conch asked the user about anything.
+fn asks(requests: &[(&str, Said)], turns: Turns) -> bool {
+    let session = session(turns);
+    let mut agent = session.agent.unwrap();
+    let control = session.control.clone();
+    let requests: Vec<_> = requests
+        .iter()
+        .map(|(request, said)| (request.to_string(), *said))
+        .collect();
+    let task = std::thread::spawn(move || {
+        for (request, said) in requests {
+            agent.run(&request, control.interrupt(), said);
+        }
+    });
+    let mut asked = false;
+    while let Ok(event) = session.events.recv_timeout(Duration::from_secs(5)) {
+        if let Event::Ask(question) = event {
+            asked = true;
+            session.control.answer(question.number, false);
+        }
+    }
+    task.join().unwrap();
+    asked
+}
+#[test]
+fn words_for_someone_else_are_ignored_and_never_end_a_task() {
+    const IGNORE: &str = r#"{"do":"ignore"}"#;
+    let mut quiet = session(vec![vec![IGNORE]]);
+    let mut agent = quiet.agent.take().unwrap();
+    agent.run(
+        "did you feed the cat",
+        quiet.control.interrupt(),
+        Said::Overheard,
+    );
+    let events: Vec<_> = quiet.events.try_iter().collect();
+    assert!(events.contains(&Event::Ignored));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::Say(_) | Event::Idle { .. }))
+    );
+    assert!(quiet.heard(0).contains("Overheard: did you feed the cat"));
+
+    // With a task that was interrupted, the model has to go on with it.
+    let mut busy = session(vec![vec![LONG], vec![IGNORE], vec![DONE]]);
+    let task = busy.start("write it");
+    busy.until_typed(1);
+    let epoch = busy.control.interrupt();
+    let mut agent = task.join().unwrap();
+    agent.run("did you feed the cat", epoch, Said::Overheard);
+    assert!(busy.heard(2).contains("Go on with it"));
+}
+#[test]
+fn an_unfinished_request_does_only_what_is_easy_to_undo() {
+    const NEW: &str = r#"{"do":"press","id":1}"#;
+    let session = session(vec![
+        vec![NEW, r#"{"do":"wait"}"#],
+        vec![r#"{"do":"type","id":2,"text":"maya"}"#, DONE],
+        vec![DONE],
+    ]);
+    session.fake.mail.locked().composing = false;
+    let mut agent = session.agent.unwrap();
+    let epoch = session.control.interrupt();
+    agent.run("write a new message", epoch, Said::Unfinished);
+    assert!(session.fake.mail.locked().composing);
+    let epoch = session.control.interrupt();
+    agent.run("write a new message to Maya", epoch, Said::Unfinished);
+    assert_eq!(session.fake.mail.locked().recipient, "");
+    let epoch = session.control.interrupt();
+    agent.run(
+        "write a new message to Maya about lunch",
+        epoch,
+        Said::Whole,
+    );
+    let heard = session.script.heard.locked();
+    assert!(heard[0].contains("Speaking: write a new message"));
+    let done = "While the user was still speaking you did this:\n";
+    assert!(heard[1].contains(&format!("{done}DONE press [1]")));
+    let last = heard.last().unwrap();
+    assert!(last.contains(&format!("{done}NOT DONE type [2]")));
+    assert!(last.contains("User: write a new message to Maya about lunch"));
+}
+#[test]
+fn nothing_that_needs_a_yes_is_asked_about_before_the_request_is_finished() {
+    assert!(!asks(
+        &[("send the message now", Said::Unfinished)],
+        vec![vec![SEND]]
+    ));
 }

@@ -450,6 +450,7 @@ pub fn start(app: AppHandle) -> Result<(), String> {
         switcher: transcriber.switcher(),
     });
     drop(inner);
+    crate::computer::quiet(&app);
     crate::indicator::wake();
     let hold = platform::Hold::begin();
     std::thread::spawn(platform::prepare);
@@ -700,7 +701,7 @@ pub fn request_recognizer(state: &AppState) -> Result<pipeline::Recognizer, Stri
     inference::preload(&state.workers, &model, Kind::Whisper, &worker, false)?;
     Ok(recognize)
 }
-/// Recognizes the start of what is said in open mic, to find a wake word. The smallest model
+/// Recognizes the start of what an open microphone hears, to find a wake word. The smallest model
 /// that is installed does this, because it runs on everything that is said. `hint` holds words
 /// that it should expect.
 pub fn wake_recognizer(state: &AppState, hint: &str) -> Result<pipeline::Recognizer, String> {

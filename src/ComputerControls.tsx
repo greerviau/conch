@@ -4,23 +4,19 @@ import { listen } from "@tauri-apps/api/event";
 import { ShortcutRecorder } from "./Setup";
 import { Check, Close, Plus } from "./icons";
 import { Row, Toggle } from "./ui";
-import type { Choices, ComputerUse, Listening } from "./types";
+import type { Choices, ComputerUse, WakeModel } from "./types";
 
-const LISTENING: [Listening, string, string][] = [
+const EARLY: [ComputerUse["early"], string, string][] = [
+  ["nothing", "Wait", "Conch begins when you have finished."],
   [
-    "push_to_talk",
-    "Push to talk",
-    "Hold the shortcut while you speak. Tap it to open the widget and type.",
+    "prepare",
+    "Get ready",
+    "Conch starts the assistant, reads the window, and opens an app you name. Everything else waits until you have finished.",
   ],
   [
-    "toggle",
-    "Toggle",
-    "Press the shortcut to start speaking, and again when you have finished.",
-  ],
-  [
-    "open_mic",
-    "Open mic",
-    'The microphone stays on and Conch waits for a wake word. It discards everything else on this Mac. Say "mute" while it works, or click the microphone in the widget, to turn it off.',
+    "act",
+    "Start working",
+    "The assistant gets your words as you say them and begins to open and find things. It types, sends, and asks only when you have finished. This uses more of your assistant's limits.",
   ],
 ];
 const SENSITIVITY: [ComputerUse["sensitivity"], string][] = [
@@ -93,27 +89,14 @@ export function Controls({
   command: (name: string, args?: Record<string, unknown>) => Promise<boolean>;
   onCapture: (active: boolean) => Promise<void>;
 }) {
-  const open = draft.listening === "open_mic";
-  const how = LISTENING.find(([id]) => id === draft.listening);
+  const early = EARLY.find(([id]) => id === draft.early);
   return (
     <>
       <h2>Listening</h2>
       <div className="rows">
-        <Row title="How Conch listens" note={how?.[2]}>
-          <Select
-            label="How Conch listens"
-            value={draft.listening}
-            options={LISTENING}
-            onChange={(listening) => onChange({ listening })}
-          />
-        </Row>
         <Row
           title="Shortcut"
-          note={
-            open
-              ? "Opens the widget in any app, and hides it again."
-              : "Works in any app."
-          }
+          note="Opens the widget in any app and listens. Conch sends your request when you stop speaking, or when you let go if you hold it."
         >
           <ShortcutRecorder
             value={shortcut}
@@ -125,17 +108,28 @@ export function Controls({
           />
         </Row>
         <Row
-          title="Start while I speak"
-          note="Opens apps and reads windows early. Conch waits for your whole request before it clicks, types, or sends."
+          title="Keep mic open"
+          note={
+            'After a request Conch goes on listening, until you click Stop, close the widget, or say "stop listening". Say "mute" to pause it.'
+          }
         >
           <Toggle
-            label="Start while I speak"
-            checked={draft.early}
+            label="Keep mic open"
+            checked={draft.keep_open}
+            onChange={(keep_open) => onChange({ keep_open })}
+          />
+        </Row>
+        <Row title="While you speak" note={early?.[2]}>
+          <Select
+            label="While you speak"
+            value={draft.early}
+            options={EARLY}
             onChange={(early) => onChange({ early })}
           />
         </Row>
+        <Judge draft={draft} onChange={onChange} />
       </div>
-      {open && <WakeWords draft={draft} onChange={onChange} />}
+      <WakeWords draft={draft} onChange={onChange} />
       <h2>Answers</h2>
       <div className="rows">
         <Row
@@ -172,13 +166,62 @@ export function Controls({
       <p className="note">
         Speak or start typing to pause it, and send a new request to redirect
         it. Press Esc in any app, or click Stop, to end it.
-        {open && ' You can also say "stop".'}
+        {(draft.keep_open || draft.wake) && ' You can also say "stop".'}
       </p>
       <h2>Dictation comes first</h2>
       <p className="note">
         A task waits while you dictate, and Conch listens to nothing else.
       </p>
     </>
+  );
+}
+
+function Judge({
+  draft,
+  onChange,
+}: {
+  draft: ComputerUse;
+  onChange: (patch: Partial<ComputerUse>) => void;
+}) {
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    if (!draft.judge) return;
+    let current = true;
+    invoke<string | null>("computer_judge").then(
+      (problem) => current && setProblem(problem ?? null),
+      (error) => current && setProblem(String(error)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [draft.judge]);
+  return (
+    <Row
+      title="Judge speech with Jev"
+      note={
+        <>
+          Jev, a model of TypeSafe, decides which words are meant for Conch and
+          when you have finished. It gets what you say to Conch and what the
+          open mic hears. Set JEV_API_KEY in your shell profile. Conch never
+          saves it.
+          {draft.judge && problem && (
+            <span className="error" role="alert">
+              {" "}
+              {problem}.
+            </span>
+          )}
+        </>
+      }
+    >
+      <Toggle
+        label="Judge speech with Jev"
+        checked={draft.judge}
+        onChange={(judge) => {
+          setProblem(null);
+          onChange({ judge });
+        }}
+      />
+    </Row>
   );
 }
 
@@ -190,34 +233,62 @@ function WakeWords({
   onChange: (patch: Partial<ComputerUse>) => void;
 }) {
   const [text, setText] = useState("");
-  const words = draft.wake_words;
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const { wake_words: words, wake_models: models } = draft;
+  const last = words.length + models.length === 1;
   const wanted = text.trim().split(/\s+/).join(" ");
   const taken = words.some(
     (word) => word.toLowerCase() === wanted.toLowerCase(),
   );
+  const add = async () => {
+    setBusy(true);
+    setProblem("");
+    try {
+      const model = await invoke<WakeModel | null>("computer_wake_model");
+      if (model) onChange({ wake_models: [...models, model] });
+    } catch (error) {
+      setProblem(String(error));
+    }
+    setBusy(false);
+  };
+  const remove = (name: string, patch: Partial<ComputerUse>) => (
+    <button
+      className="icon"
+      aria-label={`Remove ${name}`}
+      title="Remove"
+      disabled={last}
+      onClick={() => onChange(patch)}
+    >
+      <Close />
+    </button>
+  );
   return (
     <>
       <h2>Wake words</h2>
-      <p className="note">
-        Use two or more words. Short or common phrases set Conch off by mistake.
-        Detection runs on this Mac.
-      </p>
       <div className="rows">
+        <Row
+          title="Listen for a wake word"
+          note="Say it to open the widget and speak. The microphone stays on while Conch runs, and what it hears before a wake word never leaves this Mac."
+        >
+          <Toggle
+            label="Listen for a wake word"
+            checked={draft.wake}
+            onChange={(wake) => onChange({ wake })}
+          />
+        </Row>
         {words.map((word) => (
           <Row key={word} title={word}>
-            <button
-              className="icon"
-              aria-label={`Remove ${word}`}
-              title="Remove"
-              disabled={words.length === 1}
-              onClick={() =>
-                onChange({
-                  wake_words: words.filter((other) => other !== word),
-                })
-              }
-            >
-              <Close />
-            </button>
+            {remove(word, {
+              wake_words: words.filter((other) => other !== word),
+            })}
+          </Row>
+        ))}
+        {models.map((model) => (
+          <Row key={model.file} title={model.name} note="openWakeWord file">
+            {remove(`the file ${model.name}`, {
+              wake_models: models.filter((other) => other !== model),
+            })}
           </Row>
         ))}
       </div>
@@ -244,7 +315,23 @@ function WakeWords({
           <Plus />
           Add wake word
         </button>
+        <button
+          type="button"
+          disabled={busy || models.length >= MOST}
+          onClick={() => void add()}
+        >
+          {busy ? "Adding" : "Add .onnx file"}
+        </button>
       </form>
+      {problem && (
+        <p className="error" role="alert">
+          {problem}
+        </p>
+      )}
+      <p className="note">
+        Type any phrase of two or more words, or add a model that you trained
+        with openWakeWord.
+      </p>
       <div className="rows">
         <Row
           title="Sensitivity"
@@ -255,16 +342,6 @@ function WakeWords({
             value={draft.sensitivity}
             options={SENSITIVITY}
             onChange={(sensitivity) => onChange({ sensitivity })}
-          />
-        </Row>
-        <Row
-          title="Keep listening after an answer"
-          note="For 10 seconds you need no wake word."
-        >
-          <Toggle
-            label="Keep listening after an answer"
-            checked={draft.follow_up}
-            onChange={(follow_up) => onChange({ follow_up })}
           />
         </Row>
       </div>

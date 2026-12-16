@@ -215,43 +215,56 @@ it("gives the window the height of the page once for each height", async () => {
 });
 it("shows the words while the user speaks, and why nothing came of them", async () => {
   await start(EMPTY);
-  expect(screen.getByText(/^Hold the shortcut and speak/)).toBeTruthy();
+  expect(screen.getByText(/^Press the shortcut and speak/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Speak" }));
   expect(calls("computer_listen")).toHaveLength(1);
   see({ state: "listening", words: "Open Mail and" });
   expect(status()).toBe("Listening");
   expect(screen.getByText("Open Mail and")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Stop listening" }));
+  fireEvent.click(screen.getByRole("button", { name: "Finish speaking" }));
   expect(calls("computer_listen")).toHaveLength(2);
+  expect(calls("computer_stop")).toHaveLength(0);
   fireEvent.keyDown(window, { key: "Escape" });
-  expect(calls("computer_stop")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Stop Esc" }));
+  expect(calls("computer_stop")).toHaveLength(2);
   expect(calls("computer_hide")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Hide widget" }));
+  expect(calls("computer_hide")).toHaveLength(1);
   see({ notice: "Conch heard no words. Try again." });
   expect(status()).toBe("Ask Conch");
   expect(screen.getByText("Conch heard no words. Try again.")).toBeTruthy();
 });
-it("keeps the answer in sight while it waits for a follow-up", async () => {
+it("offers mute and stop while the mic is open, and keeps the answer", async () => {
   await start({ ...EMPTY, state: "done", reply: "Tuesday at 3." });
-  see({ mode: "open_mic", state: "follow_up", wake: "Hey Conch" });
+  expect(screen.queryByRole("button", { name: "Stop listening" })).toBeNull();
+  see({ open: true, state: "live" });
   expect(screen.getByText("Tuesday at 3.")).toBeTruthy();
   expect(status()).toBe("Done");
-  expect(screen.getByText("Conch is listening for a follow-up.")).toBeTruthy();
-  expect(screen.getByLabelText("Hide widget")).toBeTruthy();
-  expect(screen.getByLabelText("Turn off the microphone")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Mute" }));
+  expect(calls("computer_listen")).toHaveLength(1);
+  see({ open: true, state: "muted" });
+  expect(screen.getByText(/^Muted\. Conch sends nothing/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Unmute" }));
+  expect(calls("computer_listen")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Stop listening" }));
+  expect(calls("computer_stop")).toHaveLength(1);
+  // With nothing to stop, Escape closes the widget.
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(calls("computer_hide")).toHaveLength(1);
 });
-it("names the wake word, and says when the open microphone is off", async () => {
+it("says how to begin: with the wake word, by speaking, or by the shortcut", async () => {
   await start(EMPTY);
-  see({ mode: "open_mic", state: "waiting", wake: "Hey Conch" });
+  see({ state: "waiting", wake: "Hey Conch" });
   expect(screen.getByText(/^Say "Hey Conch"/)).toBeTruthy();
-  expect(
-    screen.getByRole("button", { name: "Turn off the microphone" }),
-  ).toBeTruthy();
-  see({ mode: "open_mic", state: "muted", wake: "Hey Conch" });
-  expect(screen.getByText(/^The microphone is off/)).toBeTruthy();
-  const microphone = screen.getByRole("button", {
-    name: "Turn on the microphone",
-  });
-  expect(microphone.getAttribute("aria-pressed")).toBe("false");
+  expect(screen.getByRole("button", { name: "Speak" })).toBeTruthy();
+  see({ open: true, state: "live", wake: "Hey Conch" });
+  expect(screen.getByText(/^The mic is open/)).toBeTruthy();
+});
+it("leaves the keyboard to the app that an answer is about", async () => {
+  await start(asking);
+  const allow = screen.getByRole("button", { name: "Allow once" });
+  fireEvent.click(allow);
+  expect(document.activeElement).not.toBe(entry());
 });
 it("keeps a question on screen with its buttons while the user speaks", async () => {
   await start(asking);

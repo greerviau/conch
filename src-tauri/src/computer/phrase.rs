@@ -28,6 +28,14 @@ impl Sensitivity {
             Self::High => 0.38,
         }
     }
+    /// The least score of a wake word model.
+    pub fn score(self) -> f32 {
+        match self {
+            Self::Low => 0.7,
+            Self::Balanced => 0.5,
+            Self::High => 0.3,
+        }
+    }
 }
 
 /// What a letter sounds like, so letters that a recognizer mixes up become one.
@@ -184,6 +192,11 @@ pub fn near(text: &str, phrases: &[Phrase]) -> bool {
 pub enum Word {
     Stop,
     Mute,
+    Unmute,
+    /// Turns the microphone off.
+    Off,
+    /// Closes the widget, which turns the microphone off.
+    Close,
     /// The user has nothing to add.
     Enough,
     Yes,
@@ -208,10 +221,18 @@ pub fn word(text: &str) -> Option<Word> {
         "mute"
         | "mute yourself"
         | "mute the microphone"
-        | "mute the mic"
-        | "stop listening"
-        | "go to sleep" => Word::Mute,
+        | "mute the mic" => Word::Mute,
+        "stop listening" | "go to sleep" | "turn off the microphone" | "turn off the mic"
+        | "close the microphone" | "close the mic" => Word::Off,
+        "unmute" | "unmute yourself" | "unmute the microphone" | "unmute the mic"
+        | "un mute" | "start listening" | "wake up" => Word::Unmute,
+        "close" | "close yourself" | "close conch" | "close the widget" | "hide"
+        | "hide yourself" | "hide the widget" | "go away" | "dismiss" | "goodbye" | "good bye" => {
+            Word::Close
+        }
         "thanks" | "thank you" | "ok" | "okay" | "never mind" | "nevermind" | "nothing"
+        // Recognizers write this for a noise.
+        | "you"
         | "that's all" | "that's it" => Word::Enough,
         "yes" | "yeah" | "yep" | "yes do it" | "do it" | "allow" | "allow once" | "approve"
         | "go ahead" | "send it" | "confirm" => Word::Yes,
@@ -328,7 +349,14 @@ mod tests {
             ("Please stop.", Some(Word::Stop)),
             ("Stop the music", None),
             ("Mute yourself.", Some(Word::Mute)),
+            ("Stop listening.", Some(Word::Off)),
             ("Mute Maya in Slack", None),
+            ("Unmute.", Some(Word::Unmute)),
+            ("Un-mute yourself", None),
+            ("Un-mute.", Some(Word::Unmute)),
+            ("Close yourself.", Some(Word::Close)),
+            ("Close the window", None),
+            ("You", Some(Word::Enough)),
             ("That\u{2019}s all.", Some(Word::Enough)),
             ("Yes.", Some(Word::Yes)),
             ("Don't send it", Some(Word::No)),

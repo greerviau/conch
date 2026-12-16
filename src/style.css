@@ -1369,6 +1369,12 @@ details.log[open] > summary .msg::after {
   align-items: center;
   gap: 8px;
 }
+.computer .scroll textarea {
+  display: block;
+  width: 100%;
+  min-height: 96px;
+  margin-top: 8px;
+}
 .setup-end {
   margin: 24px 0 12px;
 }
@@ -1513,10 +1519,10 @@ html.widget-surface body {
 .widget .words {
   color: var(--muted);
 }
-.widget .microphone:is(.listening, .finishing, .waiting, .follow_up) {
+.widget .microphone:is(.live, .listening, .finishing, .waiting) {
   color: var(--accent);
 }
-.widget .microphone:is(.listening, .follow_up) {
+.widget .microphone:is(.live, .listening) {
   background: var(--tint);
 }
 .widget .microphone.muted {

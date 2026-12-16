@@ -75,7 +75,8 @@ fn a_broken_reply_of_the_process_is_an_error() {
     reply.extend([1, 0, 255, 255]);
     assert_eq!(receive(&mut &*reply).unwrap(), [1, -1]);
     assert!(receive(&mut &reply[..6]).is_err());
-    assert!(receive(&mut &0u32.to_le_bytes()[..]).is_err());
+    // The process has no sound for a part that failed.
+    assert_eq!(receive(&mut &0u32.to_le_bytes()[..]).unwrap(), [0; 0]);
     assert!(receive(&mut &u32::MAX.to_le_bytes()[..]).is_err());
 }
 
@@ -108,7 +109,12 @@ impl Room {
     }
 }
 impl Synthesis for Room {
-    fn sound(&mut self, text: &str, style: &Style) -> Result<Vec<i16>, String> {
+    fn sound(
+        &mut self,
+        text: &str,
+        style: &Style,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Vec<i16>, String> {
         if !self.broken.is_empty() && text.contains(self.broken) {
             return Err("The voice failed".into());
         }
@@ -214,6 +220,39 @@ fn the_voice_of_macos_takes_over_when_the_other_one_fails() {
         heard[2],
         "says The second sentence. The third sentence. in en"
     );
+}
+
+/// A process that answers each line after `wait` with one sample: how many lines it has read.
+#[cfg(unix)]
+fn counting(wait: &str) -> Process {
+    let script = format!(
+        r#"n=0; while read -r line; do n=$((n+1)); {wait}; printf '\001\000\000\000'; printf "\\$(printf %03o $n)\\000"; done"#
+    );
+    Process::start(Command::new("/bin/sh").arg("-c").arg(script)).unwrap()
+}
+#[cfg(unix)]
+#[test]
+fn a_stop_ends_the_wait_for_a_sound_and_the_next_answer_gets_its_own() {
+    const LONG: Duration = Duration::from_secs(10);
+    let mut process = counting("sleep 0.4");
+    let start = Instant::now();
+    let wanted = || start.elapsed() < Duration::from_millis(60);
+    assert_eq!(process.ask("one", &wanted, LONG), Ok(None));
+    assert!(start.elapsed() < Duration::from_millis(300));
+    assert_eq!(process.ask("two", &|| true, LONG), Ok(Some(vec![2])));
+    assert_eq!(process.ask("three", &|| true, LONG), Ok(Some(vec![3])));
+}
+#[cfg(unix)]
+#[test]
+fn a_voice_that_hangs_or_ends_fails() {
+    let mut process = counting("sleep 5");
+    let start = Instant::now();
+    let patience = Duration::from_millis(100);
+    assert!(process.ask("one", &|| true, patience).is_err());
+    assert!(start.elapsed() < Duration::from_secs(2));
+    let mut process = counting("exit");
+    let asked = process.ask("one", &|| true, Duration::from_secs(10));
+    assert!(asked.is_err());
 }
 
 /// Speaks with the downloaded voice: `CONCH_VOICE=<data folder> cargo test -- --ignored voice`.

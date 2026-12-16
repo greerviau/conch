@@ -1,4 +1,4 @@
-use super::super::voice::{State, TAP};
+use super::super::voice::TAP;
 use super::*;
 use std::sync::Mutex;
 
@@ -29,7 +29,7 @@ impl Room for Fake {
     }
     fn act(&mut self, act: Act) {
         if let Act::Recognize(job) = act {
-            let text = Ok(self.text.into());
+            let text = Ok(self.text.to_string().into());
             let _ = self.notes.send(Note::Recognized(job.number, text));
         } else {
             self.seen.locked().push(Seen::Act(act));
@@ -47,7 +47,7 @@ impl Room for Fake {
         }
     }
 }
-fn listening(mode: Listening, text: &'static str) -> Fake {
+fn listening(keep_open: bool, text: &'static str) -> Fake {
     let (notes, inbox) = channel();
     let fake = Fake {
         notes,
@@ -58,9 +58,8 @@ fn listening(mode: Listening, text: &'static str) -> Fake {
     let mut room = fake.clone();
     std::thread::spawn(move || serve(&inbox, &mut room));
     fake.send(Note::Configure(Some(Options {
-        mode,
+        keep_open,
         phrases: Phrase::new("Hey Jarvis").into_iter().collect(),
-        follow_up: true,
         ..Options::default()
     })));
     fake
@@ -89,7 +88,7 @@ impl Fake {
     }
     fn submitted(&self) -> usize {
         let seen = self.seen.locked();
-        let submit = |seen: &&Seen| matches!(seen, Seen::Act(Act::Submit(_)));
+        let submit = |seen: &&Seen| matches!(seen, Seen::Act(Act::Submit { .. }));
         seen.iter().filter(submit).count()
     }
 }
@@ -99,14 +98,17 @@ fn microphone(capture: u64, on: bool, open: bool) -> Seen {
 
 #[test]
 fn a_request_goes_from_the_shortcut_to_the_agent() {
-    let fake = listening(Listening::PushToTalk, "Open Mail");
+    let fake = listening(false, "Open Mail");
     fake.send(Note::Key(true));
     fake.wait(&microphone(1, true, false));
     std::thread::sleep(TAP + TICK * 2);
     fake.wait(&Seen::Act(Act::Speaking(true)));
     fake.speak(1);
     fake.send(Note::Key(false));
-    fake.wait(&Seen::Act(Act::Submit("Open Mail".into())));
+    fake.wait(&Seen::Act(Act::Submit {
+        words: "Open Mail".into(),
+        overheard: false,
+    }));
     // Audio of the first capture that arrives in the second one is not part of it.
     fake.send(Note::Key(true));
     fake.wait(&microphone(2, true, false));
@@ -119,7 +121,7 @@ fn a_request_goes_from_the_shortcut_to_the_agent() {
 }
 #[test]
 fn dictation_ends_listening_and_nothing_is_heard_meanwhile() {
-    let fake = listening(Listening::Toggle, "Open Mail");
+    let fake = listening(false, "Open Mail");
     fake.send(Note::Key(true));
     fake.wait(&Seen::State(State::Listening));
     fake.now.locked().dictating = true;
@@ -127,13 +129,12 @@ fn dictation_ends_listening_and_nothing_is_heard_meanwhile() {
     fake.wait(&Seen::Act(Act::Speaking(false)));
     // The shortcut opens the widget, and no microphone.
     fake.send(Note::Key(true));
-    fake.wait(&Seen::Act(Act::Widget));
+    fake.wait(&Seen::Act(Act::Focus));
     fake.send(Note::Button);
     std::thread::sleep(TICK * 3);
     assert!(!fake.seen.locked().contains(&microphone(2, true, false)));
 
-    let fake = listening(Listening::OpenMic, "Hey Jarvis, open Mail");
-    fake.wait(&microphone(1, true, true));
+    let fake = waiting("Hey Jarvis, open Mail");
     fake.now.locked().dictating = true;
     fake.speak(1);
     std::thread::sleep(TICK * 5);
@@ -143,19 +144,70 @@ fn dictation_ends_listening_and_nothing_is_heard_meanwhile() {
     fake.speak(1);
     fake.wait(&Seen::Act(Act::Speaking(true)));
 }
-#[test]
-fn an_open_microphone_is_on_until_computer_use_or_open_mic_is_turned_off() {
-    let fake = listening(Listening::OpenMic, "");
+/// A room that waits for the wake word.
+fn waiting(text: &'static str) -> Fake {
+    let fake = listening(false, text);
+    fake.send(Note::Configure(Some(Options {
+        wake: true,
+        phrases: Phrase::new("Hey Jarvis").into_iter().collect(),
+        ..Options::default()
+    })));
     fake.wait(&microphone(1, true, true));
     fake.wait(&Seen::State(State::Waiting));
+    fake
+}
+#[test]
+fn the_microphone_waits_for_the_wake_word_until_computer_use_is_turned_off() {
+    let fake = waiting("");
     fake.send(Note::Configure(None));
     fake.wait(&microphone(1, false, true));
     fake.wait(&Seen::State(State::Off));
     fake.send(Note::Button);
     std::thread::sleep(TICK * 3);
-    assert!(!fake.seen.locked().contains(&microphone(2, true, true)));
     let begun = |seen: &Seen| matches!(seen, Seen::Microphone { capture: 2, .. });
     assert!(!fake.seen.locked().iter().any(begun));
+}
+#[test]
+fn a_microphone_that_stays_open_is_silent_until_the_shortcut_and_ends_with_the_widget() {
+    let fake = listening(true, "Open Mail");
+    std::thread::sleep(TICK * 3);
+    let begun = |seen: &Seen| matches!(seen, Seen::Microphone { .. });
+    assert!(!fake.seen.locked().iter().any(begun));
+    fake.send(Note::Key(true));
+    fake.send(Note::Key(false));
+    fake.wait(&microphone(1, true, true));
+    fake.wait(&Seen::State(State::Listening));
+    fake.send(Note::Hidden);
+    fake.wait(&microphone(1, false, true));
+    fake.wait(&Seen::State(State::Off));
+}
+#[test]
+fn another_microphone_replaces_the_one_that_is_on() {
+    let fake = waiting("");
+    fake.send(Note::Device);
+    fake.wait(&microphone(1, false, true));
+    fake.wait(&microphone(2, true, true));
+}
+#[test]
+fn only_words_that_two_readings_agree_on_are_settled() {
+    for (before, now, words) in [
+        ("", "Open the", ""),
+        ("Open the no", "Open the notes app", "Open the"),
+        // The recognizer changes marks and capitals as more words come.
+        ("open the notes.", "Open the Notes, and", "Open the Notes,"),
+        ("Open Mail", "Close Mail", ""),
+        (
+            "Open the notes app",
+            "Open the notes app",
+            "Open the notes app",
+        ),
+    ] {
+        assert_eq!(settled(before, now), words, "{before} / {now}");
+    }
+    assert!(!worth("Open the", ""));
+    assert!(worth("Open the notes", ""));
+    assert!(!worth("Open the notes app", "Open the notes"));
+    assert!(worth("Open the notes app and", "Open the notes"));
 }
 
 #[test]

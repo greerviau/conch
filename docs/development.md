@@ -31,7 +31,7 @@ Windows targets NSIS/MSI, and Linux targets AppImage/deb/rpm through Tauri.
 Public distribution requires a Developer ID identity, notarization credentials, and platform validation.
 Model attribution and the S1-mini LICENSE and NOTICE ship in the app resources.
 The S1-mini license adds a naming condition to Apache 2.0.
-The macOS program contains ONNX Runtime, which `ort` downloads during the build and links statically. Supertonic 3, the voice of computer use, downloads after installation. The licenses of both ship in the app resources, and the Open RAIL-M license of the voice weights restricts some uses.
+The macOS program contains ONNX Runtime, which `ort` downloads during the build and links statically. It also runs openWakeWord models, which users add. The two that they share come from the openWakeWord release under Apache 2.0 terms for the code and the speech embedding; its ready-made wake words are CC BY-NC-SA 4.0, so Conch neither ships nor offers them. Supertonic 3, the voice of computer use, downloads after installation. The licenses of ONNX Runtime and Supertonic ship in the app resources, and the Open RAIL-M license of the voice weights restricts some uses.
 
 ## Releasing
 

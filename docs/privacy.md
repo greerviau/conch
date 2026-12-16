@@ -20,12 +20,16 @@ Conch never falls back from a local choice to an assistant.
 
 Computer use is off by default, and nothing reads a window until you turn it on and send or start to speak a request.
 While a request runs, Conch sends the assistant your request, the local time, the text of the window it works in, the titles of up to 12 other open windows, and, when the text is not enough, a picture of that window. Claude Code sends them to Anthropic and Codex sends them to OpenAI, under your account. Hermes receives them on your server and sends them to the model that you set up there.
-With Start while I speak, Conch reads the window in front while you still speak, and sends nothing before the request is whole.
+The assistant also gets the text that you wrote under Your context.
+With Get ready, Conch reads the window in front while you still speak, and sends nothing before the request is whole. With Start working, it sends your words and the window to the assistant several times while you speak.
 Window text can contain confidential information. Block the apps that Conch must not read under Permissions on the Computer use page. Their windows and titles are left out.
 Claude Code and Codex get no tools. They answer with actions, and Conch decides which of them need your yes. Codex still reads your global `AGENTS.md`.
 Hermes keeps its own tools, which run on its server. Conch cannot check them. Conch sends the key and your requests to the address you enter, without redirects, and refuses an address outside your network that does not use https. It never saves the key.
 Text in a window can try to give the assistant instructions. Conch marks window text as content and asks before sensitive actions and before it opens an address that could carry data, but neither is a guarantee.
-Speech to computer use is recognized on this Mac, kept in memory, and discarded. In open mic the microphone stays on, and macOS shows its orange dot. Conch keeps at most a few seconds of speech to look for a wake word and sends none of it anywhere. Only a request leaves the Mac, as text.
+Speech to computer use is recognized on this Mac, kept in memory, and discarded. With Listen for a wake word the microphone stays on while Conch runs, and with Keep mic open until you close the widget. macOS shows its orange dot then. Before a wake word, Conch keeps at most a few seconds of speech and sends none of it anywhere.
+While the mic is kept open, the text of everything that it hears goes to the assistant, because the assistant decides what is meant for it. Muted speech goes nowhere.
+Judge speech with Jev is off by default. It sends the text of what you say to Conch, of what a kept-open mic hears, and of your last request to TypeSafe. What Jev judges as not meant for Conch does not reach the assistant.
+Conch downloads two models of openWakeWord from GitHub when you add your first `.onnx` file. The file stays on this Mac.
 Spoken answers are made on this Mac. Conch downloads the voice from Hugging Face only when you click Download.
 Conch saves no request, window text, picture, or answer, and its log holds only how a request ended, its number of steps, and its duration.
 Cua Driver runs on this Mac. Conch starts it with its usage reports turned off and downloads it from GitHub only when you click Download.

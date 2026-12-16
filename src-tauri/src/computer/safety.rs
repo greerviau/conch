@@ -119,6 +119,8 @@ static WORDS: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
+static LEAVING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(log|sign)-?(out|off)|redirect|\bclose\b").unwrap());
 static TRASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\btrash\b").unwrap());
 static SEARCH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(search|find|filter|address bar|url)\b").unwrap());
@@ -197,9 +199,74 @@ fn named(app: &str, list: &[&str]) -> bool {
             && matches!(app[name.len()..].chars().next(), None | Some(' '))
     })
 }
+/// Sites that only their company runs, so what an address there holds reaches no one else. A site
+/// where a visitor's address can reach another person, such as a form or a shared page with code
+/// of its own, does not belong here, and neither does one where an address can buy.
+const KNOWN: [&str; 44] = [
+    "apple.com",
+    "bbc.co.uk",
+    "bbc.com",
+    "bing.com",
+    "calendar.google.com",
+    "cnn.com",
+    "crunchyroll.com",
+    "developer.mozilla.org",
+    "disneyplus.com",
+    "duckduckgo.com",
+    "espn.com",
+    "facebook.com",
+    "github.com",
+    "gitlab.com",
+    "google.com",
+    "hbomax.com",
+    "hulu.com",
+    "imdb.com",
+    "instagram.com",
+    "letterboxd.com",
+    "linkedin.com",
+    "mail.google.com",
+    "maps.apple.com",
+    "maps.google.com",
+    "max.com",
+    "music.apple.com",
+    "music.youtube.com",
+    "netflix.com",
+    "news.google.com",
+    "news.ycombinator.com",
+    "nytimes.com",
+    "open.spotify.com",
+    "paramountplus.com",
+    "primevideo.com",
+    "reddit.com",
+    "rottentomatoes.com",
+    "soundcloud.com",
+    "stackoverflow.com",
+    "tv.apple.com",
+    "twitch.tv",
+    "vimeo.com",
+    "weather.com",
+    "x.com",
+    "youtube.com",
+];
+/// Whether an address on a known site only shows a page there: it names no action,
+/// and nothing in it can send the browser on to another site.
+fn shows_page(url: &tauri::Url) -> bool {
+    let path = format!("{}#{}", url.path(), url.fragment().unwrap_or_default());
+    let path = path.replace('_', " ");
+    let onward = |value: &str| {
+        let dotted = value.contains('.') && !value.contains(char::is_whitespace);
+        dotted || value.contains(['/', '\\', '%'])
+    };
+    !WORDS.is_match(&path)
+        && !LEAVING.is_match(&path)
+        && !path.contains("//")
+        && !url
+            .query_pairs()
+            .any(|(_, value)| onward(&value) || WORDS.is_match(&value))
+}
 /// Whether opening `url` needs no approval. An address can carry what was read on the screen
-/// to whoever owns it, so only a web search, the start page of a site, or an address that
-/// `request` holds opens at once.
+/// to whoever owns it, so only a web search, a page of a known site, the start page of any
+/// site, or an address that `request` holds opens at once.
 fn plain_link(url: &tauri::Url, request: &str) -> bool {
     const SEARCH: [&str; 5] = [
         "google.com",
@@ -221,8 +288,10 @@ fn plain_link(url: &tauri::Url, request: &str) -> bool {
     if SEARCH.contains(&host) && matches!(url.path(), "/" | "/search") {
         return true;
     }
-    // Anyone can own a name that looks like a known site, so only the whole address counts as
-    // named by the user.
+    let known = KNOWN.contains(&host) || host.ends_with(".wikipedia.org");
+    if url.scheme() == "https" && url.port().is_none() && known && shows_page(url) {
+        return true;
+    }
     let whole = format!("{host}{}", url.path().trim_end_matches('/'));
     let named = || {
         let mut words = request.split(|c: char| c.is_whitespace() || matches!(c, ',' | '"'));
@@ -348,6 +417,14 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
             Access::Blocked => Refuse(format!("{name} is blocked in Conch")),
             Access::Every => Ask(format!("open {name}")),
             Access::Sensitive => risk.map_or(Allow, |risk| Ask(risk.into())),
+        };
+    }
+    // The keys go to whatever plays, so the window in front says nothing about them.
+    if kind == "media" {
+        return match rules.access {
+            Access::Blocked => Refuse("every app is blocked in Conch".into()),
+            Access::Every => Ask("control what plays".into()),
+            Access::Sensitive => Allow,
         };
     }
     if rules.blocked(app) {
@@ -769,6 +846,21 @@ mod tests {
         ));
     }
     #[test]
+    fn playing_and_pausing_asks_only_when_every_action_does() {
+        let pause = || json!({"do":"media","action":"pause"});
+        assert_eq!(plain(pause(), None, "Terminal"), Verdict::Allow);
+        let every = rules(Access::Every, &[]);
+        assert!(matches!(
+            judge(pause(), None, "Mail", &every),
+            Verdict::Ask(_)
+        ));
+        let none = rules(Access::Blocked, &[]);
+        assert!(matches!(
+            judge(pause(), None, "Mail", &none),
+            Verdict::Refuse(_)
+        ));
+    }
+    #[test]
     fn an_address_that_could_carry_data_asks() {
         let open = |url: &str| plain(json!({"do":"open","url":url}), None, "Mail");
         for url in [
@@ -782,7 +874,6 @@ mod tests {
             "https://example.com/collect?text=secret",
             "https://secret.example.com/",
             "https://example.com/secret",
-            "https://github.com/search?q=secret",
             "https://sample.github.example/path",
             "https://tides.example.org.example.net/today",
             "https://nottides.example.org/today",
@@ -791,6 +882,34 @@ mod tests {
             "https://google.com/url?q=https://example.com",
             "file:///etc/passwd",
             "x-apple.systempreferences:com.apple.preference.security",
+        ] {
+            assert!(matches!(open(url), Verdict::Ask(_)), "{url}");
+        }
+        // A page of a known site needs no yes, unless the address can do more than show it.
+        for url in [
+            "https://github.com/notifications",
+            "https://www.github.com/search?q=low+tide",
+            "https://www.netflix.com/watch/81234567",
+            "https://www.youtube.com/watch?v=abc_DEF-123",
+            "https://mail.google.com/mail/u/0/#inbox",
+            "https://en.wikipedia.org/wiki/Tide",
+        ] {
+            assert_eq!(open(url), Verdict::Allow, "{url}");
+        }
+        for url in [
+            "https://github.net/notifications",
+            "https://github.example.com/notifications",
+            "https://github.com:8080/notifications",
+            "https://github.com/login?return_to=https://example.net",
+            "https://github.com/redirect?to=example",
+            "https://github.com/logout",
+            "https://github.com/tides/delete",
+            "https://github.com/search?q=example.net",
+            "http://github.com/notifications",
+            "https://docs.google.com/forms/d/1/formResponse?entry=secret",
+            "https://sites.google.com/view/tides",
+            "https://wikipedia.org.example.net/wiki/Tide",
+            "https://mail.google.com/mail/?ui=1&delete=1#trash/send",
         ] {
             assert!(matches!(open(url), Verdict::Ask(_)), "{url}");
         }

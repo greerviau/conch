@@ -2,8 +2,9 @@
 //! the agent.
 
 use super::phrase::{self, Phrase, Sensitivity};
-use super::voice::{Act, Job, Listening, Options, Sight, Voice};
-use super::{Computer, Order, ears, widget};
+use super::voice::{Act, Job, Options, Sight, State, Text, Verdict, Voice};
+use super::wake::{Detector, WakeModel};
+use super::{Computer, Early, Order, agent::Said, ears, judge, widget};
 use crate::{
     app::{self, AppState},
     audio,
@@ -14,6 +15,7 @@ use crate::{
     session::Phase,
     shortcuts::{Escape, NativeRegistry},
 };
+use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{
     Arc,
@@ -33,27 +35,33 @@ pub enum Note {
     Button,
     /// The user stopped everything or began to type.
     Cancel,
-    /// Conch finished an answer.
-    Answered,
+    /// The widget was closed.
+    Hidden,
+    /// Another microphone was chosen.
+    Device,
+    /// Another app has Escape, so it does not stop what is said.
+    Escape,
     /// The settings now, or nothing while computer use is off.
     Configure(Option<Options>),
     /// Audio and the end of the capture with this number.
     Audio(u64, Vec<f32>),
     Closed(u64, Option<String>),
-    Recognized(u64, Result<String, String>),
+    Recognized(u64, Result<Text, String>),
+    Judged(u64, Option<Verdict>),
 }
 #[derive(Clone, Copy, Default)]
 pub struct Situation {
     /// Whether a request runs or Conch speaks.
     pub busy: bool,
-    /// Whether a question waits for the user.
-    pub asking: bool,
+    /// The number of the question that waits for the user.
+    pub asking: Option<u64>,
     pub dictating: bool,
 }
 /// What listening needs from the rest of Conch.
 pub trait Room {
     fn situation(&self) -> Situation;
-    /// Starts or stops the microphone. `open` is for open mic, which hears while Conch speaks.
+    /// Starts or stops the microphone. `open` is for one that stays on, which hears while Conch
+    /// speaks.
     fn microphone(&mut self, capture: u64, on: bool, open: bool);
     /// Does everything else that listening asks for.
     fn act(&mut self, act: Act);
@@ -88,19 +96,21 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
         }
         dictated = now.dictating;
         acts.extend(match note {
-            None => voice.tick(Instant::now()),
+            None => vec![],
             Some(Note::Key(_) | Note::Button) if !on => vec![],
-            Some(Note::Key(true)) if now.dictating => vec![Act::Widget],
+            Some(Note::Key(true)) if now.dictating => vec![Act::Focus],
             Some(Note::Key(down)) => voice.key(down, Instant::now()),
-            Some(Note::Button) if now.dictating && !open => vec![],
+            Some(Note::Button) if now.dictating && !voice.live() => vec![],
             Some(Note::Button) => voice.button(),
             Some(Note::Cancel) => voice.cancel(),
-            Some(Note::Answered) => {
-                voice.answered();
+            Some(Note::Hidden) => voice.hidden(),
+            Some(Note::Device) => voice.reopen(),
+            Some(Note::Escape) => {
+                voice.note("Another app uses Esc as a shortcut. Use Stop here instead.");
                 vec![]
             }
             Some(Note::Configure(Some(options))) => {
-                (on, open) = (true, options.mode == Listening::OpenMic);
+                (on, open) = (true, options.keep_open || options.wake);
                 voice.configure(options)
             }
             Some(Note::Configure(None)) => {
@@ -112,6 +122,7 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
             }
             Some(Note::Closed(number, error)) if number == capture => voice.closed(error),
             Some(Note::Recognized(number, text)) => voice.recognized(number, text),
+            Some(Note::Judged(number, verdict)) => voice.judged(number, verdict),
             Some(Note::Audio(..) | Note::Closed(..)) => vec![],
         });
         for act in acts {
@@ -133,6 +144,27 @@ fn perform(act: Act, room: &mut impl Room, capture: &mut u64, open: bool) {
         }
         act => room.act(act),
     }
+}
+
+/// The words that two readings of unfinished speech agree on. The last word of a reading can be
+/// cut off, so it counts only when the next reading has it too.
+pub fn settled<'a>(before: &str, now: &'a str) -> &'a str {
+    let bare = |word: &str| -> String {
+        let letters = word.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let same = before.split_whitespace().zip(now.split_whitespace());
+    let same = same.take_while(|(before, now)| bare(before) == bare(now));
+    let Some((_, last)) = same.last() else {
+        return "";
+    };
+    let end = last.as_ptr() as usize - now.as_ptr() as usize + last.len();
+    &now[..end]
+}
+/// Whether `words` say enough more than `sent` to tell the assistant.
+fn worth(words: &str, sent: &str) -> bool {
+    let count = |text: &str| text.split_whitespace().count();
+    count(words) >= 3 && count(words) >= count(sent) + 2
 }
 
 /// The installed application that unfinished `words` ask to open, such as "open Mail and write".
@@ -232,6 +264,27 @@ fn hear_wake(
     Ok(if woken(&again) { again } else { heard })
 }
 
+/// Where one of the wake words `models` ends in `audio`.
+fn detect(
+    detector: &mut Option<Detector>,
+    data: &Path,
+    audio: &[f32],
+    models: &[WakeModel],
+    sensitivity: Sensitivity,
+) -> Option<usize> {
+    if models.is_empty() {
+        *detector = None;
+        return None;
+    }
+    if detector.is_none() {
+        match Detector::load(data) {
+            Ok(loaded) => *detector = Some(loaded),
+            Err(error) => log::error("computer use", &error),
+        }
+    }
+    detector.as_mut()?.find(audio, models, sensitivity.score())
+}
+
 /// Work for the thread that recognizes speech.
 enum Work {
     Job(Job),
@@ -240,6 +293,7 @@ enum Work {
 }
 fn recognize(app: &AppHandle, work: &Receiver<Work>, notes: &Sender<Note>) {
     let state = app.state::<AppState>();
+    let mut detector: Option<Detector> = None;
     let mut request: Option<Recognizer> = None;
     let mut next = None;
     loop {
@@ -266,19 +320,28 @@ fn recognize(app: &AppHandle, work: &Receiver<Work>, notes: &Sender<Note>) {
         }
         let text = audio::wav(&job.audio).and_then(|wav| {
             if job.wake {
-                let (words, sensitivity) = {
-                    let inner = state.inner.locked();
-                    let computer = &inner.settings.computer_use;
-                    (computer.wake_words.clone(), computer.sensitivity)
-                };
-                return hear_wake(&words, sensitivity, |hint| {
+                let chosen = state.inner.locked().settings.computer_use.clone();
+                let woken = detect(
+                    &mut detector,
+                    &state.data,
+                    &job.audio,
+                    &chosen.wake_models,
+                    chosen.sensitivity,
+                );
+                if woken.is_some() || !job.words {
+                    let words = String::new();
+                    return Ok(Text { words, woken });
+                }
+                let heard = hear_wake(&chosen.wake_words, chosen.sensitivity, |hint| {
                     app::wake_recognizer(&state, hint)?(wav.clone(), true)
                 });
+                return heard.map(Text::from);
             }
             if request.is_none() {
                 request = Some(app::request_recognizer(&state)?);
             }
-            request.as_ref().ok_or("Recognition failed")?(wav, false)
+            let recognize = request.as_ref().ok_or("Recognition failed")?;
+            recognize(wav, false).map(Text::from)
         });
         if let Err(error) = &text {
             log::error("computer use", error);
@@ -288,14 +351,18 @@ fn recognize(app: &AppHandle, work: &Receiver<Work>, notes: &Sender<Note>) {
     }
 }
 
-/// Takes Escape until the result is dropped. Registering waits for the main thread, so another
-/// thread does it.
+/// Takes Escape until the result is dropped, and says in the widget when another app has it.
+/// Registering waits for the main thread, so another thread does it.
 pub fn hold_escape(app: &AppHandle) -> Sender<()> {
     let (hold, wait) = channel();
     let app = app.clone();
     std::thread::spawn(move || {
         let computer = app.state::<Computer>();
-        let _taken = Escape::take(&computer.escape, NativeRegistry::find(&app));
+        let taken = Escape::take(&computer.escape, NativeRegistry::find(&app));
+        if taken.is_none() {
+            log::warn("computer use", "Another app uses Esc as a shortcut");
+            computer.note(Note::Escape);
+        }
         let _ = wait.recv();
     });
     hold
@@ -313,11 +380,61 @@ struct Conch {
     apps: Vec<String>,
     /// Whether this request already opened an app or tried to.
     opened: bool,
+    /// The withdrawals when the user began to speak, so a later one calls the request off.
+    withdrawals: u64,
+    /// The last reading of the unfinished request, and what the assistant has of it.
+    read: String,
+    sent: String,
 }
 impl Conch {
-    fn early(&self) -> bool {
+    fn early(&self) -> Early {
         let state = self.app.state::<AppState>();
         state.inner.locked().settings.computer_use.early
+    }
+    fn working(&self) -> bool {
+        let computer = self.app.state::<Computer>();
+        computer.board.locked().state == super::Progress::Working
+    }
+    fn warm(&self, app: Option<String>) {
+        let order = Order::Warm {
+            app,
+            withdrawals: self.withdrawals,
+        };
+        let _ = self.app.state::<Computer>().order(order);
+    }
+    /// Sends words that the user has spoken. They count only while nothing has called them off.
+    fn submit(&self, words: &str, said: Said) {
+        let computer = self.app.state::<Computer>();
+        match computer.place(words, said, Some(self.withdrawals)) {
+            Ok(board) => {
+                super::show(&self.app, &board);
+                widget::reveal(&self.app);
+            }
+            Err(error) if said != Said::Unfinished => log::info("computer use", &error),
+            Err(_) => {}
+        }
+    }
+    /// Does what is possible before the request is finished, whose words so far are `words`.
+    fn begin(&mut self, words: &str) {
+        let early = self.early();
+        if early == Early::Nothing || words.is_empty() {
+            return;
+        }
+        if early == Early::Act {
+            let certain = settled(&self.read, words).to_string();
+            if worth(&certain, &self.sent) && !self.working() {
+                self.submit(&certain, Said::Unfinished);
+                self.sent = certain;
+            }
+            self.read = words.into();
+        } else if !self.opened
+            && let Some(name) = named_app(words, &self.apps)
+        {
+            self.opened = true;
+            if !self.working() {
+                self.warm(Some(name.into()));
+            }
+        }
     }
 }
 impl Room for Conch {
@@ -327,7 +444,7 @@ impl Room for Conch {
             let board = computer.board.locked();
             (
                 board.state == super::Progress::Working,
-                board.question.is_some(),
+                board.question.as_ref().map(|question| question.number),
             )
         };
         let state = self.app.state::<AppState>();
@@ -369,51 +486,53 @@ impl Room for Conch {
             Act::Speaking(true) => {
                 computer.control.speaking(true);
                 computer.hush();
+                self.withdrawals = computer.control.withdrawals();
                 self.opened = false;
+                (self.read, self.sent) = (String::new(), String::new());
                 self.escape = Some(hold_escape(&self.app));
-                let working = computer.board.locked().state == super::Progress::Working;
-                if self.early() && !working {
-                    let _ = computer.order(Order::Warm { app: None });
+                if self.early() != Early::Nothing && !self.working() {
+                    self.warm(None);
                 }
                 if self.open {
                     let _ = self.work.send(Work::Begin);
                 }
             }
             Act::Speaking(false) => {
+                if let Some(board) = computer.drop_unfinished() {
+                    super::show(&self.app, &board);
+                }
                 computer.control.speaking(false);
                 self.escape = None;
             }
-            Act::Submit(request) => match computer.submit(&request) {
-                Ok(board) => {
-                    super::show(&self.app, &board);
-                    widget::reveal(&self.app);
-                }
-                Err(error) => log::error("computer use", &error),
-            },
-            Act::Stop => super::stop(&self.app),
-            Act::Refuse => {
-                let question = computer.board.locked().question.as_ref().map(|q| q.number);
-                if let Some(question) = question {
-                    computer.control.answer(question, false);
-                }
+            Act::Judge(number, words) => {
+                let before = computer.last.locked().clone();
+                let notes = self.notes.clone();
+                std::thread::spawn(move || {
+                    let verdict = judge::ask(&words, &before);
+                    let _ = notes.send(Note::Judged(number, verdict));
+                });
             }
+            Act::Submit { words, overheard } => {
+                let said = if overheard {
+                    Said::Overheard
+                } else {
+                    Said::Whole
+                };
+                self.submit(&words, said);
+            }
+            Act::Stop => super::stop(&self.app),
+            Act::Refuse(question) => computer.control.answer(question, false),
             Act::Reveal => widget::reveal(&self.app),
-            Act::Widget => super::toggle(&self.app),
+            Act::Focus => widget::open(&self.app),
+            Act::Hide => super::hide(&self.app),
         }
     }
     fn show(&mut self, sight: &Sight) {
         let computer = self.app.state::<Computer>();
         *computer.sight.locked() = sight.clone();
         let _ = self.app.emit("computer-voice", sight);
-        if !self.opened
-            && let Some(name) = named_app(&sight.words, &self.apps)
-        {
-            self.opened = true;
-            let working = computer.board.locked().state == super::Progress::Working;
-            if self.early() && !working {
-                let app = Some(name.to_string());
-                let _ = computer.order(Order::Warm { app });
-            }
+        if sight.state == State::Listening {
+            self.begin(&sight.words);
         }
     }
 }
@@ -477,6 +596,9 @@ pub fn start(app: &AppHandle, notes: Sender<Note>, inbox: Receiver<Note>) {
         escape: None,
         apps: vec![],
         opened: false,
+        withdrawals: 0,
+        read: String::new(),
+        sent: String::new(),
     };
     std::thread::spawn(move || {
         room.apps = installed_apps();

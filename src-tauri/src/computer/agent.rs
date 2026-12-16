@@ -6,10 +6,11 @@ use super::{
     safety::{self, Frame, Rules, Scene, Verdict},
 };
 use crate::lock::Locked;
+use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const ROUNDS: usize = 30;
@@ -20,6 +21,21 @@ const CHUNK: usize = 12;
 /// The longest label of a mark.
 const LABEL: usize = 80;
 
+/// How much of a request the user has said, and to whom.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Said {
+    #[default]
+    Whole,
+    /// A microphone that stays open heard it without a wake word, so it can be meant for someone else.
+    Overheard,
+    /// The user still speaks. Only what is easy to undo happens until they have finished.
+    Unfinished,
+}
+/// What can happen before the user has finished. Each still needs to be one that Conch would
+/// not ask about.
+const EARLY: [&str; 6] = ["open", "window", "press", "scroll", "look", "wait"];
+const LATER: &str = "the user has not finished speaking, so wait for the whole request";
+
 /// What the user wants right now. The widget changes it while the agent works.
 #[derive(Default)]
 pub struct Control {
@@ -27,9 +43,15 @@ pub struct Control {
     epoch: AtomicU64,
     drafting: AtomicBool,
     speaking: AtomicBool,
+    /// Whether the request that runs was sent while the user still speaks, so their speech does
+    /// not hold it up.
+    early: AtomicBool,
     /// The epoch that the last stop made, or 0 when the request after it has begun. A stop ends
     /// the requests before it, while a new message only redirects them.
     ended: AtomicU64,
+    /// How often the user called off what was no request yet: words that are still spoken or
+    /// recognized, and what Conch prepares for them.
+    withdrawn: AtomicU64,
     asked: Mutex<Asked>,
 }
 /// The question on the widget. It takes one answer, so a later click cannot overrule a no.
@@ -49,11 +71,22 @@ impl Control {
         self.ended.store(self.epoch.load(SeqCst) + 1, SeqCst);
         self.interrupt();
     }
+    /// Calls off everything that was spoken or prepared until now.
+    pub fn withdraw(&self) {
+        self.withdrawn.fetch_add(1, SeqCst);
+    }
+    /// What to compare later to see whether the user called it off.
+    pub fn withdrawals(&self) -> u64 {
+        self.withdrawn.load(SeqCst)
+    }
     pub fn drafting(&self, yes: bool) {
         self.drafting.store(yes, SeqCst);
     }
     pub fn speaking(&self, yes: bool) {
         self.speaking.store(yes, SeqCst);
+    }
+    pub fn early(&self, yes: bool) {
+        self.early.store(yes, SeqCst);
     }
     pub fn answer(&self, question: u64, yes: bool) {
         let mut asked = self.asked.locked();
@@ -88,6 +121,8 @@ pub enum Event {
     Asked(u64),
     Say(String),
     Failed(String),
+    /// The words were meant for someone else, so the request ends without a trace.
+    Ignored,
     /// A request ended. `latest` is false when a newer one replaced it.
     Idle {
         latest: bool,
@@ -172,10 +207,13 @@ pub struct Agent<D: Desktop, B: Brain> {
     /// What an interrupted task had already done, for the next message.
     undelivered: Vec<String>,
     interrupted: bool,
+    /// Whether the last request was an unfinished one, which the next one completes.
+    begun: bool,
 }
 
 #[derive(Debug, PartialEq)]
 enum Next {
+    Ignored,
     Continue,
     Look {
         image: bool,
@@ -185,6 +223,9 @@ enum Next {
     /// The user said no, which ends the request.
     Denied,
 }
+
+const INTERRUPTION: &str =
+    "The user interrupted the previous task or said no to it. It stopped after:\n";
 
 /// The local day and time, such as "Tuesday, December 15 2026, 19:08".
 #[cfg(unix)]
@@ -216,7 +257,7 @@ fn quoted(text: &str) -> String {
 fn held(control: &Control, host: &Host) -> Option<Phase> {
     if control.drafting.load(SeqCst) {
         Some(Phase::Typing)
-    } else if control.speaking.load(SeqCst) {
+    } else if control.speaking.load(SeqCst) && !control.early.load(SeqCst) {
         Some(Phase::Speaking)
     } else {
         (host.dictating)().then_some(Phase::Dictating)
@@ -271,20 +312,30 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             known: vec![],
             undelivered: vec![],
             interrupted: false,
+            begun: false,
         }
     }
     fn tell(&self, event: Event) {
         (self.host.report)(event);
     }
     /// Gets ready while the user still speaks, so the request that comes is answered sooner.
-    /// `app` is an application that the request already names. Nothing else is touched.
-    pub fn warm(&mut self, app: Option<&str>) {
+    /// `app` is an application that the request already names. Nothing else is touched. Each
+    /// part begins only while `wanted` says yes.
+    pub fn warm(&mut self, app: Option<&str>, wanted: &dyn Fn() -> bool) {
+        if !wanted() {
+            return;
+        }
         self.brain.warm();
-        let rules = (self.host.rules)();
+        if !wanted() {
+            return;
+        }
         if let Some(app) = app
-            && rules.access(app) == safety::Access::Sensitive
+            && (self.host.rules)().access(app) == safety::Access::Sensitive
         {
             let _ = self.desktop.open_app(app);
+        }
+        if !wanted() {
+            return;
         }
         // A browser builds its list of elements only after the first reading, which is slow.
         let front = self
@@ -293,7 +344,8 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             .unwrap_or_default()
             .into_iter()
             .next();
-        if let Some(front) = front.filter(|front| !rules.blocked(&front.app)) {
+        let rules = (self.host.rules)();
+        if let Some(front) = front.filter(|front| !rules.blocked(&front.app) && wanted()) {
             let _ = self.desktop.view(&front, false, "conch");
         }
     }
@@ -303,14 +355,14 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         self.desktop.rest();
         self.target = None;
         self.undelivered.clear();
-        self.interrupted = false;
+        (self.interrupted, self.begun) = (false, false);
     }
 
-    pub fn run(&mut self, request: &str, epoch: u64) {
+    pub fn run(&mut self, request: &str, epoch: u64, said: Said) {
         if !self.control.current(epoch) {
             // A newer message came first, so the model gets these words with it. After a stop
             // it never does.
-            if self.control.ended.load(SeqCst) <= epoch {
+            if self.control.ended.load(SeqCst) <= epoch && said != Said::Unfinished {
                 self.undelivered
                     .push(format!("The user wrote, then interrupted: {request}"));
                 self.interrupted = true;
@@ -318,12 +370,22 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             self.idle(epoch);
             return;
         }
-        let _ = (self.host.point)(None);
+        // Words for someone else leave the circles alone.
+        if said != Said::Overheard {
+            let _ = (self.host.point)(None);
+        }
         let mut note = String::new();
-        if std::mem::take(&mut self.interrupted) {
-            note.push_str(
-                "The user interrupted the previous task or said no to it. It stopped after:\n",
-            );
+        let begun = std::mem::take(&mut self.begun);
+        let stopped = self.control.ended.swap(0, SeqCst) > 0;
+        if begun && !stopped {
+            let done = std::mem::take(&mut self.undelivered);
+            if !done.is_empty() {
+                note.push_str("While the user was still speaking you did this:\n");
+                note.push_str(&done.join("\n"));
+                note.push('\n');
+            }
+        } else if std::mem::take(&mut self.interrupted) {
+            note.push_str(INTERRUPTION);
             let done = std::mem::take(&mut self.undelivered);
             note.push_str(&if done.is_empty() {
                 "nothing".into()
@@ -334,14 +396,33 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         } else {
             self.target = None;
         }
-        if self.control.ended.swap(0, SeqCst) > 0 {
+        if stopped {
             self.target = None;
+            self.undelivered.clear();
         }
         if let Some(now) = now() {
             note.push_str(&format!("Now: {now}\n"));
         }
-        note.push_str(&format!("User: {request}"));
-        match self.work(note, request, epoch) {
+        let who = match said {
+            Said::Whole => "User",
+            Said::Overheard => "Overheard",
+            Said::Unfinished => "Speaking",
+        };
+        note.push_str(&format!("{who}: {request}"));
+        let outcome = self.work(note, request, epoch, said);
+        if said == Said::Unfinished {
+            self.begun = true;
+            if let Err(error) = outcome {
+                self.tell(Event::Failed(error));
+            }
+            self.idle(epoch);
+            return;
+        }
+        match outcome {
+            Ok(Next::Ignored) => {
+                self.tell(Event::Ignored);
+                return;
+            }
             Ok(Next::Stopped) => self.interrupted = true,
             Ok(Next::Denied) => {
                 self.interrupted = true;
@@ -357,8 +438,16 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         self.tell(Event::Idle { latest });
     }
 
-    fn work(&mut self, mut note: String, request: &str, epoch: u64) -> Result<Next, String> {
+    fn work(
+        &mut self,
+        mut note: String,
+        request: &str,
+        epoch: u64,
+        said: Said,
+    ) -> Result<Next, String> {
         let mut image = false;
+        // A task that was interrupted goes on when the words were not for it.
+        let task = note.contains(INTERRUPTION);
         for _ in 0..ROUNDS {
             // Nothing is read or sent while the user types or dictates.
             if clear(&self.control, &self.host, epoch).is_none() {
@@ -402,6 +491,8 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     acted: false,
                     request,
                     epoch,
+                    said,
+                    task,
                 };
                 let mut reader = Reader {
                     hands,
@@ -410,18 +501,26 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                 };
                 brain.turn(message, &mut reader)
             };
-            self.undelivered = results.clone();
+            if said == Said::Unfinished {
+                // The next message has to name everything that happened before it.
+                self.undelivered.extend(results.iter().cloned());
+            } else {
+                self.undelivered = results.clone();
+            }
             if !self.control.current(epoch) {
                 return Ok(Next::Stopped);
             }
             outcome?;
             match next {
                 Next::Done => {
-                    self.undelivered.clear();
+                    if said != Said::Unfinished {
+                        self.undelivered.clear();
+                    }
                     return Ok(Next::Done);
                 }
                 Next::Stopped => return Ok(Next::Stopped),
                 Next::Denied => return Ok(Next::Denied),
+                Next::Ignored => return Ok(Next::Ignored),
                 Next::Look { image: picture } => image = picture,
                 Next::Continue => image = false,
             }
@@ -433,6 +532,9 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     results.join("\n")
                 }
             );
+        }
+        if said == Said::Unfinished {
+            return Ok(Next::Done);
         }
         self.tell(Event::Say(
             "I stopped because this was taking too many steps.".into(),
@@ -519,14 +621,29 @@ impl<D: Desktop> Follow for Reader<'_, D> {
         *self.next == Next::Continue
     }
     fn ask(&mut self, step: &str) -> bool {
+        if self.hands.said == Said::Unfinished {
+            self.results.push(format!("NOT DONE: {LATER}"));
+            *self.next = Next::Done;
+            return false;
+        }
         let reason = "act outside of this Mac or of Conch";
-        let yes = self.hands.confirm(step, reason, false) == Ok(true);
+        let answer = self.hands.confirm(step, reason, false);
+        let yes = answer == Ok(true);
         let state = if yes {
             StepState::Done
         } else {
             StepState::Stopped
         };
         self.hands.step(step, state);
+        *self.next = match answer {
+            Ok(true) => Next::Continue,
+            Ok(false) if !self.hands.alive() => Next::Stopped,
+            Ok(false) => self.hands.denied(step),
+            Err(problem) => {
+                self.results.push(format!("NOT DONE: {problem}"));
+                Next::Look { image: false }
+            }
+        };
         yes
     }
     fn uses(&mut self, tool: &str) {
@@ -549,6 +666,9 @@ struct Hands<'a, D: Desktop> {
     acted: bool,
     request: &'a str,
     epoch: u64,
+    said: Said,
+    /// Whether the request interrupted a task.
+    task: bool,
 }
 impl<D: Desktop> Hands<'_, D> {
     fn tell(&self, event: Event) {
@@ -568,6 +688,10 @@ impl<D: Desktop> Hands<'_, D> {
         };
         self.step(text, state);
     }
+    fn denied(&self, step: &str) -> Next {
+        self.tell(Event::Say(format!("Not done: {step}")));
+        Next::Denied
+    }
     fn alive(&self) -> bool {
         self.control.current(self.epoch)
     }
@@ -584,7 +708,19 @@ impl<D: Desktop> Hands<'_, D> {
         };
         let kind = action["do"].as_str().unwrap_or_default().to_string();
         let text = |key: &str| action[key].as_str().unwrap_or_default().to_string();
+        let early = self.said == Said::Unfinished;
         match kind.as_str() {
+            // The words for the user come with the whole request.
+            "say" if early => return Next::Continue,
+            "done" | "wait" if early => return Next::Done,
+            "ignore" if !self.task => return Next::Ignored,
+            "ignore" => {
+                results.push(
+                    "NOT DONE ignore: the task you were doing is not finished. Go on with it"
+                        .into(),
+                );
+                return Next::Look { image: false };
+            }
             "say" => {
                 self.tell(Event::Say(text("text")));
                 return Next::Continue;
@@ -613,8 +749,12 @@ impl<D: Desktop> Hands<'_, D> {
             result("NOT DONE", PAUSED);
             return Next::Look { image: false };
         }
+        if early && !EARLY.contains(&&*kind) {
+            result("NOT DONE", LATER);
+            return Next::Done;
+        }
         let rules = (self.host.rules)();
-        let elsewhere = matches!(kind.as_str(), "open" | "window");
+        let elsewhere = matches!(kind.as_str(), "open" | "window" | "media");
         if self.stale
             && !elsewhere
             && let Err(error) = self.refresh(&rules)
@@ -673,13 +813,16 @@ impl<D: Desktop> Hands<'_, D> {
                 result("REFUSED", &reason);
                 return Next::Look { image: false };
             }
+            Verdict::Ask(_) if early => {
+                result("NOT DONE", LATER);
+                return Next::Done;
+            }
             Verdict::Ask(reason) => match self.confirm(&step, &reason, !elsewhere) {
                 Ok(true) => {}
                 Ok(false) if !self.alive() => return Next::Stopped,
                 Ok(false) => {
                     result("NOT DONE", "the user said no");
-                    self.tell(Event::Say(format!("Not done: {step}")));
-                    return Next::Denied;
+                    return self.denied(&step);
                 }
                 Err(problem) => {
                     self.fail(&step);
@@ -789,7 +932,8 @@ impl<D: Desktop> Hands<'_, D> {
                     .into(),
             );
         }
-        Ok(true)
+        // A stop can have come during the wait or the comparison.
+        Ok(self.alive())
     }
 
     /// What the target shows now, or nothing for an action elsewhere.
@@ -825,6 +969,12 @@ impl<D: Desktop> Hands<'_, D> {
                 .ok_or("no such window")?;
             *self.target = Some(window);
             return Ok("ok".into());
+        }
+        if kind == "media" {
+            self.ready(rules)?;
+            return self
+                .desktop
+                .media(action["action"].as_str().unwrap_or_default());
         }
         let window = self.target.clone().ok_or("no window is open")?;
         let (control, host, epoch) = (self.control, self.host, self.epoch);
@@ -966,6 +1116,20 @@ impl<D: Desktop> Hands<'_, D> {
     }
 }
 
+/// `text` of a window that can play something, without what changes by itself meanwhile: the
+/// position, the memory that a tab uses, and whether it is heard.
+fn still(text: &str) -> String {
+    static MOVING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r#"^AX(?:Slider|ProgressIndicator|ValueIndicator|LevelIndicator)\b.*$"#,
+            r#"|(?:= |^)"-?\d{1,2}(?::\d{2}){1,2}(?: (?:/|of) \d{1,2}(?::\d{2}){1,2})?""#,
+            r"| - Audio (?:playing|muted)| - (?:High m|M)emory usage - [\d.,]+ [KMG]B",
+        ))
+        .unwrap()
+    });
+    MOVING.replace_all(text, "").into_owned()
+}
+
 /// What a window shows, without the parts that differ between two readings of the same thing.
 #[derive(Clone, Default, PartialEq)]
 struct Print {
@@ -979,11 +1143,14 @@ impl Print {
     fn of(window: &Window, view: &View) -> Self {
         let rows = view.rows.iter();
         let contents = view.tree.lines();
+        let plays = view.rows.iter().any(|row| row.role == "AXSlider");
+        let still = |text: &str| -> String { if plays { still(text) } else { text.into() } };
         Self {
             app: window.app.clone(),
-            title: window.title.clone(),
+            title: still(&window.title),
             contents: contents
                 .map(|line| line.split_once("] ").map_or(line, |(_, rest)| rest))
+                .map(still)
                 .collect::<Vec<_>>()
                 .join("\n"),
             fields: rows
@@ -1021,6 +1188,12 @@ fn describe(action: &Value, name: Option<&str>) -> String {
         ),
         "menu" => format!("Choose {}", list(action, "path").join(" > ")),
         "scroll" => format!("Scroll {}", word("direction")),
+        "media" => match word("action") {
+            "next" => "Skip to the next one".into(),
+            "previous" => "Go back to the one before".into(),
+            "play" => "Play".into(),
+            _ => "Pause".into(),
+        },
         "point" if name.is_empty() => format!("Point at {}", word("text")),
         "point" => format!("Point at {name}"),
         other => other.to_string(),

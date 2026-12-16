@@ -46,6 +46,13 @@ pub fn open(app: &AppHandle) {
 pub fn reveal(app: &AppHandle) {
     with_panel(app, |panel| native::show(panel, false));
 }
+/// Gives the keyboard to the app in front for good.
+pub fn release(app: &AppHandle) {
+    with_panel(app, |panel| {
+        LENT.store(false, SeqCst);
+        native::yield_keyboard(panel);
+    });
+}
 /// Takes the keyboard from the widget, so keys reach the app in front, or gives it back. It
 /// returns whether that is done after a wait for the main thread, so the caller may not hold a
 /// lock that the main thread takes.

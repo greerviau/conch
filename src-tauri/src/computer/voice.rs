@@ -3,32 +3,21 @@
 
 use super::phrase::{self, Phrase, Sensitivity, Word};
 use crate::chunk::{Chunker, FRAME, RATE, frame_energy, settle_threshold};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-/// How the user speaks to computer use.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Listening {
-    /// While the shortcut is held.
-    #[default]
-    PushToTalk,
-    /// From one press of the shortcut to the next.
-    Toggle,
-    /// After a wake word.
-    OpenMic,
-}
-
-/// A press shorter than this opens the widget for typing.
+/// A shorter press starts a request that ends with silence. A longer one ends it on release.
 pub const TAP: Duration = Duration::from_millis(250);
 const fn samples(milliseconds: usize) -> usize {
     RATE * milliseconds / 1000
 }
-/// Silence that ends a request in open mic.
+/// Silence that ends a request, and one that the judge calls unfinished.
 const END: usize = samples(900);
-/// Silence that ends a stretch of speech while Conch waits for a wake word.
+const LONG_END: usize = samples(2500);
+/// Silence that ends a stretch of speech while Conch waits for a wake word, and a word that
+/// is for Conch itself.
 const BREAK: usize = samples(350);
 /// Silence after which the words so far are recognized at once.
 const PAUSE: usize = samples(300);
@@ -37,59 +26,106 @@ const REFRESH: usize = samples(600);
 /// How much of a stretch of speech is checked for a wake word, in turn.
 const CHECKS: [usize; 3] = [samples(1300), samples(2400), samples(3600)];
 /// The audio kept from before a stretch of speech was noticed.
-const LEAD: usize = samples(250);
-/// How much audio Conch keeps while it waits for a wake word.
+const LEAD: usize = 12 * FRAME;
+/// The audio that still belongs to a request after the user ended it by hand.
+const TAIL: usize = samples(160);
+/// How much audio Conch keeps while nobody speaks to it.
 const AIR: usize = samples(8000);
-/// How long Conch waits for a request after the wake word alone, and after an answer.
-const PATIENCE: usize = samples(5000);
-const FOLLOW_UP: usize = samples(10_000);
+/// How far a recognizer can fall behind before Conch gives up on what it was asked.
+const BEHIND: usize = samples(30_000);
+/// The longest request.
+const LONGEST: usize = samples(180_000);
+/// How long Conch waits for a request after the shortcut or the wake word.
+const PATIENCE: usize = samples(8000);
+/// A wake word model answers at about the end of the wake word. What follows this is the request.
+const WOKEN: usize = samples(100);
 /// Frames of speech that count as speech and not as a click.
 const SPEECH: usize = 5;
 
+/// From which probability on words are meant for Conch, and a request is finished. Below the last
+/// one it is not.
+const MEANT: f32 = 0.6;
+const FINISHED: f32 = 0.5;
+const UNFINISHED: f32 = 0.1;
+const UNHEARD: &str = "Conch heard no words. Try again.";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Options {
-    pub mode: Listening,
+    /// Whether the microphone stays on for more requests until the widget closes.
+    pub keep_open: bool,
+    /// Whether a wake word starts a request.
+    pub wake: bool,
     pub phrases: Vec<Phrase>,
+    /// What wake word models listen for. The request leaves these words out too.
+    pub named: Vec<Phrase>,
     pub sensitivity: Sensitivity,
-    /// Whether a request after an answer needs no wake word.
-    pub follow_up: bool,
     /// The wake word that the widget names.
-    pub wake: String,
+    pub name: String,
+    /// Whether someone judges what is meant for Conch and when a request is finished.
+    pub judge: bool,
+}
+/// How likely it is that words are meant for Conch, and that they are a whole request.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Verdict {
+    pub meant: f32,
+    pub finished: f32,
 }
 /// What to do next.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Microphone(bool),
     Recognize(Job),
+    /// Asks for a verdict on the words so far.
+    Judge(u64, String),
     /// Whether the user is speaking a request, so a running one waits.
     Speaking(bool),
-    Submit(String),
+    Submit {
+        words: String,
+        /// Whether a microphone that stays open heard it without a wake word, so it can be meant for someone else.
+        overheard: bool,
+    },
     /// Ends the request that runs.
     Stop,
-    /// Says no to the question on the widget.
-    Refuse,
+    /// Says no to the question with this number.
+    Refuse(u64),
     /// Shows the widget.
     Reveal,
-    /// Opens the widget for typing, or hides it.
-    Widget,
+    /// Shows the widget with the cursor in it.
+    Focus,
+    Hide,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
     pub number: u64,
-    /// Whether it looks only for a wake word, which a small model does.
+    /// Whether it looks only for a wake word.
     pub wake: bool,
+    /// Whether the words count too. A wake word model needs none.
+    pub words: bool,
     pub audio: Vec<f32>,
+}
+/// What a recognizer heard.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Text {
+    pub words: String,
+    /// Where a wake word model found its wake word to end, in samples.
+    pub woken: Option<usize>,
+}
+impl From<String> for Text {
+    fn from(words: String) -> Self {
+        Self { words, woken: None }
+    }
 }
 /// What the widget shows of the listening.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Sight {
-    pub mode: Listening,
     pub state: State,
+    /// Whether the microphone stays open, also while it is muted.
+    pub open: bool,
     /// The request so far.
     pub words: String,
     /// Why what was said had no effect.
     pub notice: String,
-    /// A wake word to say.
+    /// The wake word to say, when one works.
     pub wake: String,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -99,30 +135,84 @@ pub enum State {
     Off,
     /// The microphone is on and Conch waits for a wake word.
     Waiting,
-    /// An answer was given, and a request can follow without a wake word.
-    FollowUp,
+    /// The microphone stays open, and nobody speaks.
+    Live,
     Listening,
     /// The user has finished, and the last words are being recognized.
     Finishing,
+    /// Nothing that is said reaches the assistant until the user ends this.
     Muted,
 }
 
 /// Why the user is heard.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum By {
-    /// The shortcut or the button. They also end it.
+    /// The shortcut or the button.
     Hand,
     Wake,
-    /// An answer, after which no wake word is needed for a while.
-    Answer,
+    /// A microphone that stays open, which needs neither.
+    Live,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stage {
     Open,
-    /// The microphone was told to stop, and its last audio is still to come.
+    /// The user ended it, and its last audio is still to come.
     Draining,
     Closed,
 }
+
+/// Audio with the level of each of its frames.
+#[derive(Default)]
+struct Heard {
+    audio: Vec<f32>,
+    levels: Vec<f32>,
+}
+impl Heard {
+    fn push(&mut self, samples: &[f32]) {
+        self.audio.extend_from_slice(samples);
+        let known = self.levels.len() * FRAME;
+        self.levels.extend(frame_energy(&self.audio[known..]));
+    }
+    /// Drops the first `frames`.
+    fn forget(&mut self, frames: usize) {
+        self.levels.drain(..frames);
+        self.audio.drain(..frames * FRAME);
+    }
+    /// The frames of speech between `from` and `to`, in samples, and the samples of silence
+    /// before `to`. A silence that cannot be told from speech yet counts as none.
+    fn speech(&self, from: usize, to: usize) -> (usize, usize) {
+        let levels = &self.levels[..(to / FRAME).min(self.levels.len())];
+        let Some(threshold) = threshold(levels) else {
+            return (0, 0);
+        };
+        let after = &levels[(from / FRAME).min(levels.len())..];
+        let loud = after.iter().filter(|level| **level >= threshold).count();
+        let last = levels.iter().rposition(|level| *level >= threshold);
+        let silence = levels.len() - last.map_or(0, |last| last + 1);
+        (loud, silence * FRAME)
+    }
+    /// Where the first silence after `from` has lasted for `long`, with speech before it.
+    fn gap(&self, from: usize, long: usize) -> Option<usize> {
+        let threshold = threshold(&self.levels)?;
+        let (mut loud, mut silent) = (0, 0);
+        for (index, level) in self.levels.iter().enumerate().skip(from / FRAME) {
+            if *level >= threshold {
+                (loud, silent) = (loud + 1, 0);
+            } else {
+                silent += 1;
+            }
+            if loud >= SPEECH && silent * FRAME >= long {
+                return Some((index + 1) * FRAME);
+            }
+        }
+        None
+    }
+}
+/// The level that separates speech from silence. Old audio says nothing about the noise now.
+fn threshold(levels: &[f32]) -> Option<f32> {
+    settle_threshold(&levels[levels.len().saturating_sub(500)..])
+}
+
 /// A recognition of a request that runs.
 struct Pending {
     number: u64,
@@ -134,7 +224,12 @@ struct Pending {
 struct Talk {
     by: By,
     stage: Stage,
-    audio: Vec<f32>,
+    heard: Heard,
+    /// Where the request ends, once that is known. What is said after it belongs to something
+    /// else, however long the recognizer takes.
+    gap: Option<usize>,
+    /// The audio before this holds no request, only the wake word or a noise.
+    idle: usize,
     chunker: Chunker,
     /// Finished parts that wait for recognition.
     parts: VecDeque<Range<usize>>,
@@ -144,28 +239,62 @@ struct Talk {
     /// The text of the open part, and where the audio it covers ends.
     latest: Option<(String, usize)>,
     pending: Option<Pending>,
+    /// The words that are judged now, and the latest ones that were. No verdict means that none
+    /// could be had.
+    judging: Option<(u64, String)>,
+    judged: Option<(String, Option<Verdict>)>,
+    /// The silence that ends the request.
+    patience: usize,
     /// Whether the running request was told to wait.
     told: bool,
+    /// The question that was open when the user began.
+    asking: Option<u64>,
 }
 impl Talk {
-    fn new(by: By, audio: Vec<f32>) -> Self {
+    fn new(by: By, asking: Option<u64>, audio: &[f32]) -> Self {
+        let mut heard = Heard::default();
+        heard.push(audio);
         Self {
             by,
             stage: Stage::Open,
-            audio,
+            heard,
+            gap: None,
+            idle: 0,
             chunker: Chunker::default(),
             parts: VecDeque::new(),
             open: 0,
             done: vec![],
             latest: None,
             pending: None,
+            judging: None,
+            judged: None,
+            patience: END,
             told: false,
+            asking,
         }
     }
-    /// Frames of speech after `from`, and the silence at the end, in samples. A silence that
-    /// cannot be told from speech yet counts as none.
-    fn speech(&self, from: usize) -> (usize, usize) {
-        speech(&self.audio, from)
+    /// Where the request ends as far as that is known.
+    fn end(&self) -> usize {
+        let length = self.heard.audio.len();
+        self.gap.map_or(length, |gap| gap.min(length))
+    }
+    /// The frames of speech that were not recognized yet, and the silence after them.
+    fn fresh(&self) -> (usize, usize) {
+        let covered = self.latest.as_ref().map_or(self.open, |(_, to)| *to);
+        self.heard.speech(covered, self.end())
+    }
+    /// Whether the text covers everything that was said.
+    fn whole(&self) -> bool {
+        self.pending.is_none() && self.parts.is_empty() && self.fresh().0 < SPEECH
+    }
+    /// The verdict on `words`, once there is one.
+    fn verdict(&self, words: &str) -> Option<Option<Verdict>> {
+        let judged = self.judged.as_ref().filter(|(judged, _)| judged == words);
+        judged.map(|(_, verdict)| *verdict)
+    }
+    /// Whether anything was said that can be a request.
+    fn begun(&self) -> bool {
+        self.heard.speech(self.idle, self.end()).0 >= SPEECH
     }
     fn words(&self) -> String {
         let latest = self.latest.iter().map(|(text, _)| text);
@@ -173,40 +302,41 @@ impl Talk {
         parts.join(" ").trim().to_string()
     }
 }
-/// The frames of speech in `audio` after `from`, and the samples of silence at its end.
-fn speech(audio: &[f32], from: usize) -> (usize, usize) {
-    let energy = frame_energy(audio);
-    // Old audio says nothing about the noise now.
-    let recent = &energy[energy.len().saturating_sub(500)..];
-    let Some(threshold) = settle_threshold(recent) else {
-        return (0, 0);
-    };
-    let after = &energy[(from / FRAME).min(energy.len())..];
-    let loud = after.iter().filter(|level| **level >= threshold).count();
-    let last = energy.iter().rposition(|level| *level >= threshold);
-    let silence = energy.len() - last.map_or(0, |last| last + 1);
-    (loud, silence * FRAME)
-}
 
-/// What was said while Conch waits for a wake word.
+/// What was said while Conch waits for a wake word. A recognition stops the look at the audio,
+/// which goes on at the same place afterwards.
 #[derive(Default)]
 struct Air {
-    audio: Vec<f32>,
-    /// Where the current stretch of speech starts, with its lead.
+    heard: Heard,
+    /// How many frames were looked at.
+    seen: usize,
+    /// The frame at which the current stretch of speech starts, with its lead.
     start: Option<usize>,
+    /// The question that was open then.
+    asking: Option<u64>,
     /// How many of `CHECKS` were made.
     checks: usize,
-    /// Whether the stretch has ended or is no request.
-    over: bool,
     /// The number of the running recognition, and whether it covers the whole stretch.
     pending: Option<(u64, bool)>,
+}
+impl Air {
+    /// Drops the first `frames`.
+    fn forget(&mut self, frames: usize) {
+        self.heard.forget(frames);
+        self.seen -= frames;
+        self.start = self.start.map(|start| start.saturating_sub(frames));
+    }
+    /// Waits for the next stretch of speech.
+    fn next(&mut self) {
+        self.forget(self.seen.saturating_sub(LEAD / FRAME));
+        (self.start, self.checks) = (None, 0);
+    }
 }
 
 #[derive(Default)]
 enum Mind {
     #[default]
     Off,
-    Muted,
     Waiting(Air),
     Talking(Box<Talk>),
 }
@@ -215,123 +345,148 @@ pub struct Voice {
     options: Options,
     mind: Mind,
     numbers: u64,
-    /// When the shortcut went down, until the press counts as held.
+    /// Whether the microphone is on.
+    microphone: bool,
+    /// Whether the microphone stays open after the request, until the widget closes.
+    live: bool,
+    muted: bool,
+    /// When the shortcut went down, until it comes up.
     pressed: Option<Instant>,
     notice: String,
     /// Whether a request runs or Conch speaks.
     busy: bool,
-    /// Whether a question waits for an answer.
-    asking: bool,
+    /// The number of the question that waits for an answer.
+    asking: Option<u64>,
 }
 
 impl Voice {
     /// Uses `options` from now on. Returns what that changes about the microphone.
     pub fn configure(&mut self, options: Options) -> Vec<Act> {
-        if self.options == options {
+        let before = std::mem::replace(&mut self.options, options);
+        if (before.keep_open, before.wake) == (self.options.keep_open, self.options.wake) {
             return vec![];
         }
-        let mode = std::mem::replace(&mut self.options, options).mode;
-        if mode == self.options.mode && !matches!(self.mind, Mind::Off) {
-            return vec![];
-        }
-        let mut acts = self.off();
-        self.rest(&mut acts);
-        acts
+        self.live &= self.options.keep_open;
+        self.muted &= self.live;
+        self.over()
     }
     /// Stops listening until `configure`, for when computer use is off.
     pub fn quit(&mut self) -> Vec<Act> {
-        let acts = self.off();
+        let mut acts = self.leave();
+        self.switch(false, &mut acts);
         *self = Self {
             numbers: self.numbers,
             ..Self::default()
         };
         acts
     }
-    fn off(&mut self) -> Vec<Act> {
-        let mut acts = self.leave();
-        if self.hearing() {
-            acts.push(Act::Microphone(false));
-        }
-        self.mind = Mind::Off;
-        acts
-    }
-    /// Whether the microphone is on.
-    fn hearing(&self) -> bool {
-        match &self.mind {
-            Mind::Off | Mind::Muted => false,
-            Mind::Waiting(_) => true,
-            Mind::Talking(talk) => talk.by != By::Hand || talk.stage == Stage::Open,
-        }
-    }
-    /// Tells whether a request runs or Conch speaks, and whether a question is open.
-    pub fn situation(&mut self, busy: bool, asking: bool) {
+    /// Tells whether a request runs or Conch speaks, and which question is open.
+    pub fn situation(&mut self, busy: bool, asking: Option<u64>) {
         (self.busy, self.asking) = (busy, asking);
+    }
+    /// Whether the microphone stays open, also while it is muted.
+    pub fn live(&self) -> bool {
+        self.live
+    }
+    /// Shows `text` in the widget.
+    pub fn note(&mut self, text: &str) {
+        self.notice = text.into();
     }
     pub fn sight(&self) -> Sight {
         let state = match &self.mind {
             Mind::Off => State::Off,
-            Mind::Muted => State::Muted,
+            Mind::Waiting(_) if self.muted => State::Muted,
             Mind::Waiting(_) => State::Waiting,
-            Mind::Talking(_) if self.pressed.is_some() => State::Off,
-            Mind::Talking(talk) if talk.by == By::Answer && talk.words().is_empty() => {
-                State::FollowUp
-            }
+            Mind::Talking(talk) if !talk.told => State::Live,
             Mind::Talking(talk) if talk.stage == Stage::Open => State::Listening,
             Mind::Talking(_) => State::Finishing,
         };
         let words = match &self.mind {
-            Mind::Talking(talk) => self.request(talk),
+            Mind::Talking(talk) if talk.told => self.request(talk).0,
             _ => String::new(),
         };
+        let wake = if self.options.wake {
+            self.options.name.clone()
+        } else {
+            String::new()
+        };
         Sight {
-            mode: self.options.mode,
             state,
+            open: self.live,
             words,
             notice: self.notice.clone(),
-            wake: self.options.wake.clone(),
+            wake,
         }
     }
-    /// The words of `talk` without the wake word that began it.
-    fn request(&self, talk: &Talk) -> String {
+    /// The words of `talk` without the wake word that began it, and whether one did.
+    fn request(&self, talk: &Talk) -> (String, bool) {
         let words = talk.words();
         if talk.by == By::Hand {
-            return words;
+            return (words, false);
         }
-        // The larger model can spell the wake word differently from the one that found it.
-        phrase::woken(&words, &self.options.phrases, Sensitivity::High)
-            .map(str::to_string)
-            .unwrap_or(words)
+        if talk.by == By::Wake && !talk.begun() {
+            return (String::new(), true);
+        }
+        // The larger model can spell the wake word differently from the one that found it. In
+        // an open microphone nothing has found it yet.
+        let sensitivity = match talk.by {
+            By::Wake => Sensitivity::High,
+            _ => self.options.sensitivity,
+        };
+        let found = [&self.options.phrases, &self.options.named]
+            .into_iter()
+            .find_map(|phrases| phrase::woken(&words, phrases, sensitivity));
+        match found {
+            Some(rest) => (rest.into(), true),
+            None => (words, talk.by == By::Wake),
+        }
+    }
+    fn switch(&mut self, on: bool, acts: &mut Vec<Act>) {
+        if std::mem::replace(&mut self.microphone, on) != on {
+            acts.push(Act::Microphone(on));
+        }
     }
     /// Ends a request that is being spoken without sending it.
     fn leave(&mut self) -> Vec<Act> {
         self.pressed = None;
-        let mut acts = vec![];
-        if let Mind::Talking(talk) = &self.mind
-            && talk.told
-        {
-            acts.push(Act::Speaking(false));
+        let told = matches!(&self.mind, Mind::Talking(talk) if talk.told);
+        self.mind = Mind::Off;
+        if told {
+            vec![Act::Speaking(false)]
+        } else {
+            vec![]
         }
-        acts
     }
-    /// Goes back to what the mode does between requests.
+    /// Goes back to what Conch does between requests.
     fn rest(&mut self, acts: &mut Vec<Act>) {
-        let open = self.options.mode == Listening::OpenMic;
-        if self.hearing() != open {
-            acts.push(Act::Microphone(open));
-        }
-        self.mind = if open {
+        self.mind = if self.live && !self.muted {
+            Mind::Talking(Box::new(Talk::new(By::Live, self.asking, &[])))
+        } else if self.options.wake || self.muted {
             Mind::Waiting(Air::default())
         } else {
             Mind::Off
         };
+        self.switch(!matches!(self.mind, Mind::Off), acts);
     }
-    fn talk(&mut self, by: By, audio: Vec<f32>) {
+    /// Drops what is being said.
+    fn over(&mut self) -> Vec<Act> {
+        let mut acts = self.leave();
+        self.rest(&mut acts);
+        acts
+    }
+    fn talk(&mut self, by: By, asking: Option<u64>, audio: &[f32]) {
+        self.muted = false;
+        self.live = self.options.keep_open;
         self.notice.clear();
-        self.mind = Mind::Talking(Box::new(Talk::new(by, audio)));
+        self.mind = Mind::Talking(Box::new(Talk::new(by, asking, audio)));
     }
+    /// Starts a request by hand.
     fn begin(&mut self) -> Vec<Act> {
-        self.talk(By::Hand, vec![]);
-        vec![Act::Microphone(true)]
+        self.talk(By::Hand, self.asking, &[]);
+        let mut acts = vec![];
+        self.switch(true, &mut acts);
+        self.tell(&mut acts);
+        acts
     }
     /// The running request waits from here on, and the widget shows the words.
     fn tell(&mut self, acts: &mut Vec<Act>) {
@@ -341,211 +496,334 @@ impl Voice {
             acts.extend([Act::Reveal, Act::Speaking(true)]);
         }
     }
+    /// The shortcut went down or up.
     pub fn key(&mut self, down: bool, now: Instant) -> Vec<Act> {
-        let talking = matches!(self.mind, Mind::Talking(_));
-        match (self.options.mode, down) {
-            (Listening::OpenMic, true) => vec![Act::Widget],
-            (Listening::PushToTalk, true) if !talking => {
-                self.pressed = Some(now);
-                self.begin()
-            }
-            (Listening::PushToTalk, false) if talking => {
-                let held = self.tick(now);
-                if self.pressed.take().is_some() {
-                    let mut acts = self.cancel();
-                    acts.push(Act::Widget);
-                    acts
-                } else {
-                    [held, self.finish()].concat()
+        if down {
+            let begun = match &self.mind {
+                Mind::Talking(talk) => talk.begun(),
+                _ => {
+                    let acts = self.begin();
+                    self.pressed = Some(now);
+                    return acts;
                 }
+            };
+            if begun {
+                return self.finish();
             }
-            (Listening::Toggle, true) => self.button(),
-            _ => vec![],
+            let mut acts = self.hidden();
+            acts.push(Act::Hide);
+            return acts;
+        }
+        match self.pressed.take() {
+            Some(at) if now - at < TAP => vec![Act::Focus],
+            Some(_) => self.finish(),
+            None => vec![],
         }
     }
-    /// The microphone button: it starts and ends a request, or mutes an open microphone.
+    /// The microphone button: it mutes a microphone that stays open and ends that, or starts and ends a request.
     pub fn button(&mut self) -> Vec<Act> {
-        if self.options.mode == Listening::OpenMic {
-            return if matches!(self.mind, Mind::Muted) {
-                self.notice.clear();
-                let mut acts = vec![];
-                self.rest(&mut acts);
-                acts
-            } else {
-                self.mute()
-            };
+        if self.live {
+            self.muted = !self.muted;
+            self.notice.clear();
+            return self.over();
         }
         if matches!(self.mind, Mind::Talking(_)) {
-            return self.finish();
-        }
-        let mut acts = self.begin();
-        self.tell(&mut acts);
-        acts
-    }
-    fn mute(&mut self) -> Vec<Act> {
-        let mut acts = self.leave();
-        if self.options.mode == Listening::OpenMic {
-            self.mind = Mind::Muted;
-            acts.push(Act::Microphone(false));
+            self.finish()
         } else {
-            self.rest(&mut acts);
+            self.begin()
         }
-        acts
-    }
-    /// Counts a press that lasts as held.
-    pub fn tick(&mut self, now: Instant) -> Vec<Act> {
-        let mut acts = vec![];
-        if self.pressed.is_some_and(|at| now - at >= TAP) {
-            self.pressed = None;
-            self.tell(&mut acts);
-        }
-        acts
     }
     /// Whether nothing happens until the next key, button, or change of the options.
     pub fn idle(&self) -> bool {
-        self.pressed.is_none() && matches!(self.mind, Mind::Off | Mind::Muted)
+        matches!(self.mind, Mind::Off)
     }
-    /// Drops what is being said.
+    /// Drops what is being said. A microphone that stays open goes on.
     pub fn cancel(&mut self) -> Vec<Act> {
-        if let Mind::Waiting(air) = &mut self.mind {
-            *air = Air::default();
+        if matches!(self.mind, Mind::Off) {
+            return vec![];
         }
-        if !matches!(self.mind, Mind::Talking(_)) {
+        self.over()
+    }
+    /// The widget was closed, which turns the microphone off.
+    pub fn hidden(&mut self) -> Vec<Act> {
+        self.muted = false;
+        if !std::mem::take(&mut self.live) && !matches!(self.mind, Mind::Talking(_)) {
+            return vec![];
+        }
+        self.over()
+    }
+    /// Another microphone was chosen. One that stays on starts again with it.
+    pub fn reopen(&mut self) -> Vec<Act> {
+        if !self.microphone || !(self.live || self.options.wake) {
             return vec![];
         }
         let mut acts = self.leave();
+        self.switch(false, &mut acts);
         self.rest(&mut acts);
         acts
     }
     /// The user is done speaking, and the last audio is on its way.
     fn finish(&mut self) -> Vec<Act> {
+        let stays = self.live || self.options.wake;
+        let mut acts = vec![];
         if let Mind::Talking(talk) = &mut self.mind
             && talk.stage == Stage::Open
+            && talk.gap.is_none()
         {
             talk.stage = Stage::Draining;
-            return vec![Act::Microphone(false)];
+            if stays {
+                talk.gap = Some(talk.heard.audio.len() + TAIL);
+            } else {
+                self.switch(false, &mut acts);
+            }
         }
-        vec![]
+        acts
     }
     /// The microphone has stopped, on request or because of `error`.
     pub fn closed(&mut self, error: Option<String>) -> Vec<Act> {
         if let Some(error) = error {
             let mut acts = self.leave();
-            self.mind = if self.options.mode == Listening::OpenMic {
-                Mind::Muted
-            } else {
-                Mind::Off
-            };
+            (self.microphone, self.live, self.muted) = (false, false, false);
             self.notice = error;
             acts.push(Act::Reveal);
             return acts;
         }
-        let Mind::Talking(talk) = &mut self.mind else {
-            return vec![];
-        };
-        talk.stage = Stage::Closed;
-        self.proceed()
-    }
-    /// An answer was given, so a request can follow without the wake word.
-    pub fn answered(&mut self) {
-        let follows = self.options.follow_up && self.options.mode == Listening::OpenMic;
-        if follows && matches!(self.mind, Mind::Waiting(_)) {
-            self.talk(By::Answer, vec![]);
+        if let Mind::Talking(talk) = &mut self.mind {
+            talk.stage = Stage::Closed;
         }
+        self.hear()
     }
     pub fn feed(&mut self, samples: &[f32]) -> Vec<Act> {
         match &mut self.mind {
             Mind::Waiting(air) => {
-                air.audio.extend_from_slice(samples);
+                air.heard.push(samples);
                 self.overhear()
             }
             Mind::Talking(talk) if talk.stage != Stage::Closed => {
-                talk.audio.extend_from_slice(samples);
-                if let Some(part) = talk.chunker.poll(&talk.audio) {
-                    talk.open = part.end;
-                    talk.latest = None;
-                    talk.parts.push_back(part);
+                talk.heard.push(samples);
+                if talk.heard.audio.len() > LONGEST {
+                    let by = talk.by;
+                    let acts = self.over();
+                    if by != By::Live {
+                        self.notice =
+                            "That was too long. Say it in less than three minutes.".into();
+                    }
+                    return acts;
                 }
                 self.hear()
             }
             _ => vec![],
         }
     }
-    /// Looks at the speech in an open microphone for a wake word.
+    /// Looks for a wake word in the speech of an open microphone.
     fn overhear(&mut self) -> Vec<Act> {
         let Mind::Waiting(air) = &mut self.mind else {
             return vec![];
         };
-        let recent = air.audio.len().saturating_sub(10 * FRAME);
-        let (_, silence) = speech(&air.audio, 0);
-        let Some(start) = air.start else {
-            if speech(&air.audio, recent).0 >= SPEECH {
-                air.start = Some(recent.saturating_sub(LEAD));
-                (air.checks, air.over) = (0, false);
-            } else if air.audio.len() > AIR {
-                air.audio.drain(..air.audio.len() - AIR / 2);
-            }
-            return vec![];
-        };
-        let ended = silence >= BREAK;
-        if ended && air.over && air.pending.is_none() {
-            air.audio.drain(..air.audio.len() - LEAD);
-            air.start = None;
-            return vec![];
-        }
-        if air.over || air.pending.is_some() {
-            // Speech that is no request can go on for hours.
-            if air.over && air.audio.len() > AIR {
-                let old = air.audio.len() - AIR / 2;
-                air.audio.drain(..old);
-                air.start = Some(start.saturating_sub(old));
+        if air.pending.is_some() {
+            if air.heard.audio.len() > BEHIND {
+                *air = Air::default();
             }
             return vec![];
         }
-        let length = air.audio.len() - start;
-        let due = CHECKS.get(air.checks).is_some_and(|check| length >= *check);
-        if !ended && !due {
-            return vec![];
+        while air.seen < air.heard.levels.len() {
+            air.seen += 1;
+            let seen = air.seen * FRAME;
+            let Some(start) = air.start else {
+                let recent = air.seen.saturating_sub(10);
+                if air.heard.speech(recent * FRAME, seen).0 >= SPEECH {
+                    air.start = Some(recent.saturating_sub(LEAD / FRAME));
+                    air.asking = self.asking;
+                } else if seen > AIR {
+                    air.forget(air.seen - AIR / 2 / FRAME);
+                }
+                continue;
+            };
+            let ended = air.heard.speech(0, seen).1 >= BREAK;
+            let Some(check) = CHECKS.get(air.checks) else {
+                // This stretch is no request. It can go on for hours.
+                if ended {
+                    air.next();
+                } else if seen > AIR {
+                    air.forget(air.seen - AIR / 2 / FRAME);
+                }
+                continue;
+            };
+            let start = start * FRAME;
+            if !ended && seen - start < *check {
+                continue;
+            }
+            air.checks += 1;
+            self.numbers += 1;
+            air.pending = Some((self.numbers, ended));
+            return vec![Act::Recognize(Job {
+                number: self.numbers,
+                wake: true,
+                words: self.busy
+                    || self.muted
+                    || self.asking.is_some()
+                    || !self.options.phrases.is_empty(),
+                audio: air.heard.audio[start..seen].to_vec(),
+            })];
         }
-        air.checks += 1;
-        air.over = ended || air.checks == CHECKS.len();
-        self.numbers += 1;
-        air.pending = Some((self.numbers, ended));
-        vec![Act::Recognize(Job {
-            number: self.numbers,
-            wake: true,
-            audio: air.audio[start..].to_vec(),
-        })]
+        vec![]
     }
-    /// Follows a request while it is spoken.
+    /// Follows a request while it is spoken and after it.
     fn hear(&mut self) -> Vec<Act> {
         let mut acts = vec![];
+        let held = self.pressed.is_some();
+        let Mind::Talking(talk) = &mut self.mind else {
+            return vec![];
+        };
+        let length = talk.heard.audio.len();
+        if talk.stage == Stage::Draining && talk.gap.is_some_and(|gap| length >= gap) {
+            talk.stage = Stage::Closed;
+        }
+        if talk.stage == Stage::Open && !held {
+            if !talk.begun() && talk.pending.is_none() {
+                return self.idling();
+            }
+            acts = self.listen_for_the_end();
+        }
+        let Mind::Talking(talk) = &mut self.mind else {
+            return vec![];
+        };
+        if talk.gap.is_none()
+            && talk.stage != Stage::Closed
+            && let Some(part) = talk.chunker.poll(&talk.heard.audio)
+        {
+            talk.open = part.end;
+            talk.latest = None;
+            talk.parts.push_back(part);
+        }
         let Mind::Talking(talk) = &self.mind else {
             return acts;
         };
-        if talk.by != By::Hand && talk.stage == Stage::Open {
-            let (spoken, silence) = talk.speech(0);
-            if spoken < SPEECH {
-                if talk.audio.len() >= FOLLOW_UP {
-                    self.rest(&mut acts);
-                }
-                return acts;
-            }
-            // After the wake word alone the request is still to come.
-            let patience = if self.request(talk).is_empty() {
-                PATIENCE
-            } else {
-                END
-            };
-            if silence >= patience
-                && let Mind::Talking(talk) = &mut self.mind
-            {
-                talk.stage = Stage::Closed;
-            }
+        let (words, woken) = self.request(talk);
+        // A noise in the room neither interrupts the request that runs nor an answer.
+        if !talk.told && !words.is_empty() && self.meant(talk, &words, woken) == Some(true) {
             self.tell(&mut acts);
         }
+        acts.extend(self.judge(words));
         acts.extend(self.proceed());
         acts
+    }
+    /// Whether `words` are meant for Conch, or nothing while the judge has not answered.
+    fn meant(&self, talk: &Talk, words: &str, woken: bool) -> Option<bool> {
+        let word = phrase::word(words);
+        if talk.by != By::Live || woken || !self.options.judge || word.is_some() {
+            return Some(true);
+        }
+        let verdict = talk.verdict(words)?;
+        Some(verdict.is_none_or(|verdict| verdict.meant >= MEANT))
+    }
+    /// Asks the judge about new words.
+    fn judge(&mut self, words: String) -> Option<Act> {
+        let judge = self.options.judge && self.pressed.is_none() && !words.is_empty();
+        let Mind::Talking(talk) = &mut self.mind else {
+            return None;
+        };
+        let new = talk.judging.is_none() && talk.verdict(&words).is_none();
+        if !judge || !new || talk.stage != Stage::Open {
+            return None;
+        }
+        self.numbers += 1;
+        talk.judging = Some((self.numbers, words.clone()));
+        Some(Act::Judge(self.numbers, words))
+    }
+    /// The judge has answered, or could not.
+    pub fn judged(&mut self, number: u64, verdict: Option<Verdict>) -> Vec<Act> {
+        let Mind::Talking(talk) = &mut self.mind else {
+            return vec![];
+        };
+        let Some((_, words)) = talk.judging.take_if(|(judging, _)| *judging == number) else {
+            return vec![];
+        };
+        let unfinished = verdict.is_some_and(|verdict| verdict.finished < UNFINISHED);
+        talk.patience = if unfinished { LONG_END } else { END };
+        if unfinished && talk.stage == Stage::Open {
+            talk.gap = None;
+        }
+        talk.judged = Some((words, verdict));
+        self.hear()
+    }
+    /// Nobody has said anything yet.
+    fn idling(&mut self) -> Vec<Act> {
+        let Mind::Talking(talk) = &mut self.mind else {
+            return vec![];
+        };
+        let length = talk.heard.audio.len();
+        if talk.by == By::Live {
+            if length > AIR {
+                let audio = talk.heard.audio.split_off(length - AIR / 2);
+                **talk = Talk::new(By::Live, self.asking, &audio);
+            }
+            talk.asking = self.asking;
+            return vec![];
+        }
+        if length.saturating_sub(talk.idle) < PATIENCE {
+            return vec![];
+        }
+        let by = talk.by;
+        let acts = self.over();
+        if by == By::Hand && !self.live {
+            self.notice = UNHEARD.into();
+        }
+        acts
+    }
+    /// Closes the request when the user has finished it.
+    fn listen_for_the_end(&mut self) -> Vec<Act> {
+        let mut acts = vec![];
+        loop {
+            let Mind::Talking(talk) = &self.mind else {
+                return acts;
+            };
+            let gap = talk.gap;
+            let gap = gap.or_else(|| talk.heard.gap(talk.idle, talk.patience));
+            let (request, woken) = self.request(talk);
+            let meant = self.meant(talk, &request, woken);
+            // Conch's own words need no judge.
+            let word = phrase::word(&request);
+            let open = self.options.judge && !request.is_empty() && word.is_none();
+            let verdict = talk.verdict(&request);
+            let Mind::Talking(talk) = &mut self.mind else {
+                return acts;
+            };
+            talk.gap = gap;
+            if !talk.whole() || open && verdict.is_none() {
+                return acts;
+            }
+            match gap {
+                // After the wake word alone the request is still to come.
+                Some(gap) if request.is_empty() || meant == Some(false) => {
+                    (talk.gap, talk.idle) = (None, gap);
+                    if talk.by == By::Live {
+                        if talk.told {
+                            acts.push(Act::Speaking(false));
+                        }
+                        let audio = talk.heard.audio.split_off(gap);
+                        **talk = Talk::new(By::Live, self.asking, &audio);
+                    }
+                }
+                Some(_) => {
+                    talk.stage = Stage::Closed;
+                    return acts;
+                }
+                None => {
+                    let length = talk.heard.audio.len();
+                    let finished = verdict.flatten().is_some_and(|v| v.finished >= FINISHED);
+                    let at_once = matches!(
+                        word,
+                        Some(Word::Stop | Word::Mute | Word::Off | Word::Close)
+                    ) || finished && meant == Some(true);
+                    if at_once && talk.heard.speech(0, length).1 >= BREAK {
+                        talk.gap = Some(length);
+                        talk.stage = Stage::Closed;
+                    }
+                    return acts;
+                }
+            }
+        }
     }
     /// Starts the next recognition of the request, or sends it when its text is whole.
     fn proceed(&mut self) -> Vec<Act> {
@@ -555,22 +833,20 @@ impl Voice {
         if talk.pending.is_some() {
             return vec![];
         }
-        let end = talk.audio.len();
-        let covered = talk.latest.as_ref().map_or(talk.open, |(_, to)| *to);
-        let (fresh, silence) = talk.speech(covered);
+        let (fresh, silence) = talk.fresh();
         let (range, partial) = if let Some(part) = talk.parts.pop_front() {
             (part, false)
         } else if fresh >= SPEECH
             && (talk.stage == Stage::Closed || fresh * FRAME >= REFRESH || silence >= PAUSE)
         {
-            (talk.open..end, true)
+            (talk.open..talk.end(), true)
         } else if talk.stage == Stage::Closed {
             return self.complete();
         } else {
             return vec![];
         };
         self.numbers += 1;
-        let audio = talk.audio[range.clone()].to_vec();
+        let audio = talk.heard.audio[range.clone()].to_vec();
         talk.pending = Some(Pending {
             number: self.numbers,
             range,
@@ -579,28 +855,27 @@ impl Voice {
         vec![Act::Recognize(Job {
             number: self.numbers,
             wake: false,
+            words: true,
             audio,
         })]
     }
-    pub fn recognized(&mut self, number: u64, text: Result<String, String>) -> Vec<Act> {
+    pub fn recognized(&mut self, number: u64, text: Result<Text, String>) -> Vec<Act> {
         match &mut self.mind {
             Mind::Waiting(air) => {
                 let Some((_, ended)) = air.pending.take_if(|(pending, _)| *pending == number)
                 else {
                     return vec![];
                 };
-                let text = text.unwrap_or_default();
-                self.overheard(&text, ended)
+                self.overheard(&text.unwrap_or_default(), ended)
             }
             Mind::Talking(talk) => {
                 let Some(pending) = talk.pending.take_if(|pending| pending.number == number) else {
                     return vec![];
                 };
                 let text = match text {
-                    Ok(text) => text,
+                    Ok(text) => text.words,
                     Err(error) => {
-                        let mut acts = self.leave();
-                        self.rest(&mut acts);
+                        let acts = self.over();
                         self.notice = error;
                         return acts;
                     }
@@ -610,61 +885,92 @@ impl Voice {
                 } else if pending.range.start == talk.open {
                     talk.latest = Some((text, pending.range.end));
                 }
-                self.proceed()
+                self.hear()
             }
-            _ => vec![],
+            Mind::Off => vec![],
         }
     }
-    fn overheard(&mut self, text: &str, ended: bool) -> Vec<Act> {
+    fn overheard(&mut self, text: &Text, ended: bool) -> Vec<Act> {
         let Mind::Waiting(air) = &mut self.mind else {
             return vec![];
         };
-        let start = air.start.unwrap_or_default();
-        let woken = phrase::woken(text, &self.options.phrases, self.options.sensitivity);
-        if woken.is_some() {
-            let audio = air.audio.split_off(start);
-            self.talk(By::Wake, audio);
+        let start = air.start.unwrap_or_default() * FRAME;
+        let phrases = &self.options.phrases;
+        let woken = phrase::woken(&text.words, phrases, self.options.sensitivity).is_some();
+        if text.woken.is_some() || woken {
+            let (asking, audio) = (air.asking, air.heard.audio.split_off(start));
+            self.talk(By::Wake, asking, &audio);
+            if let (Mind::Talking(talk), Some(end)) = (&mut self.mind, text.woken) {
+                talk.idle = end + WOKEN;
+            }
             let mut acts = vec![];
             self.tell(&mut acts);
             acts.extend(self.hear());
             return acts;
         }
-        if self.busy && ended {
-            match phrase::word(text) {
-                Some(Word::Stop) => return vec![Act::Stop],
-                Some(Word::Mute) => return self.mute(),
-                _ => {}
-            }
+        if !ended {
+            return self.overhear();
         }
-        vec![]
+        let asking = air.asking;
+        air.next();
+        let mut acts = match (phrase::word(&text.words), asking) {
+            (Some(Word::Stop), _) if self.busy => vec![Act::Stop],
+            (Some(Word::No), Some(question)) => vec![Act::Refuse(question)],
+            (Some(Word::Off), _) if self.live => return self.hidden(),
+            (Some(Word::Close), _) if self.live => {
+                let mut acts = self.hidden();
+                acts.push(Act::Hide);
+                return acts;
+            }
+            (Some(Word::Unmute), _) if self.muted => {
+                self.muted = false;
+                self.notice.clear();
+                return self.over();
+            }
+            _ => vec![],
+        };
+        acts.extend(self.overhear());
+        acts
     }
     /// Acts on a request that is whole.
     fn complete(&mut self) -> Vec<Act> {
         let Mind::Talking(talk) = &self.mind else {
             return vec![];
         };
-        let (by, request) = (talk.by, self.request(talk));
+        let (by, asking) = (talk.by, talk.asking);
+        let (words, woken) = self.request(talk);
+        let certain = woken || matches!(talk.verdict(&words), Some(Some(_)));
+        let later = talk.heard.audio[talk.end()..].to_vec();
+        // What the user asks for replaces the request that runs before that one may go on.
         let mut acts = vec![];
-        let word = phrase::word(&request);
-        if word == Some(Word::Mute) {
-            return self.mute();
-        }
-        acts.extend(self.leave());
-        self.rest(&mut acts);
-        match word {
-            Some(Word::Stop) => acts.push(Act::Stop),
-            Some(Word::Enough) => {}
-            Some(Word::No) if self.asking => acts.push(Act::Refuse),
+        match (phrase::word(&words), asking) {
+            (Some(Word::Mute), _) => self.muted = self.live,
+            (Some(Word::Stop), _) => acts.push(Act::Stop),
+            (Some(Word::Off), _) => (self.live, self.muted) = (false, false),
+            (Some(Word::Close), _) => {
+                (self.live, self.muted) = (false, false);
+                acts.push(Act::Hide);
+            }
+            (Some(Word::Enough | Word::Unmute), _) => {}
+            (Some(Word::No), Some(question)) => acts.push(Act::Refuse(question)),
             // Anyone in the room can say yes, and a recording can too.
-            Some(Word::Yes) if self.asking => {
+            (Some(Word::Yes), Some(_)) => {
                 self.notice = "Conch takes a yes only as a click. Click Allow once.".into();
             }
-            _ if request.is_empty() => {
+            _ if words.is_empty() => {
                 if by == By::Hand {
-                    self.notice = "Conch heard no words. Try again.".into();
+                    self.notice = UNHEARD.into();
                 }
             }
-            _ => acts.push(Act::Submit(request)),
+            _ => {
+                self.tell(&mut acts);
+                let overheard = by == By::Live && !certain;
+                acts.push(Act::Submit { words, overheard });
+            }
+        }
+        acts.extend(self.over());
+        if !later.is_empty() {
+            acts.extend(self.feed(&later));
         }
         acts
     }

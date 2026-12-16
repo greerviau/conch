@@ -16,62 +16,114 @@ struct Room {
     /// The text of the next recognitions. The last one repeats.
     texts: Vec<&'static str>,
     jobs: Vec<Job>,
+    /// Whether the recognizer is slow: it answers only in `answer`.
+    slow: bool,
+    /// What the judge says of everything, how often it was asked, and the last number.
+    verdict: Option<Verdict>,
+    judged: Vec<(u64, String)>,
+    silent_judge: bool,
 }
-fn options(mode: Listening) -> Options {
+fn options(keep_open: bool, wake: bool) -> Options {
     Options {
-        mode,
+        keep_open,
+        wake,
         phrases: vec![Phrase::new("Hey Jarvis").unwrap()],
-        sensitivity: Sensitivity::Balanced,
-        follow_up: true,
-        wake: "Hey Jarvis".into(),
+        name: "Hey Jarvis".into(),
+        ..Options::default()
     }
 }
-fn room(mode: Listening, texts: &[&'static str]) -> Room {
+/// `HAND` listens only after the shortcut, `WAKE` after a wake word too, and `OPEN` goes on
+/// afterwards.
+const HAND: (bool, bool) = (false, false);
+const WAKE: (bool, bool) = (false, true);
+const OPEN: (bool, bool) = (true, false);
+fn room((keep_open, wake): (bool, bool), texts: &[&'static str]) -> Room {
     let mut room = Room {
         voice: Voice::default(),
         now: Instant::now(),
         acts: vec![],
         texts: texts.to_vec(),
         jobs: vec![],
+        slow: false,
+        verdict: None,
+        judged: vec![],
+        silent_judge: false,
     };
-    let acts = room.voice.configure(options(mode));
+    let acts = room.voice.configure(options(keep_open, wake));
     room.take(acts);
+    room
+}
+/// A room in which the microphone stays open and nothing was said yet.
+fn live(texts: &[&'static str]) -> Room {
+    let mut room = room(OPEN, texts);
+    room.press(0.1);
+    let acts = room.voice.cancel();
+    room.take(acts);
+    assert_eq!(room.state(), State::Live);
+    assert!(room.voice.sight().open);
+    room.acts();
     room
 }
 impl Room {
     fn take(&mut self, acts: Vec<Act>) {
         for act in acts {
-            let Act::Recognize(job) = act else {
-                let stops = act == Act::Microphone(false);
-                self.acts.push(act);
-                // The microphone stops after its last audio.
-                if stops {
-                    let acts = self.voice.closed(None);
-                    self.take(acts);
+            match act {
+                Act::Recognize(job) if self.slow => self.jobs.push(job),
+                Act::Recognize(job) => {
+                    let text = if self.texts.len() > 1 {
+                        self.texts.remove(0)
+                    } else {
+                        self.texts.first().copied().unwrap_or_default()
+                    };
+                    self.jobs.push(job);
+                    self.answer(text);
                 }
-                continue;
-            };
-            let text = if self.texts.len() > 1 {
-                self.texts.remove(0)
-            } else {
-                self.texts.first().copied().unwrap_or_default()
-            };
-            let number = job.number;
-            self.jobs.push(job);
-            let acts = self.voice.recognized(number, Ok(text.into()));
-            self.take(acts);
+                Act::Judge(number, words) => {
+                    self.judged.push((number, words));
+                    if !self.silent_judge {
+                        let acts = self.voice.judged(number, self.verdict);
+                        self.take(acts);
+                    }
+                }
+                act => {
+                    let stops = act == Act::Microphone(false);
+                    self.acts.push(act);
+                    // The microphone stops after its last audio.
+                    if stops {
+                        let acts = self.voice.closed(None);
+                        self.take(acts);
+                    }
+                }
+            }
         }
     }
     fn hear(&mut self, audio: Vec<f32>) {
         for part in audio.chunks(RATE / 10) {
             self.now += Duration::from_millis(100);
-            let acts = [self.voice.feed(part), self.voice.tick(self.now)].concat();
+            let acts = self.voice.feed(part);
             self.take(acts);
         }
     }
     fn key(&mut self, down: bool) {
         let acts = self.voice.key(down, self.now);
         self.take(acts);
+    }
+    /// Holds the shortcut for this many seconds of silence.
+    fn press(&mut self, seconds: f32) {
+        self.key(true);
+        self.hear(quiet(seconds));
+        self.key(false);
+    }
+    /// Ends the latest recognition.
+    fn answer(&mut self, text: &str) {
+        let number = self.jobs.last().unwrap().number;
+        let text = Ok(text.to_string().into());
+        let acts = self.voice.recognized(number, text);
+        self.take(acts);
+    }
+    /// How many seconds of audio the latest recognition got.
+    fn length(&self) -> f32 {
+        self.jobs.last().unwrap().audio.len() as f32 / RATE as f32
     }
     /// What happened since the last call.
     fn acts(&mut self) -> Vec<Act> {
@@ -81,54 +133,106 @@ impl Room {
         self.voice.sight().state
     }
 }
-fn submit(text: &str) -> Act {
-    Act::Submit(text.into())
+fn submit(words: &str, overheard: bool) -> Act {
+    let words = words.into();
+    Act::Submit { words, overheard }
+}
+/// A request replaces the one that runs before that one may go on.
+fn sent(text: &str) -> Vec<Act> {
+    vec![submit(text, false), Act::Speaking(false)]
+}
+fn begun() -> Vec<Act> {
+    vec![Act::Reveal, Act::Speaking(true)]
+}
+fn submits(acts: &[Act]) -> bool {
+    acts.iter().any(|act| matches!(act, Act::Submit { .. }))
 }
 
 #[test]
-fn holding_the_shortcut_sends_what_was_said() {
-    let mut room = room(Listening::PushToTalk, &["Open", "Open Mail."]);
+fn one_press_opens_the_widget_and_sends_what_is_said_until_silence() {
+    let mut room = room(HAND, &["Open", "Open Mail."]);
     room.key(true);
-    assert_eq!(room.acts(), [Act::Microphone(true)]);
-    assert_eq!(room.state(), State::Off);
-    room.hear([quiet(0.5), speech_for(0.8)].concat());
-    assert_eq!(room.acts(), [Act::Reveal, Act::Speaking(true)]);
+    assert_eq!(room.acts(), [vec![Act::Microphone(true)], begun()].concat());
     assert_eq!(room.state(), State::Listening);
+    room.hear(quiet(0.1));
+    room.key(false);
+    assert_eq!(room.acts(), [Act::Focus]);
+    room.hear([quiet(3.0), speech_for(0.8)].concat());
     assert_eq!(room.voice.sight().words, "Open");
-    room.hear([speech_for(0.6), quiet(0.2)].concat());
-    room.key(false);
-    let acts = room.acts();
-    assert_eq!(acts.first(), Some(&Act::Microphone(false)));
-    assert!(acts.contains(&Act::Speaking(false)));
-    assert_eq!(acts.last(), Some(&submit("Open Mail.")));
-    assert_eq!(room.state(), State::Off);
-}
-#[test]
-fn a_short_press_opens_the_widget_for_typing_and_hears_nothing() {
-    let mut room = room(Listening::PushToTalk, &["Mail"]);
-    room.key(true);
-    room.hear(quiet(0.2));
-    room.key(false);
+    room.hear([speech_for(0.6), quiet(0.6)].concat());
+    assert_eq!(room.acts(), []);
+    room.hear(quiet(0.5));
     assert_eq!(
         room.acts(),
-        [Act::Microphone(true), Act::Microphone(false), Act::Widget]
+        [sent("Open Mail."), vec![Act::Microphone(false)]].concat()
     );
+    assert_eq!(room.state(), State::Off);
+    assert!(room.voice.idle());
+    // The next press starts again.
+    room.key(true);
+    assert_eq!(room.state(), State::Listening);
+}
+#[test]
+fn a_held_shortcut_sends_on_release_however_long_the_pauses_are() {
+    let mut room = room(HAND, &["Open Mail."]);
+    room.key(true);
+    room.hear([speech_for(0.8), quiet(5.0), speech_for(0.5), quiet(0.1)].concat());
+    assert_eq!(room.state(), State::Listening);
+    room.acts();
+    room.key(false);
+    let acts = room.acts();
+    assert_eq!(acts[0], Act::Microphone(false));
+    assert_eq!(acts[1..], sent("Open Mail."));
+    assert!(room.length() > 6.0);
+}
+#[test]
+fn another_press_sends_at_once_or_closes_when_nothing_was_said() {
+    let mut room = room(HAND, &["Open Mail."]);
+    room.press(0.1);
+    room.hear(speech_for(0.8));
+    room.acts();
+    room.key(true);
+    assert_eq!(
+        room.acts(),
+        [vec![Act::Microphone(false)], sent("Open Mail.")].concat()
+    );
+    // The release of that press does nothing.
+    room.key(false);
+    assert_eq!(room.acts(), []);
+
+    room.press(0.1);
+    room.acts();
+    room.key(true);
+    let closed = [Act::Speaking(false), Act::Microphone(false), Act::Hide];
+    assert_eq!(room.acts(), closed);
+    room.key(false);
+    assert_eq!((room.acts(), room.state()), (vec![], State::Off));
+}
+#[test]
+fn a_press_that_nobody_speaks_after_ends_by_itself() {
+    let mut room = room(HAND, &["Open Mail."]);
+    room.press(0.1);
+    room.acts();
+    room.hear(quiet(8.0));
+    assert_eq!(room.acts(), [Act::Speaking(false), Act::Microphone(false)]);
     assert!(room.jobs.is_empty());
+    assert_eq!(room.voice.sight().notice, UNHEARD);
+    room.key(true);
+    assert_eq!(room.voice.sight().notice, "");
 }
 #[test]
 fn text_that_already_covers_the_speech_is_used_without_another_recognition() {
-    let mut room = room(Listening::PushToTalk, &["Open Mail."]);
+    let mut room = room(HAND, &["Open Mail."]);
     room.key(true);
     room.hear([quiet(0.4), speech_for(0.4), quiet(0.6)].concat());
     assert_eq!(room.jobs.len(), 1);
     room.key(false);
     assert_eq!(room.jobs.len(), 1);
-    assert_eq!(room.acts().last(), Some(&submit("Open Mail.")));
+    assert!(room.acts().ends_with(&sent("Open Mail.")));
 }
 #[test]
 fn audio_that_arrives_after_the_release_still_counts() {
     let mut voice = Voice::default();
-    voice.configure(options(Listening::Toggle));
     voice.button();
     for part in [quiet(0.4), speech_for(0.4)].concat().chunks(1600) {
         voice.feed(part);
@@ -141,226 +245,583 @@ fn audio_that_arrives_after_the_release_still_counts() {
         panic!("{acts:?}");
     };
     assert_eq!(job.audio.len(), (0.9 * RATE as f32) as usize);
-    let acts = voice.recognized(job.number, Ok("Open Mail".into()));
-    assert_eq!(acts.last(), Some(&submit("Open Mail")));
+    let acts = voice.recognized(job.number, Ok("Open Mail".to_string().into()));
+    assert_eq!(acts, sent("Open Mail"));
+
+    // A microphone that stays on is not stopped for that.
+    let mut room = room(WAKE, &["Open Mail."]);
+    room.key(true);
+    room.hear(speech_for(0.5));
+    room.acts();
+    room.key(false);
+    assert_eq!((room.acts(), room.state()), (vec![], State::Finishing));
+    room.hear(speech_for(0.2));
+    assert_eq!(room.acts(), sent("Open Mail."));
+    assert!((0.6..0.7).contains(&room.length()), "{}", room.length());
 }
 #[test]
 fn a_long_request_is_put_together_from_its_parts() {
-    let mut room = room(Listening::Toggle, &[""]);
+    let mut room = room(HAND, &[""]);
     room.key(true);
     room.texts = vec!["One."];
     room.hear([quiet(0.4), speech_for(9.0), quiet(1.2)].concat());
     room.texts = vec!["Two."];
     room.hear([speech_for(1.0), quiet(0.4)].concat());
     assert_eq!(room.voice.sight().words, "One. Two.");
-    room.key(true);
-    assert_eq!(room.acts().last(), Some(&submit("One. Two.")));
+    room.key(false);
+    assert!(room.acts().ends_with(&sent("One. Two.")));
     // The second part was recognized without the first.
-    assert!(room.jobs.last().unwrap().audio.len() < 5 * RATE);
-}
-#[test]
-fn silence_sends_nothing_and_says_so() {
-    let mut room = room(Listening::Toggle, &["Thank you."]);
-    room.key(true);
-    room.hear(quiet(1.0));
-    room.key(true);
-    assert!(room.jobs.is_empty());
-    assert!(!room.acts().iter().any(|act| matches!(act, Act::Submit(_))));
-    assert_eq!(
-        room.voice.sight().notice,
-        "Conch heard no words. Try again."
-    );
-    room.key(true);
-    assert_eq!(room.voice.sight().notice, "");
+    assert!(room.length() < 5.0);
 }
 #[test]
 fn a_failure_is_shown_and_lets_the_running_request_go_on() {
-    let mut voice = Voice::default();
-    voice.configure(options(Listening::Toggle));
-    voice.button();
-    let mut acts = vec![];
-    for part in [quiet(0.4), speech_for(0.8)].concat().chunks(1600) {
-        acts.extend(voice.feed(part));
-    }
-    let Some(Act::Recognize(job)) = acts.pop() else {
-        panic!("nothing was recognized");
-    };
-    let acts = voice.recognized(job.number, Err("Download a model".into()));
+    let mut room = room(HAND, &[]);
+    room.slow = true;
+    room.key(true);
+    room.hear(speech_for(0.8));
+    room.acts();
+    let number = room.jobs[0].number;
+    let acts = room
+        .voice
+        .recognized(number, Err("Download a model".into()));
     assert_eq!(acts, [Act::Speaking(false), Act::Microphone(false)]);
-    assert_eq!(voice.sight().notice, "Download a model");
-    voice.button();
-    let acts = voice.closed(Some("No microphone".into()));
-    assert_eq!(acts, [Act::Speaking(false), Act::Reveal]);
-    assert_eq!(voice.sight().state, State::Off);
-    assert_eq!(voice.sight().notice, "No microphone");
+    assert_eq!(room.voice.sight().notice, "Download a model");
+    for mode in [HAND, WAKE, OPEN] {
+        let mut room = self::room(mode, &[]);
+        room.press(0.1);
+        let acts = room.voice.closed(Some("No microphone".into()));
+        assert_eq!(acts, [Act::Speaking(false), Act::Reveal]);
+        assert_eq!(room.state(), State::Off);
+        assert_eq!(room.voice.sight().notice, "No microphone");
+        room.acts();
+        // The next press tries again.
+        room.key(true);
+        assert_eq!(room.acts()[0], Act::Microphone(true));
+    }
 }
 
 #[test]
-fn an_open_microphone_sends_nothing_without_the_wake_word() {
-    let mut room = room(Listening::OpenMic, &["Did you see the game? Open Mail."]);
+fn nothing_is_sent_without_the_wake_word() {
+    let mut room = room(WAKE, &["Did you see the game? Open Mail."]);
     assert_eq!(room.acts(), [Act::Microphone(true)]);
     room.hear([quiet(1.0), speech_for(6.0), quiet(1.5)].concat());
     room.hear([speech_for(0.5), quiet(1.5)].concat());
     assert_eq!(room.acts(), []);
     assert_eq!(room.state(), State::Waiting);
-    assert!(room.jobs.iter().all(|job| job.wake));
+    assert_eq!(room.voice.sight().wake, "Hey Jarvis");
+    assert!(room.jobs.iter().all(|job| job.wake && job.words));
     // Three looks at the long stretch and one at the short one.
     assert_eq!(room.jobs.len(), 4);
 }
 #[test]
 fn a_request_after_the_wake_word_is_sent_when_the_user_is_silent() {
     let texts = ["Hey Jarvis", "Hey Jarvis, open", "Hey, Jervis. Open Mail."];
-    let mut room = room(Listening::OpenMic, &texts);
+    let mut room = room(WAKE, &texts);
     room.acts();
     room.hear([quiet(1.0), speech_for(1.4)].concat());
-    assert_eq!(room.acts(), [Act::Reveal, Act::Speaking(true)]);
+    assert_eq!(room.acts(), begun());
     assert_eq!(room.voice.sight().words, "open");
     room.hear([speech_for(0.6), quiet(0.6)].concat());
     assert_eq!(room.acts(), []);
     room.hear(quiet(0.4));
-    assert_eq!(room.acts(), [Act::Speaking(false), submit("Open Mail.")]);
+    assert_eq!(room.acts(), sent("Open Mail."));
+    // The widget stays, and only the wake word or the shortcut starts the next request.
     assert_eq!(room.state(), State::Waiting);
-    // The request holds the audio from the start of the wake word.
-    assert!(room.jobs.last().unwrap().audio.len() > 2 * RATE);
+    assert!(room.length() > 2.0);
 }
 #[test]
 fn after_the_wake_word_alone_conch_waits_for_the_request() {
-    let mut room = room(Listening::OpenMic, &["Hey Jarvis."]);
+    let mut room = room(WAKE, &["Hey Jarvis."]);
     room.acts();
     room.hear([quiet(1.0), speech_for(0.8), quiet(3.0)].concat());
-    assert_eq!(room.acts(), [Act::Reveal, Act::Speaking(true)]);
-    assert_eq!(room.state(), State::Listening);
+    assert_eq!((room.acts(), room.state()), (begun(), State::Listening));
     room.texts = vec!["Hey Jarvis. Open Mail."];
     room.hear([speech_for(0.8), quiet(1.0)].concat());
-    assert_eq!(room.acts(), [Act::Speaking(false), submit("Open Mail.")]);
+    assert_eq!(room.acts(), sent("Open Mail."));
 
     room.texts = vec!["Hey Jarvis."];
-    room.hear([speech_for(0.8), quiet(6.0)].concat());
-    assert_eq!(
-        room.acts(),
-        [Act::Reveal, Act::Speaking(true), Act::Speaking(false)]
-    );
-    assert_eq!(room.state(), State::Waiting);
+    room.hear([speech_for(0.8), quiet(10.0)].concat());
+    let given_up = [begun(), vec![Act::Speaking(false)]].concat();
+    assert_eq!((room.acts(), room.state()), (given_up, State::Waiting));
 }
 #[test]
-fn stop_and_mute_work_without_the_wake_word_only_while_a_request_runs() {
-    let mut room = room(Listening::OpenMic, &["Stop."]);
+fn a_wake_word_model_decides_without_words_and_marks_where_the_request_begins() {
+    let mut room = room(WAKE, &[]);
+    room.slow = true;
+    let mut options = options(false, true);
+    options.phrases.clear();
+    room.voice.configure(options);
+    room.acts();
+    let wake = |room: &mut Room| {
+        room.hear([quiet(1.0), speech_for(0.8), quiet(0.5)].concat());
+        let job = room.jobs.last().unwrap();
+        assert!(job.wake && !job.words);
+        let text = Text {
+            words: String::new(),
+            // The speech starts after the lead.
+            woken: Some(LEAD + samples(800)),
+        };
+        let acts = room.voice.recognized(job.number, Ok(text));
+        room.take(acts);
+        assert_eq!(room.acts(), begun());
+    };
+    wake(&mut room);
+    // The name is no request, whatever a recognizer would write for it.
+    assert_eq!(room.jobs.len(), 1);
+    (room.slow, room.texts) = (false, vec!["Hey Jarviz, open Mail."]);
+    room.hear([speech_for(1.0), quiet(1.0)].concat());
+    assert_eq!(room.acts(), sent("Hey Jarviz, open Mail."));
+    room.slow = true;
+    wake(&mut room);
+    room.hear(quiet(8.0));
+    assert_eq!(room.acts(), [Act::Speaking(false)]);
+    // While something runs, the words are needed for "stop".
+    room.voice.situation(true, None);
+    room.hear([speech_for(0.5), quiet(0.5)].concat());
+    assert!(room.jobs.last().unwrap().words);
+}
+#[test]
+fn stop_works_without_the_wake_word_only_while_something_runs() {
+    let mut room = room(WAKE, &["Stop."]);
     room.acts();
     room.hear([quiet(1.0), speech_for(0.4), quiet(1.0)].concat());
     assert_eq!(room.acts(), []);
-    room.voice.situation(true, false);
+    room.voice.situation(true, None);
     room.hear([speech_for(0.4), quiet(1.0)].concat());
     assert_eq!(room.acts(), [Act::Stop]);
     room.texts = vec!["Stop by the store on the way."];
     room.hear([speech_for(1.0), quiet(1.0)].concat());
     assert_eq!(room.acts(), []);
-    room.texts = vec!["Mute."];
-    room.hear([speech_for(0.4), quiet(1.0)].concat());
-    assert_eq!(room.acts(), [Act::Microphone(false)]);
-    assert_eq!(room.state(), State::Muted);
+}
+
+#[test]
+fn an_open_microphone_goes_on_after_a_request_until_the_widget_closes() {
+    for close in ["word", "key", "button"] {
+        let mut room = room(OPEN, &["Open Mail."]);
+        // Nothing listens before the shortcut.
+        assert_eq!((room.acts(), room.state()), (vec![], State::Off));
+        room.press(0.1);
+        room.hear([speech_for(0.8), quiet(1.0)].concat());
+        assert!(room.acts().ends_with(&sent("Open Mail.")));
+        assert_eq!(room.state(), State::Live);
+        // Without a wake word it can be meant for someone else.
+        room.texts = vec!["And reply to Maya."];
+        room.hear([quiet(20.0), speech_for(0.8), quiet(1.0)].concat());
+        let overheard = vec![submit("And reply to Maya.", true), Act::Speaking(false)];
+        assert_eq!(room.acts(), [begun(), overheard].concat());
+        room.texts = vec!["Hey Jarvis, reply to Noah."];
+        room.hear([speech_for(0.8), quiet(1.0)].concat());
+        assert!(room.acts().ends_with(&sent("reply to Noah.")));
+        match close {
+            "word" => {
+                room.texts = vec!["Close yourself."];
+                room.hear([speech_for(0.6), quiet(0.6)].concat());
+                let acts = room.acts();
+                let end = [Act::Hide, Act::Speaking(false), Act::Microphone(false)];
+                assert!(acts.ends_with(&end), "{acts:?}");
+            }
+            "key" => {
+                room.key(true);
+                assert_eq!(room.acts(), [Act::Microphone(false), Act::Hide]);
+            }
+            _ => assert_eq!(room.voice.hidden(), [Act::Microphone(false)]),
+        }
+        assert_eq!(room.state(), State::Off);
+    }
 }
 #[test]
-fn a_muted_microphone_hears_nothing_until_the_user_turns_it_on() {
-    let mut room = room(Listening::OpenMic, &["Hey Jarvis, mute."]);
-    room.hear([quiet(1.0), speech_for(1.0), quiet(1.0)].concat());
-    assert_eq!(room.state(), State::Muted);
-    let jobs = room.jobs.len();
-    room.acts();
-    room.hear([speech_for(2.0), quiet(1.0)].concat());
-    assert_eq!((room.acts(), room.jobs.len()), (vec![], jobs));
-    let acts = room.voice.button();
-    assert_eq!(acts, [Act::Microphone(true)]);
+fn an_open_microphone_and_a_wake_word_work_together() {
+    let mut room = room((true, true), &["Hey Jarvis, open Mail."]);
     assert_eq!(room.state(), State::Waiting);
-    let acts = room.voice.button();
-    assert_eq!(acts, [Act::Microphone(false)]);
-    assert_eq!(room.state(), State::Muted);
+    room.hear([speech_for(1.0), quiet(1.0)].concat());
+    assert!(room.acts().ends_with(&sent("open Mail.")));
+    assert_eq!(room.state(), State::Live);
+    // Closing goes back to the wake word, and the microphone is never turned off.
+    assert_eq!(room.voice.hidden(), []);
+    assert_eq!(room.state(), State::Waiting);
+    assert_eq!(room.voice.hidden(), []);
 }
 #[test]
-fn a_request_can_follow_an_answer_without_the_wake_word_for_ten_seconds() {
-    let mut room = room(Listening::OpenMic, &["Reply to her."]);
-    room.acts();
-    room.voice.answered();
-    assert_eq!(room.state(), State::FollowUp);
-    // A noise is no request yet, so the answer stays in sight.
-    room.hear([quiet(4.0), speech_for(0.3)].concat());
-    assert_eq!(room.state(), State::FollowUp);
-    room.hear([speech_for(0.5), quiet(0.4)].concat());
-    assert_eq!(room.state(), State::Listening);
-    room.hear(quiet(0.6));
+fn a_noise_in_the_room_interrupts_nothing() {
+    let mut room = live(&[""]);
+    room.hear([speech_for(0.4), quiet(1.5), speech_for(0.4), quiet(1.5)].concat());
+    assert_eq!((room.acts(), room.state()), (vec![], State::Live));
+    assert!(!room.jobs.is_empty());
+    let audio = |room: &Room| match &room.voice.mind {
+        Mind::Talking(talk) => talk.heard.audio.len(),
+        _ => panic!("not listening"),
+    };
+    assert!(audio(&room) < samples(3000));
+    room.hear(quiet(60.0));
+    assert!(audio(&room) <= AIR);
+}
+#[test]
+fn stop_listening_turns_the_microphone_off_also_while_it_is_muted() {
+    for muted in [false, true] {
+        let mut room = live(&["Stop listening."]);
+        if muted {
+            let acts = room.voice.button();
+            room.take(acts);
+            assert_eq!(room.state(), State::Muted);
+        }
+        room.hear([quiet(0.5), speech_for(0.6), quiet(1.0)].concat());
+        let acts = room.acts();
+        assert_eq!(acts.last(), Some(&Act::Microphone(false)), "{acts:?}");
+        assert!(!acts.contains(&Act::Hide));
+        assert_eq!(room.state(), State::Off);
+    }
+}
+#[test]
+fn mute_sends_nothing_until_unmute_the_wake_word_or_the_shortcut() {
+    for (end, texts) in [
+        ("word", "Unmute."),
+        ("wake", "Hey Jarvis, open Mail."),
+        ("key", ""),
+        ("button", ""),
+    ] {
+        let mut room = live(&["Mute."]);
+        room.hear([speech_for(0.4), quiet(0.6)].concat());
+        assert_eq!(room.acts(), [begun(), vec![Act::Speaking(false)]].concat());
+        assert_eq!(room.state(), State::Muted);
+        room.texts = vec!["Reply to Maya."];
+        room.hear([speech_for(2.0), quiet(2.0)].concat());
+        assert_eq!((room.acts(), room.state()), (vec![], State::Muted));
+        // Only the small model heard it, for the words that end this.
+        assert!(room.jobs[1..].iter().all(|job| job.wake && job.words));
+        room.texts = vec![texts];
+        match end {
+            "key" => room.key(true),
+            "button" => {
+                let acts = room.voice.button();
+                room.take(acts);
+            }
+            _ => room.hear([speech_for(1.0), quiet(1.0)].concat()),
+        }
+        let acts = room.acts();
+        match end {
+            "wake" => assert!(acts.ends_with(&sent("open Mail."))),
+            "key" => assert_eq!(acts, begun()),
+            _ => assert_eq!(acts, []),
+        }
+        let state = if end == "key" {
+            State::Listening
+        } else {
+            State::Live
+        };
+        assert_eq!(room.state(), state, "{end}");
+    }
+    let mut room = live(&["Close."]);
+    let acts = room.voice.button();
+    assert_eq!((acts, room.state()), (vec![], State::Muted));
+    room.hear([speech_for(0.4), quiet(1.0)].concat());
+    assert_eq!(room.acts(), [Act::Microphone(false), Act::Hide]);
+}
+#[test]
+fn stop_ends_the_request_sooner_than_other_words() {
+    let mut room = live(&["Stop."]);
+    room.voice.situation(true, None);
+    room.hear([speech_for(0.4), quiet(0.5)].concat());
     assert_eq!(
         room.acts(),
-        [
-            Act::Reveal,
-            Act::Speaking(true),
-            Act::Speaking(false),
-            submit("Reply to her.")
-        ]
+        [begun(), vec![Act::Stop, Act::Speaking(false)]].concat()
     );
-    room.voice.answered();
-    room.hear(quiet(10.1));
-    assert_eq!((room.acts(), room.state()), (vec![], State::Waiting));
-    room.texts = vec!["Thank you."];
-    room.voice.answered();
-    room.hear([quiet(1.0), speech_for(0.8), quiet(1.0)].concat());
-    assert!(!room.acts().iter().any(|act| matches!(act, Act::Submit(_))));
+    assert_eq!(room.state(), State::Live);
+}
 
-    let mut strict = options(Listening::OpenMic);
-    strict.follow_up = false;
-    room.voice.configure(strict);
-    room.voice.answered();
+const SURE: Verdict = Verdict {
+    meant: 0.9,
+    finished: 0.9,
+};
+fn judging(texts: &[&'static str], verdict: Option<Verdict>) -> Room {
+    let mut room = live(texts);
+    let mut options = options(true, false);
+    options.judge = true;
+    room.voice.configure(options);
+    room.verdict = verdict;
+    room
+}
+#[test]
+fn the_judge_keeps_what_is_said_to_others_from_the_assistant() {
+    let others = Verdict { meant: 0.2, ..SURE };
+    let mut room = judging(&["Did you feed the dog?"], Some(others));
+    room.hear([speech_for(1.0), quiet(2.0)].concat());
+    assert_eq!((room.acts(), room.state()), (vec![], State::Live));
+    assert_eq!(room.judged.len(), 1);
+    // A wake word and the words for Conch itself need no judge.
+    room.texts = vec!["Hey Jarvis, open Mail."];
+    room.hear([speech_for(1.0), quiet(2.0)].concat());
+    assert!(room.acts().ends_with(&sent("open Mail.")));
+    room.texts = vec!["Stop."];
+    room.hear([speech_for(0.4), quiet(1.0)].concat());
+    assert!(room.acts().contains(&Act::Stop));
+    // Without a verdict the assistant has to decide.
+    room.verdict = None;
+    room.texts = vec!["Reply to her."];
+    room.hear([speech_for(1.0), quiet(1.0)].concat());
+    assert!(room.acts().contains(&submit("Reply to her.", true)));
+    room.verdict = Some(SURE);
+    room.texts = vec!["Reply to him."];
+    room.hear([speech_for(1.0), quiet(1.0)].concat());
+    assert!(room.acts().contains(&submit("Reply to him.", false)));
+}
+#[test]
+fn words_that_turn_out_to_be_for_others_release_the_running_request() {
+    let mut room = judging(
+        &["Can you open"],
+        Some(Verdict {
+            finished: 0.3,
+            ..SURE
+        }),
+    );
+    room.hear(speech_for(0.8));
+    assert_eq!(room.acts(), begun());
+    room.texts = vec!["Can you open the door for grandma?"];
+    room.verdict = Some(Verdict { meant: 0.1, ..SURE });
+    room.hear([speech_for(1.0), quiet(1.0)].concat());
+    assert_eq!(
+        (room.acts(), room.state()),
+        (vec![Act::Speaking(false)], State::Live)
+    );
+}
+#[test]
+fn the_judge_decides_when_a_request_is_finished() {
+    let time = |finished| {
+        let mut room = judging(
+            &["Write a note that says"],
+            Some(Verdict { finished, ..SURE }),
+        );
+        room.hear(speech_for(1.0));
+        let mut waited = 0;
+        while !submits(&room.acts()) {
+            room.hear(quiet(0.1));
+            waited += 1;
+        }
+        waited
+    };
+    assert!(time(0.9) <= 5, "{}", time(0.9));
+    assert!((9..=10).contains(&time(0.3)), "{}", time(0.3));
+    assert!((24..=27).contains(&time(0.02)), "{}", time(0.02));
+    // What follows a pause in an unfinished sentence belongs to it.
+    let mut room = judging(&["Write a note that says"], None);
+    room.verdict = Some(Verdict {
+        finished: 0.02,
+        ..SURE
+    });
+    room.hear([speech_for(1.0), quiet(1.8)].concat());
+    room.texts = vec!["Write a note that says hello."];
+    room.verdict = Some(SURE);
+    room.hear([speech_for(0.6), quiet(1.0)].concat());
+    assert!(
+        room.acts()
+            .ends_with(&sent("Write a note that says hello."))
+    );
+}
+#[test]
+fn a_slow_judge_is_waited_for_and_its_old_answers_do_not_count() {
+    let mut room = judging(&["Reply to her."], None);
+    room.silent_judge = true;
+    room.hear([speech_for(1.0), quiet(1.5)].concat());
+    assert_eq!(room.acts(), []);
+    let (number, words) = room.judged[0].clone();
+    assert_eq!(words, "Reply to her.");
+    assert_eq!(room.voice.judged(number + 1, Some(SURE)), []);
+    let acts = room.voice.judged(number, Some(SURE));
+    assert_eq!(acts, [begun(), sent("Reply to her.")].concat());
+    assert_eq!(room.voice.judged(number, Some(SURE)), []);
+}
+
+#[test]
+fn a_spoken_yes_never_answers_a_question_and_a_spoken_no_does() {
+    let mut room = room(HAND, &["Yes."]);
+    let ask = |room: &mut Room, asking| {
+        room.voice.situation(true, asking);
+        room.key(true);
+        room.hear([quiet(0.4), speech_for(0.5), quiet(0.4)].concat());
+        room.acts();
+        room.key(false);
+        room.acts().split_off(1)
+    };
+    let released = Act::Speaking(false);
+    assert_eq!(ask(&mut room, Some(7)), std::slice::from_ref(&released));
+    assert!(room.voice.sight().notice.contains("Allow once"));
+    assert_eq!(ask(&mut room, None), sent("Yes."));
+    room.texts = vec!["No."];
+    assert_eq!(ask(&mut room, Some(7)), [Act::Refuse(7), released]);
+}
+#[test]
+fn a_no_needs_no_wake_word_and_answers_only_the_question_it_followed() {
+    for mode in [WAKE, OPEN] {
+        let mut room = room(mode, &["No."]);
+        if mode == OPEN {
+            room = live(&["No."]);
+        }
+        let mut say_no = |before, after| {
+            room.acts();
+            room.voice.situation(true, before);
+            room.hear([quiet(1.0), speech_for(0.4)].concat());
+            room.voice.situation(true, after);
+            room.hear(quiet(1.0));
+            let refuses = |act: Act| match act {
+                Act::Refuse(question) => Some(question),
+                _ => None,
+            };
+            room.acts().into_iter().find_map(refuses)
+        };
+        assert_eq!(say_no(Some(7), Some(7)), Some(7));
+        assert_eq!(say_no(Some(7), Some(8)), Some(7));
+        assert_eq!(say_no(None, Some(8)), None);
+    }
+}
+#[test]
+fn a_slow_recognizer_adds_nothing_that_was_said_after_the_request() {
+    let mut room = room(WAKE, &[]);
+    room.slow = true;
+    room.acts();
+    room.hear([quiet(1.0), speech_for(1.0), quiet(1.2)].concat());
+    assert_eq!(room.jobs.len(), 1);
+    // Somebody else talks while the recognizer still works.
+    room.hear([speech_for(3.0), quiet(0.2)].concat());
+    assert_eq!(room.jobs.len(), 1);
+    room.answer("Hey Jarvis, open Mail.");
+    assert_eq!(room.acts(), begun());
+    assert!(
+        !room.jobs[1].wake && room.length() < 2.3,
+        "{}",
+        room.length()
+    );
+    room.hear(speech_for(1.0));
+    room.answer("Hey Jarvis, open Mail.");
+    assert_eq!(room.acts(), sent("open Mail."));
+}
+#[test]
+fn a_slow_recognizer_still_lets_the_request_follow_the_wake_word_alone() {
+    let mut room = room(WAKE, &[]);
+    room.slow = true;
+    room.acts();
+    room.hear([quiet(1.0), speech_for(0.8), quiet(1.2)].concat());
+    room.hear([speech_for(1.0), quiet(1.2), speech_for(2.0)].concat());
+    room.answer("Hey Jarvis.");
+    assert!(room.length() < 2.2, "{}", room.length());
+    room.answer("Hey Jarvis.");
+    // Now with the words after the pause, and without those after the next one.
+    assert!((2.8..4.4).contains(&room.length()), "{}", room.length());
+    room.answer("Hey Jarvis. Open Mail.");
+    assert!(room.acts().ends_with(&sent("Open Mail.")));
+}
+#[test]
+fn what_is_said_while_the_recognizer_works_is_checked_afterwards() {
+    let mut room = room(WAKE, &[]);
+    room.slow = true;
+    room.acts();
+    room.hear([quiet(1.0), speech_for(1.0), quiet(0.5)].concat());
+    room.hear([speech_for(1.0), quiet(1.5), speech_for(1.0)].concat());
+    assert_eq!(room.jobs.len(), 1);
+    room.answer("Nice weather.");
+    assert!(
+        room.jobs[1].wake && room.length() < 1.8,
+        "{}",
+        room.length()
+    );
+    room.answer("Hey Jarvis, open Mail.");
+    assert_eq!(room.acts(), begun());
+    // The sentence after the request is checked for a wake word again.
+    room.answer("Hey Jarvis, open Mail.");
+    assert_eq!(room.acts(), sent("open Mail."));
+    room.hear(quiet(1.0));
+    assert!(room.jobs[3].wake);
+    room.answer("Hey Jarvis, open Notes.");
+    assert_eq!(room.acts(), begun());
+}
+#[test]
+fn the_wake_word_is_kept_until_the_recognizer_has_answered() {
+    let mut room = room(WAKE, &[]);
+    room.slow = true;
+    room.acts();
+    room.hear([quiet(1.0), speech_for(15.0)].concat());
+    room.answer("Hey Jarvis, write that");
+    assert!(room.length() > 15.0, "{}", room.length());
+    // A recognizer that never answers does not fill the memory.
+    let mut room = self::room(WAKE, &[]);
+    room.slow = true;
+    room.hear([quiet(1.0), speech_for(100.0)].concat());
+    let Mind::Waiting(air) = &room.voice.mind else {
+        panic!("not waiting");
+    };
+    assert!(air.heard.audio.len() <= BEHIND);
+    room.answer("Nice weather.");
     assert_eq!(room.state(), State::Waiting);
 }
 #[test]
-fn a_spoken_yes_never_answers_a_question_and_a_spoken_no_does() {
-    let mut room = room(Listening::Toggle, &["Yes."]);
-    let ask = |room: &mut Room, asking| {
-        room.voice.situation(true, asking);
+fn speech_without_an_end_is_dropped_and_says_so() {
+    for mode in [HAND, WAKE, OPEN] {
+        let mut room = room(mode, &["Hey Jarvis, and so on"]);
+        if mode == OPEN {
+            room = live(&["And so on"]);
+        } else if mode == HAND {
+            room.key(true);
+        }
+        room.hear(speech_for(3.0));
         room.acts();
-        room.key(true);
-        room.hear([quiet(0.4), speech_for(0.5), quiet(0.4)].concat());
-        room.key(true);
-        room.acts().split_off(5)
-    };
-    assert_eq!(ask(&mut room, true), []);
-    assert!(room.voice.sight().notice.contains("Allow once"));
-    assert_eq!(ask(&mut room, false), [submit("Yes.")]);
-    room.texts = vec!["No."];
-    assert_eq!(ask(&mut room, true), [Act::Refuse]);
+        room.texts = vec!["and so on"];
+        room.hear(speech_for(LONGEST as f32 / RATE as f32));
+        let acts = room.acts();
+        assert_eq!(acts[0], Act::Speaking(false));
+        assert!(!submits(&acts));
+        // With an open microphone it is most likely a video.
+        let said = room.voice.sight().notice.contains("too long");
+        assert_eq!(said, mode != OPEN);
+    }
 }
 #[test]
-fn changing_the_mode_ends_what_is_said_and_moves_the_microphone() {
-    let mut room = room(Listening::OpenMic, &["Hey Jarvis, open"]);
+fn another_microphone_keeps_the_mute_and_restarts_only_one_that_stays_on() {
+    let restart = [Act::Microphone(false), Act::Microphone(true)];
+    let mut room = room(WAKE, &["Hey Jarvis, open"]);
+    assert_eq!(room.voice.reopen(), restart);
     room.hear([quiet(1.0), speech_for(1.4)].concat());
-    room.acts();
-    let acts = room.voice.configure(options(Listening::PushToTalk));
+    let acts = room.voice.reopen();
+    assert_eq!(acts[0], Act::Speaking(false));
+    assert_eq!(acts[1..], restart);
+    let mut room = live(&[]);
+    room.voice.button();
+    assert_eq!(room.voice.reopen(), restart);
+    assert_eq!(room.state(), State::Muted);
+    // A request that is being spoken goes on with the microphone that hears it.
+    let mut room = self::room(HAND, &[]);
+    assert_eq!(room.voice.reopen(), []);
+    room.key(true);
+    assert_eq!(room.voice.reopen(), []);
+    assert_eq!(room.state(), State::Listening);
+}
+#[test]
+fn changed_settings_move_the_microphone_and_drop_what_is_said() {
+    let mut room = room(WAKE, &["Hey Jarvis, open"]);
+    room.hear([quiet(1.0), speech_for(1.4)].concat());
+    let acts = room.voice.configure(options(false, false));
     assert_eq!(acts, [Act::Speaking(false), Act::Microphone(false)]);
     assert_eq!(room.state(), State::Off);
-    assert_eq!(room.voice.configure(options(Listening::PushToTalk)), []);
-    let acts = room.voice.configure(options(Listening::OpenMic));
+    assert_eq!(room.voice.configure(options(false, false)), []);
+    let acts = room.voice.configure(options(false, true));
     assert_eq!(acts, [Act::Microphone(true)]);
     assert_eq!(room.voice.quit(), [Act::Microphone(false)]);
     assert_eq!(room.voice.quit(), []);
-    let acts = room.voice.configure(options(Listening::OpenMic));
-    assert_eq!(acts, [Act::Microphone(true)]);
+    let mut room = live(&[]);
+    room.voice.button();
+    assert_eq!(room.voice.configure(options(false, true)), []);
+    assert_eq!(room.state(), State::Waiting);
 }
 #[test]
 fn a_result_for_speech_that_was_cancelled_does_not_count() {
-    let mut voice = Voice::default();
-    voice.configure(options(Listening::Toggle));
-    voice.button();
-    let mut acts = vec![];
-    for part in [quiet(0.4), speech_for(0.8)].concat().chunks(1600) {
-        acts.extend(voice.feed(part));
-    }
-    let Some(Act::Recognize(job)) = acts.pop() else {
-        panic!("nothing was recognized");
-    };
-    assert_eq!(
-        voice.cancel(),
-        [Act::Speaking(false), Act::Microphone(false)]
-    );
-    assert_eq!(voice.recognized(job.number, Ok("Open Mail".into())), []);
-    voice.button();
-    assert_eq!(voice.recognized(job.number, Ok("Open Mail".into())), []);
-    assert_eq!(voice.sight().words, "");
+    let mut room = room(HAND, &[]);
+    room.slow = true;
+    room.key(true);
+    room.hear(speech_for(0.8));
+    let number = room.jobs[0].number;
+    let text = || Ok("Open Mail".to_string().into());
+    let released = [Act::Speaking(false), Act::Microphone(false)];
+    assert_eq!(room.voice.cancel(), released);
+    assert_eq!(room.voice.cancel(), []);
+    assert_eq!(room.voice.recognized(number, text()), []);
+    room.key(true);
+    assert_eq!(room.voice.recognized(number, text()), []);
+    assert_eq!(room.voice.sight().words, "");
 }

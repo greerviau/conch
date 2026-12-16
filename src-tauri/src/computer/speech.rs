@@ -9,13 +9,13 @@ use crate::{lock::Locked, log};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering::SeqCst},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The argument that makes Conch's program the process that computes speech.
 pub const WORKER: &str = "--speech-worker";
@@ -23,6 +23,8 @@ pub const WORKER: &str = "--speech-worker";
 const RATE: u32 = 44_100;
 /// How long the process stays running after an answer. It holds about 500 MB.
 const REST: Duration = Duration::from_secs(120);
+/// The longest wait for one part of an answer. The models can have to load first.
+const PATIENCE: Duration = Duration::from_secs(30);
 /// The longest part of an answer that is computed at once, in characters. The first part decides
 /// how long the user waits for the voice.
 const PART: usize = 160;
@@ -323,7 +325,13 @@ fn parts(text: &str) -> Vec<String> {
 
 /// Turns text into sound.
 pub trait Synthesis: Send {
-    fn sound(&mut self, text: &str, style: &Style) -> Result<Vec<i16>, String>;
+    /// Returns early, with an error, once the sound is no longer `wanted`.
+    fn sound(
+        &mut self,
+        text: &str,
+        style: &Style,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<i16>, String>;
     /// Gets ready for text that is about to come.
     fn warm(&mut self) {}
     fn rest(&mut self) {}
@@ -347,42 +355,109 @@ struct Task {
 /// The process that computes the neural voice.
 pub struct Neural {
     data: PathBuf,
-    process: Option<(Child, ChildStdin, ChildStdout)>,
+    process: Option<Process>,
+}
+struct Process {
+    child: Child,
+    input: ChildStdin,
+    /// The sounds, which a thread reads, so that no wait for one is without an end.
+    sounds: Receiver<std::io::Result<Vec<i16>>>,
+    /// The sounds that were asked for and that nobody waits for any more.
+    owed: usize,
+}
+impl Process {
+    fn start(command: &mut Command) -> Option<Self> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let (input, mut output) = (child.stdin.take()?, child.stdout.take()?);
+        let (send, sounds) = channel();
+        std::thread::spawn(move || {
+            loop {
+                let sound = receive(&mut output);
+                let ended = sound.is_err();
+                if send.send(sound).is_err() || ended {
+                    return;
+                }
+            }
+        });
+        Some(Self {
+            child,
+            input,
+            sounds,
+            owed: 0,
+        })
+    }
+    /// Returns nothing when the sound is no longer `wanted`.
+    fn ask(
+        &mut self,
+        task: &str,
+        wanted: &dyn Fn() -> bool,
+        patience: Duration,
+    ) -> Result<Option<Vec<i16>>, String> {
+        let failed = |_| "The voice failed".to_string();
+        writeln!(self.input, "{task}")
+            .and_then(|_| self.input.flush())
+            .map_err(failed)?;
+        self.owed += 1;
+        let start = Instant::now();
+        while wanted() {
+            match self.sounds.recv_timeout(Duration::from_millis(20)) {
+                Ok(sound) => {
+                    self.owed -= 1;
+                    let sound = sound.map_err(failed)?;
+                    if self.owed > 0 {
+                        continue;
+                    }
+                    if sound.is_empty() {
+                        return Err("The voice failed".into());
+                    }
+                    return Ok(Some(sound));
+                }
+                Err(RecvTimeoutError::Timeout) if start.elapsed() < patience => {}
+                Err(_) => return Err("The voice does not answer".into()),
+            }
+        }
+        Ok(None)
+    }
+}
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 impl Neural {
     pub fn new(data: PathBuf) -> Self {
         let process = None;
         Self { data, process }
     }
-    fn ensure(&mut self) -> Result<(), String> {
-        if self.process.is_some() {
-            return Ok(());
+    fn ensure(&mut self) -> Result<&mut Process, String> {
+        if self.process.is_none() {
+            let program = std::env::current_exe().ok();
+            self.process = program.and_then(|program| {
+                let mut command = Command::new(program);
+                Process::start(command.arg(WORKER).arg(folder(&self.data)))
+            });
         }
-        let failed = |_| "The voice cannot start";
-        let program = std::env::current_exe().map_err(failed)?;
-        let mut child = Command::new(program)
-            .arg(WORKER)
-            .arg(folder(&self.data))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(failed)?;
-        if let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) {
-            self.process = Some((child, input, output));
-        }
-        Ok(())
+        self.process
+            .as_mut()
+            .ok_or_else(|| "The voice cannot start".into())
     }
 }
 impl Synthesis for Neural {
-    fn sound(&mut self, text: &str, style: &Style) -> Result<Vec<i16>, String> {
+    fn sound(
+        &mut self,
+        text: &str,
+        style: &Style,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<i16>, String> {
         if !installed(&self.data) {
             return Err("The voice is not downloaded".into());
         }
-        self.ensure()?;
-        let Some((_, input, output)) = &mut self.process else {
-            return Err("The voice cannot start".into());
-        };
         let task = Task {
             text: text.into(),
             voice: style.voice.clone(),
@@ -390,12 +465,11 @@ impl Synthesis for Neural {
             steps: style.quality.steps(),
         };
         let task = serde_json::to_string(&task).unwrap_or_default();
-        let sent = writeln!(input, "{task}").and_then(|_| input.flush());
-        let sound = sent.and_then(|_| receive(output));
+        let sound = self.ensure()?.ask(&task, wanted, PATIENCE);
         if sound.is_err() {
             self.rest();
         }
-        sound.map_err(|_| "The voice failed".into())
+        sound?.ok_or_else(|| "Nobody waits for this".into())
     }
     fn warm(&mut self) {
         if installed(&self.data) {
@@ -403,15 +477,7 @@ impl Synthesis for Neural {
         }
     }
     fn rest(&mut self) {
-        if let Some((mut child, ..)) = self.process.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-impl Drop for Neural {
-    fn drop(&mut self) {
-        self.rest();
+        self.process = None;
     }
 }
 /// Reads one sound: the number of its samples, then the samples.
@@ -419,7 +485,11 @@ fn receive(from: &mut impl Read) -> std::io::Result<Vec<i16>> {
     let mut count = [0; 4];
     from.read_exact(&mut count)?;
     let count = u32::from_le_bytes(count) as usize;
-    if count == 0 || count > RATE as usize * 120 {
+    // A part that could not be computed has no samples.
+    if count == 0 {
+        return Ok(vec![]);
+    }
+    if count > RATE as usize * 120 {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     let mut bytes = vec![0; count * 2];
@@ -555,7 +625,7 @@ fn speak(
             let parts = &parts;
             scope.spawn(move || {
                 for part in parts {
-                    let sound = synthesis.sound(part, style);
+                    let sound = synthesis.sound(part, style, current);
                     let failed = sound.is_err();
                     if !current() || send.send(sound).is_err() || failed {
                         return;
@@ -571,7 +641,9 @@ fn speak(
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Ok(Err(error)) => {
-                        log::error("computer use", &error);
+                        if current() {
+                            log::error("computer use", &error);
+                        }
                         break;
                     }
                     Err(RecvTimeoutError::Disconnected) => break,

@@ -52,11 +52,14 @@ const saved: ComputerUse = {
   model: "claude-opus-5-5",
   codex_model: "gpt-6.2-sol",
   hermes: "http://127.0.0.1:8642",
-  listening: "push_to_talk",
+  context: "",
+  keep_open: false,
+  wake: false,
   wake_words: ["Hey Jarvis"],
+  wake_models: [],
   sensitivity: "balanced",
-  follow_up: true,
-  early: true,
+  judge: false,
+  early: "prepare",
   point: true,
   speak: false,
   voice: "F1",
@@ -90,24 +93,28 @@ afterEach(() => {
 });
 function Page({ stored }: { stored: ComputerUse }) {
   const [draft, setDraft] = useState(stored);
+  const [kept, setKept] = useState(stored);
   const view = {
-    settings: { computer_use: stored },
+    settings: { computer_use: kept },
     claude_models: [
       { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
       { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
     ],
   } as unknown as View;
   return (
-    <ComputerUsePage
-      view={view}
-      draft={draft}
-      onChange={(patch) => {
-        changed(patch);
-        setDraft((d) => ({ ...d, ...patch }));
-      }}
-      command={command}
-      onCapture={async () => {}}
-    />
+    <>
+      <ComputerUsePage
+        view={view}
+        draft={draft}
+        onChange={(patch) => {
+          changed(patch);
+          setDraft((d) => ({ ...d, ...patch }));
+        }}
+        command={command}
+        onCapture={async () => {}}
+      />
+      <button onClick={() => setKept(draft)}>Save</button>
+    </>
   );
 }
 const open = async (stored: Partial<ComputerUse> = {}) => {
@@ -291,6 +298,22 @@ it("checks the assistant that is chosen and turns on only after a save", async (
   );
   expect(button("Turn on computer use").disabled).toBe(true);
   expect(screen.getByText(/Save your changes before/)).toBeTruthy();
+  // Conch checks the address only once it is saved, so a save asks again.
+  const before = asked().length;
+  fireEvent.click(button("Save"));
+  await waitFor(() => expect(asked()).toHaveLength(before + 1));
+  await waitFor(() =>
+    expect(button("Turn on computer use").disabled).toBe(false),
+  );
+});
+it("keeps a text about the user for the assistant", async () => {
+  await open({ context: "I use Gmail." });
+  const text = screen.getByLabelText("Your context") as HTMLTextAreaElement;
+  expect(text.value).toBe("I use Gmail.");
+  choose("Your context", "I use Gmail in Brave.");
+  expect(changed).toHaveBeenLastCalledWith({
+    context: "I use Gmail in Brave.",
+  });
 });
 it("ignores the answer about an assistant that is no longer chosen", async () => {
   await open();
@@ -314,11 +337,9 @@ it("offers the models of Codex", async () => {
   choose("Computer use model", "gpt-6.3-astra");
   expect(changed).toHaveBeenLastCalledWith({ codex_model: "gpt-6.3-astra" });
 });
-it("shows the wake words only for open mic and keeps at least one", async () => {
+it("offers the wake words before they are on, and keeps at least one", async () => {
   await open();
   fireEvent.click(button("Controls"));
-  expect(screen.queryByText("Wake words")).toBeNull();
-  choose("How Conch listens", "open_mic");
   expect(button("Remove Hey Jarvis").disabled).toBe(true);
   const entry = screen.getByLabelText("Wake word");
   for (const [text, refused] of [
@@ -338,18 +359,69 @@ it("shows the wake words only for open mic and keeps at least one", async () => 
   choose("Sensitivity", "high");
   expect(changed).toHaveBeenLastCalledWith({ sensitivity: "high" });
 });
-it("turns each way to answer and to start early on and off", async () => {
-  await open({ listening: "open_mic" });
+it("adds a wake word file, which can replace the phrases", async () => {
+  await open();
+  fireEvent.click(button("Controls"));
+  const model = { file: "1.onnx", name: "Hey Conch" };
+  const answers: (() => Promise<unknown>)[] = [
+    () => Promise.resolve(null),
+    () => Promise.reject("This is no openWakeWord file"),
+    () => Promise.resolve(model),
+  ];
+  ipc.mockImplementation((name: string) =>
+    name === "computer_wake_model" ? answers.shift()!() : Promise.resolve(all),
+  );
+  const add = () =>
+    act(async () => void fireEvent.click(button("Add .onnx file")));
+  // The user closed the file window.
+  await add();
+  expect(changed).not.toHaveBeenCalled();
+  await add();
+  expect(screen.getByRole("alert").textContent).toContain("no openWakeWord");
+  await add();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(changed).toHaveBeenLastCalledWith({ wake_models: [model] });
+  fireEvent.click(button("Remove Hey Jarvis"));
+  expect(changed).toHaveBeenLastCalledWith({ wake_words: [] });
+  expect(button("Remove the file Hey Conch").disabled).toBe(true);
+});
+it("turns each way to listen and to answer on and off", async () => {
+  await open();
   fireEvent.click(button("Controls"));
   for (const [name, patch] of [
-    ["Start while I speak", { early: false }],
-    ["Keep listening after an answer", { follow_up: false }],
+    ["Keep mic open", { keep_open: true }],
+    ["Listen for a wake word", { wake: true }],
     ["Point at things", { point: false }],
     ["Speak answers", { speak: true }],
   ] as const) {
     fireEvent.click(screen.getByRole("checkbox", { name }));
     expect(changed).toHaveBeenLastCalledWith(patch);
   }
+  expect(screen.getByText(/opens an app you name/)).toBeTruthy();
+  choose("While you speak", "act");
+  expect(changed).toHaveBeenLastCalledWith({ early: "act" });
+  expect(screen.getByText(/gets your words as you say them/)).toBeTruthy();
+});
+it("asks whether Jev works only once it is on, and says why it does not", async () => {
+  ipc.mockImplementation((name: string) =>
+    name === "computer_judge"
+      ? Promise.resolve("Set JEV_API_KEY in your shell profile")
+      : (other(name) ?? Promise.resolve(needs)),
+  );
+  await open();
+  fireEvent.click(button("Controls"));
+  const tried = () =>
+    ipc.mock.calls.filter(([name]) => name === "computer_judge");
+  expect(tried()).toHaveLength(0);
+  const jev = screen.getByRole("checkbox", { name: "Judge speech with Jev" });
+  fireEvent.click(jev);
+  expect(changed).toHaveBeenLastCalledWith({ judge: true });
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Set JEV_API_KEY",
+  );
+  fireEvent.click(jev);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(tried()).toHaveLength(1);
 });
 it("downloads the voice, plays it as drafted, and needs neither for macOS", async () => {
   await open({ speak: true });

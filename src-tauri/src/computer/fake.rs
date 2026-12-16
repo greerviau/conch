@@ -29,11 +29,17 @@ pub struct Mail {
 #[derive(Clone, Default)]
 pub struct Fake {
     pub mail: Arc<Mutex<Mail>>,
+    /// How many times anyone asked for the windows.
+    pub looks: Arc<Mutex<usize>>,
+    /// The position of a song that plays in the mail window.
+    pub song: Arc<Mutex<Option<u32>>>,
+    pub media: Arc<Mutex<Vec<String>>>,
     reads: u32,
 }
 
 impl Desktop for Fake {
     fn windows(&mut self) -> Result<Vec<Window>, String> {
+        *self.looks.lock().unwrap() += 1;
         let mail = self.mail.lock().unwrap();
         let window = |id, app: &str, title: &str, z| Window {
             id,
@@ -106,6 +112,14 @@ impl Desktop for Fake {
             bounds: window.bounds,
             ..View::default()
         };
+        let position;
+        let mut elements = elements;
+        if let Some(seconds) = self.song.lock().unwrap().as_mut() {
+            *seconds += 1;
+            position = format!("0:{seconds:02}");
+            elements.push(("AXSlider", "Position", &position));
+            elements.push(("AXStaticText", "", &position));
+        }
         for (id, (role, label, value)) in elements.into_iter().enumerate() {
             view.tree
                 .push_str(&format!("- [{id}] {role} \"{label}\" = \"{value}\"\n"));
@@ -195,6 +209,10 @@ impl Desktop for Fake {
         _: &[String],
         _: &dyn Fn() -> bool,
     ) -> Result<String, String> {
+        Ok("sent, not confirmed".into())
+    }
+    fn media(&mut self, action: &str) -> Result<String, String> {
+        self.media.lock().unwrap().push(action.into());
         Ok("sent, not confirmed".into())
     }
     fn menu(&mut self, _: &Window, _: &[String]) -> Result<String, String> {

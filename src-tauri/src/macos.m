@@ -169,6 +169,39 @@ void conch_widget_fit(void *window, double height) {
     [panel invalidateShadow];
 }
 
+// Presses a key such as Play on the keyboard, which macOS gives to the app that plays.
+void conch_media_key(int key) {
+    @autoreleasepool {
+        for (int down = 1; down >= 0; down--) {
+            NSEvent *event = [NSEvent otherEventWithType:NSEventTypeSystemDefined location:NSZeroPoint modifierFlags:down ? 0xa00 : 0xb00 timestamp:0 windowNumber:0 context:nil subtype:8 data1:(key << 16) | ((down ? 0xa : 0xb) << 8) data2:-1];
+            CGEventPost(kCGHIDEventTap, event.CGEvent);
+        }
+    }
+}
+// Returns whether another process plays sound, or -1 when macOS does not tell.
+int conch_media_playing(void) {
+    if (@available(macOS 14.4, *)) {
+        AudioObjectPropertyAddress address = {kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        UInt32 size = 0;
+        if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, NULL, &size)) return -1;
+        NSMutableData *list = [NSMutableData dataWithLength:size];
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &size, list.mutableBytes)) return -1;
+        const AudioObjectID *processes = list.bytes;
+        for (UInt32 i = 0; i < size / sizeof(AudioObjectID); i++) {
+            AudioObjectPropertyAddress of = {kAudioProcessPropertyPID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+            pid_t pid = 0;
+            UInt32 running = 0, length = sizeof pid;
+            AudioObjectGetPropertyData(processes[i], &of, 0, NULL, &length, &pid);
+            of.mSelector = kAudioProcessPropertyIsRunningOutput;
+            length = sizeof running;
+            AudioObjectGetPropertyData(processes[i], &of, 0, NULL, &length, &running);
+            if (running && pid != getpid()) return 1;
+        }
+        return 0;
+    }
+    return -1;
+}
+
 int conch_screen_geometry(double *values) {
     NSScreen *screen = NSScreen.screens.firstObject;
     if (!screen) return 1;
@@ -267,7 +300,7 @@ void conch_ears_stop(void) {
     }
 }
 // Returns the rate of the audio, or 0 when the microphone does not start.
-double conch_ears_start(const char *device, bool echo) {
+double conch_ears_start(const char *device) {
     @autoreleasepool {
         conch_ears_stop();
         conch_ears_stale = false;
@@ -276,17 +309,15 @@ double conch_ears_start(const char *device, bool echo) {
         AVAudioEngine *engine = [AVAudioEngine new];
         @try {
             AVAudioInputNode *input = engine.inputNode;
-            if (echo && ![input setVoiceProcessingEnabled:YES error:nil]) return 0;
-            if (echo) {
-                if (@available(macOS 14.0, *)) {
-                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration ducking = {NO, AVAudioVoiceProcessingOtherAudioDuckingLevelMin};
-                    input.voiceProcessingOtherAudioDuckingConfiguration = ducking;
-                }
+            if (![input setVoiceProcessingEnabled:YES error:nil]) return 0;
+            if (@available(macOS 14.0, *)) {
+                AVAudioVoiceProcessingOtherAudioDuckingConfiguration ducking = {NO, AVAudioVoiceProcessingOtherAudioDuckingLevelMin};
+                input.voiceProcessingOtherAudioDuckingConfiguration = ducking;
             }
             NSString *name = @(device);
             AudioDeviceID chosen = name.length ? conch_input_named(name) : 0;
             if (chosen) {
-                OSStatus set = AudioUnitSetProperty(input.audioUnit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, echo ? 1 : 0, &chosen, sizeof(chosen));
+                OSStatus set = AudioUnitSetProperty(input.audioUnit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 1, &chosen, sizeof(chosen));
                 if (set) return 0;
             }
             AVAudioFormat *format = [input outputFormatForBus:0];

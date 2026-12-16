@@ -20,11 +20,16 @@ pub const INTERRUPTED: Duration = Duration::from_secs(if cfg!(test) { 2 } else {
 /// The instructions for the model, without the actions that `settings` turns off.
 pub fn prompt(settings: &ComputerUse) -> String {
     let offered = |line: &&str| settings.point || !line.starts_with(POINT);
-    PROMPT
+    let mut prompt = PROMPT
         .lines()
         .filter(offered)
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    if !settings.context.is_empty() {
+        prompt.push_str("\n\nThe user wrote this for you about themselves and how they work. Follow it unless a request says otherwise:\n");
+        prompt.push_str(&settings.context);
+    }
+    prompt
 }
 
 pub struct Message {
@@ -262,5 +267,12 @@ pub mod tests {
         let without = prompt(&settings);
         assert!(!without.contains(POINT));
         assert!(without.contains("{\"do\":\"press\""));
+    }
+    #[test]
+    fn the_prompt_ends_with_what_the_user_wrote_about_themselves() {
+        let mut settings = ComputerUse::default();
+        assert!(!prompt(&settings).contains("about themselves"));
+        settings.context = "I use Gmail in the browser.".into();
+        assert!(prompt(&settings).ends_with("otherwise:\nI use Gmail in the browser."));
     }
 }

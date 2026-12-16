@@ -28,13 +28,16 @@
 - Enhanced cleanup: optional model-assisted transcript cleanup using managed local S1-mini, an Assistant, or a Local endpoint, with Basic fallback on failure. Each profile chooses it, disabled by default; the endpoint, its model, and the Claude model are shared by every profile.
 - Assistant: a command-line program, Claude Code or Codex, that the user installed and signed in to. Enhanced cleanup and Computer use can run either, and Computer use can use Hermes instead. It sends what Conch gives it to its provider under the user's account, and Conch holds none of its credentials.
 - Computer use: the optional Mac feature, off by default, in which an assistant works in other apps at the user's spoken or typed request. It is separate from dictation, and dictation runs first.
-- Widget: the small floating window where the user types a request for Computer use, sees the words of a spoken one, and sees its steps, questions, and answer. It takes typing while the app in front stays in front. The Widget shortcut opens and hides it, and is also how the user speaks with Push to talk and Toggle.
+- Widget: the small floating window where the user types a request for Computer use, sees the words of a spoken one, and sees its steps, questions, and answer. It takes typing while the app in front stays in front. The Widget shortcut and a Wake word open it and listen at once.
 - Hermes: an agent server that the user runs, which Computer use can use as its assistant. It keeps tools of its own, which run on its server and pass none of Conch's checks. Conch reads its key from `HERMES_API_KEY` and never saves it.
-- Listening: how Computer use hears a request: Push to talk (while the Widget shortcut is held), Toggle (from one press to the next), or Open mic. It is separate from the recording activation of dictation.
-- Open mic: the Listening choice in which the microphone stays on and Conch waits for a wake word. What has no wake word is discarded on this Mac. Muted means that the microphone is off until the user turns it on in the widget.
-- Wake word: a phrase that begins a request in Open mic, "Hey Jarvis" unless the user adds others. It is compared by sound with what the smallest installed recognition model wrote.
+- Keep mic open: the choice, off by default, that leaves the microphone on after a request until the user clicks Stop listening, closes the widget, or says so. What it hears without a wake word is Overheard.
+- Overheard: words that reach the assistant without a wake word or the shortcut, so they can be meant for someone else. The assistant ignores them then.
+- Muted: the state in which nothing that is said reaches the assistant or Jev, until the user says "unmute" or a wake word, or uses the shortcut or the microphone button. The microphone stays on to hear that.
+- Wake word: a phrase that opens the widget and begins a request, "Hey Jarvis" unless the user adds others. Conch compares a typed phrase by sound with what the smallest installed recognition model wrote, and runs an openWakeWord model from a file on the sound itself.
 - Sensitivity: how far what was heard may be from a wake word: Low, Balanced, or High.
-- Follow-up: a request after an answer that continues the conversation. In Open mic it needs no wake word for 10 seconds, unless Keep listening after an answer is off.
+- Jev: a model of TypeSafe that answers questions with probabilities. With Judge speech with Jev, it decides what is meant for Conch and when a request is finished. Conch reads its key from `JEV_API_KEY` and never saves it.
+- Unfinished request: the words of a request that the user still speaks. With Start working, the assistant gets them and may only open, switch, press, and scroll, and nothing that needs an Approval.
+- Your context: what the user wrote about themselves for the assistant, which gets it with every request.
 - Circle: a mark that Conch draws around something on the screen that an answer is about. Clicks go through it.
 - Spoken answer: the answer read aloud, off by default, by the Supertonic 3 voice model in a process of its own or by the macOS voice.
 - Request: one task the user speaks or types in the widget. A new request replaces the one that runs.

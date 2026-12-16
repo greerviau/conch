@@ -13,12 +13,15 @@ pub mod ears;
 #[cfg(test)]
 mod fake;
 pub mod hermes;
+pub mod judge;
+pub mod keys;
 pub mod listen;
 pub mod marks;
 pub mod phrase;
 pub mod safety;
 pub mod speech;
 pub mod voice;
+pub mod wake;
 pub mod widget;
 
 use crate::{
@@ -30,7 +33,7 @@ use crate::{
     shortcuts::{Escape, NativeRegistry, Registry},
     storage::Settings,
 };
-use agent::{Agent, Control, Host};
+use agent::{Agent, Control, Host, Said};
 use board::{Board, State as Progress};
 use brain::{Brain, Brains, Choice};
 use desktop::{Cua, Desktop};
@@ -47,15 +50,32 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use voice::Sight;
+use wake::WakeModel;
 
 /// How long the assistant and the driver stay running after a request.
 const REST: Duration = Duration::from_secs(600);
 /// The longest request, in bytes.
 const REQUEST_LIMIT: usize = 20_000;
+/// The longest text about the user, in characters. It goes to the assistant with every request.
+const CONTEXT: usize = 4000;
+/// The longest wait for the end of a conversation when Conch quits.
+const GOODBYE: Duration = Duration::from_secs(3);
 const WAKE_WORD: &str = "Hey Jarvis";
 /// The most wake words, and the longest one in characters.
 const WAKE_WORDS: usize = 8;
 const WAKE_LENGTH: usize = 40;
+
+/// What happens while the user still speaks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Early {
+    Nothing,
+    /// Conch starts the assistant, reads the window in front, and opens an app that is named.
+    #[default]
+    Prepare,
+    /// The assistant gets the words as they are spoken and begins with what is easy to undo.
+    Act,
+}
 
 /// The settings of computer use. Only its own commands change `enabled` and `shortcut`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -71,14 +91,19 @@ pub struct ComputerUse {
     pub codex_model: String,
     /// The address of the Hermes server.
     pub hermes: String,
-    pub listening: voice::Listening,
-    /// What the user says first in open mic.
+    /// What the assistant always knows, in the user's words.
+    pub context: String,
+    /// Whether the microphone stays on for more requests until the widget closes.
+    pub keep_open: bool,
+    /// Whether a wake word starts a request.
+    pub wake: bool,
     pub wake_words: Vec<String>,
+    /// Wake words that come from openWakeWord files.
+    pub wake_models: Vec<WakeModel>,
     pub sensitivity: phrase::Sensitivity,
-    /// Whether a request right after an answer needs no wake word.
-    pub follow_up: bool,
-    /// Whether Conch opens apps and reads windows before the user has finished speaking.
-    pub early: bool,
+    /// Whether Jev judges what is meant for Conch and when a request is finished.
+    pub judge: bool,
+    pub early: Early,
     /// Whether an answer can circle things on the screen.
     pub point: bool,
     /// Whether answers are spoken too.
@@ -99,11 +124,14 @@ impl Default for ComputerUse {
             model: "claude-opus-5-5".into(),
             codex_model: codex::MODELS[0].id.into(),
             hermes: "http://127.0.0.1:8642".into(),
-            listening: voice::Listening::default(),
+            context: String::new(),
+            keep_open: false,
+            wake: false,
             wake_words: vec![WAKE_WORD.into()],
+            wake_models: vec![],
             sensitivity: phrase::Sensitivity::default(),
-            follow_up: true,
-            early: true,
+            judge: false,
+            early: Early::default(),
             point: true,
             speak: false,
             voice: speech::VOICES[0].id.into(),
@@ -126,16 +154,28 @@ impl ComputerUse {
     }
     /// How Conch listens.
     pub fn options(&self) -> voice::Options {
+        let model = self.wake_models.first().map(|model| &model.name);
         voice::Options {
-            mode: self.listening,
+            keep_open: self.keep_open,
+            wake: self.wake,
             phrases: self
                 .wake_words
                 .iter()
                 .filter_map(|w| Phrase::new(w))
                 .collect(),
+            named: self
+                .wake_models
+                .iter()
+                .filter_map(|model| Phrase::new(&model.name))
+                .collect(),
             sensitivity: self.sensitivity,
-            follow_up: self.follow_up,
-            wake: self.wake_words.first().cloned().unwrap_or_default(),
+            name: self
+                .wake_words
+                .first()
+                .or(model)
+                .cloned()
+                .unwrap_or_default(),
+            judge: self.judge,
         }
     }
     /// Drops what cannot be used, such as a model that Conch does not offer, a rule without a
@@ -168,9 +208,15 @@ impl ComputerUse {
             })
             .take(WAKE_WORDS)
             .collect();
-        if self.wake_words.is_empty() {
+        for model in &mut self.wake_models {
+            model.name = model.name.trim().chars().take(WAKE_LENGTH).collect();
+        }
+        self.wake_models.retain(WakeModel::usable);
+        self.wake_models.truncate(WAKE_WORDS);
+        if self.wake_words.is_empty() && self.wake_models.is_empty() {
             self.wake_words = default.wake_words;
         }
+        self.context = self.context.trim().chars().take(CONTEXT).collect();
         for rule in &mut self.apps {
             rule.name = rule.name.trim().into();
         }
@@ -182,10 +228,13 @@ enum Order {
     /// Gets ready for a request that is still spoken, which can already name an app.
     Warm {
         app: Option<String>,
+        /// The withdrawals when this was ordered. Another number calls it off.
+        withdrawals: u64,
     },
     Run {
         request: String,
         epoch: u64,
+        said: Said,
     },
     Rest,
 }
@@ -208,9 +257,10 @@ pub struct Computer {
     /// The microphone that listening was set up with.
     device: Mutex<String>,
     speaker: OnceLock<Speaker>,
-    /// Whether Conch speaks, and whether it was told to be quiet.
+    /// The last whole request, which the judge gets with the next words.
+    last: Mutex<String>,
+    /// Whether Conch speaks.
     talking: AtomicBool,
-    hushed: AtomicBool,
     fetching: AtomicBool,
 }
 impl Computer {
@@ -227,8 +277,8 @@ impl Computer {
             notes: OnceLock::new(),
             device: Mutex::default(),
             speaker: OnceLock::new(),
+            last: Mutex::default(),
             talking: AtomicBool::new(false),
-            hushed: AtomicBool::new(false),
             fetching: AtomicBool::new(false),
         };
         (computer, orders)
@@ -242,24 +292,31 @@ impl Computer {
             let _ = notes.locked().send(note);
         }
     }
+    /// Whether a request runs or Conch speaks.
+    fn busy(&self) -> bool {
+        self.board.locked().state == Progress::Working || self.talking()
+    }
     pub fn talking(&self) -> bool {
         self.talking.load(SeqCst)
     }
     /// Ends what Conch says.
     fn hush(&self) {
-        self.hushed.store(true, SeqCst);
         if let Some(speaker) = self.speaker.get() {
             speaker.stop();
         }
     }
-    fn say(&self, text: &str, settings: &Settings, data: &Path) {
-        if let Some(speaker) = self.speaker.get() {
-            self.hushed.store(false, SeqCst);
-            speaker.say(text, style(settings, data));
-        }
+    /// Calls off everything that was spoken or prepared until now and was not sent.
+    fn withdraw(&self) {
+        let _board = self.board.locked();
+        self.control.withdraw();
     }
-    /// Replaces the request that runs, if any, with a new one.
+    /// Replaces the request that runs, if any, with a typed one.
     fn submit(&self, request: &str) -> Result<Board, String> {
+        self.place(request, Said::Whole, None)
+    }
+    /// Does the same with words that the user began to speak at `withdrawals`. They are dropped
+    /// when the user has called them off since.
+    fn place(&self, request: &str, said: Said, withdrawals: Option<u64>) -> Result<Board, String> {
         let request = request.trim();
         if request.is_empty() {
             return Err("Type a request first".into());
@@ -268,18 +325,41 @@ impl Computer {
             return Err("The request is too long".into());
         }
         let mut board = self.board.locked();
+        if withdrawals.is_some_and(|before| before != self.control.withdrawals()) {
+            return Err("The user called it off".into());
+        }
+        // Only the whole request replaces one that runs.
+        if said == Said::Unfinished && board.state == Progress::Working {
+            return Err("Something else runs".into());
+        }
         let epoch = self.control.interrupt();
         self.control.drafting(false);
+        self.control.early(said == Said::Unfinished);
         self.order(Order::Run {
             request: request.into(),
             epoch,
+            said,
         })?;
-        *board = Board::working();
+        if said != Said::Unfinished {
+            *self.last.locked() = request.into();
+        }
+        *board = std::mem::take(&mut *board).working(said);
         Ok(board.clone())
+    }
+    /// Ends what was begun for words that came to nothing.
+    fn drop_unfinished(&self) -> Option<Board> {
+        let mut board = self.board.locked();
+        if !board.early {
+            return None;
+        }
+        self.control.stop();
+        board.back();
+        Some(board.clone())
     }
     /// Ends the request that runs. Returns nothing when none does.
     fn stop(&self) -> Option<Board> {
         let mut board = self.board.locked();
+        self.control.withdraw();
         if board.state != Progress::Working {
             return None;
         }
@@ -315,15 +395,42 @@ fn style(settings: &Settings, data: &Path) -> speech::Style {
         language: settings.active().language.clone(),
     }
 }
-/// Speaks the end of a request when the user wants that, and then listens for the next one.
-fn answered(app: &AppHandle, board: &Board) {
-    let computer = app.state::<Computer>();
+fn dictating(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
-    let settings = state.inner.locked().settings.clone();
-    if settings.computer_use.speak && !board.reply.is_empty() {
-        computer.say(&board.reply, &settings, &state.data);
-    } else {
-        computer.note(Note::Answered);
+    state.inner.locked().session.phase != Phase::Idle
+}
+/// Speaks `text` unless the user dictates, because the microphone would hear it.
+fn say(app: &AppHandle, text: &str, settings: &Settings) {
+    let computer = app.state::<Computer>();
+    if let Some(speaker) = computer.speaker.get()
+        && !dictating(app)
+    {
+        speaker.say(text, style(settings, &app.state::<AppState>().data));
+        // A dictation that began meanwhile could not stop it yet.
+        if dictating(app) {
+            computer.hush();
+        }
+    }
+}
+/// Speaks `text` when the user wants to hear answers.
+fn answer(app: &AppHandle, text: &str) {
+    let settings = app.state::<AppState>().inner.locked().settings.clone();
+    if settings.computer_use.speak && !text.is_empty() {
+        say(app, text, &settings);
+    }
+}
+/// Makes room for a dictation: ends what Conch says, and what the user was saying to it.
+pub fn quiet(app: &AppHandle) {
+    if let Some(computer) = app.try_state::<Computer>() {
+        computer.withdraw();
+        computer.hush();
+    }
+}
+/// Ends everything before Conch quits or starts again.
+pub fn shutdown(app: &AppHandle) {
+    if app.try_state::<Computer>().is_some() {
+        stop(app);
+        hermes::shutdown(GOODBYE);
     }
 }
 
@@ -340,12 +447,25 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let settings = app.state::<AppState>().inner.locked().settings.clone();
-        let (request, epoch) = match order {
-            Order::Run { request, epoch } => (request, epoch),
-            Order::Warm { app } => {
+        let (request, epoch, said) = match order {
+            Order::Run {
+                request,
+                epoch,
+                said,
+            } => (request, epoch, said),
+            Order::Warm {
+                app: name,
+                withdrawals,
+            } => {
+                let wanted = || {
+                    computer.control.withdrawals() == withdrawals && enabled(app) && !dictating(app)
+                };
+                if !wanted() {
+                    continue;
+                }
                 used = true;
                 agent.brain.choose(&settings.computer_use);
-                let warm = std::panic::AssertUnwindSafe(|| agent.warm(app.as_deref()));
+                let warm = std::panic::AssertUnwindSafe(|| agent.warm(name.as_deref(), &wanted));
                 let _ = std::panic::catch_unwind(warm);
                 continue;
             }
@@ -369,7 +489,7 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             if let Some(board) = computer.hear(agent::Event::Failed(error.into())) {
                 show(app, &board);
                 widget::reveal(app);
-                answered(app, &board);
+                answer(app, &board.reply);
             }
         };
         if escape.is_none() {
@@ -382,7 +502,7 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             );
             continue;
         }
-        if !run(agent, &request, epoch) {
+        if !run(agent, &request, epoch, said) {
             fail("Computer use failed. Send the request again.");
         }
         let state = computer.board.locked().clone();
@@ -405,8 +525,13 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
 }
 /// Carries out one request. Returns false when it panicked; the thread and the next request
 /// go on.
-fn run<D: Desktop, B: Brain>(agent: &mut Agent<D, B>, request: &str, epoch: u64) -> bool {
-    let work = std::panic::AssertUnwindSafe(|| agent.run(request, epoch));
+fn run<D: Desktop, B: Brain>(
+    agent: &mut Agent<D, B>,
+    request: &str,
+    epoch: u64,
+    said: Said,
+) -> bool {
+    let work = std::panic::AssertUnwindSafe(|| agent.run(request, epoch, said));
     let finished = std::panic::catch_unwind(work).is_ok();
     if !finished {
         agent.rest();
@@ -426,11 +551,6 @@ pub fn setup(app: &AppHandle) {
         *escape.locked() = yes.then(|| listen::hold_escape(&speaks));
         let _ = speaks.emit("computer-talking", yes);
         computer.talking.store(yes, SeqCst);
-        let finished = computer.board.locked().state != Progress::Working;
-        // After a stop, and after the words about a question, no new request is expected.
-        if !yes && finished && !computer.hushed.load(SeqCst) {
-            computer.note(Note::Answered);
-        }
     };
     let voice = speech::Neural::new(app.state::<AppState>().data.clone());
     let speaker = Speaker::start(voice, speech::Speakers, speaking);
@@ -454,15 +574,10 @@ pub fn setup(app: &AppHandle) {
                     if needs_user {
                         widget::reveal(&heard);
                     }
-                    if ended {
-                        answered(&heard, &board);
+                    if ended && !board.early {
+                        answer(&heard, &board.reply);
                     } else if asks {
-                        let state = heard.state::<AppState>();
-                        let settings = state.inner.locked().settings.clone();
-                        if settings.computer_use.speak {
-                            let words = "I need your approval.";
-                            heard.state::<Computer>().say(words, &settings, &state.data);
-                        }
+                        answer(&heard, "I need your approval.");
                     }
                 }
             }),
@@ -471,11 +586,7 @@ pub fn setup(app: &AppHandle) {
                 let inner = state.inner.locked();
                 inner.settings.computer_use.rules()
             }),
-            dictating: Box::new(move || {
-                let state = busy.state::<AppState>();
-                let inner = state.inner.locked();
-                inner.session.phase != Phase::Idle
-            }),
+            dictating: Box::new(move || dictating(&busy)),
             point: Box::new(move |mark| {
                 let state = pointed.state::<AppState>();
                 let allowed = state.inner.locked().settings.computer_use.point;
@@ -491,6 +602,10 @@ pub fn setup(app: &AppHandle) {
         work(&handle, &orders, &mut agent);
     });
     let settings = app.state::<AppState>().inner.locked().settings.clone();
+    wake::sweep(
+        &app.state::<AppState>().data,
+        &settings.computer_use.wake_models,
+    );
     configured(app);
     let Some(key) = settings.computer_use.key() else {
         return;
@@ -528,18 +643,9 @@ pub fn configured(app: &AppHandle) {
         .then(|| settings.computer_use.options());
     let before = std::mem::replace(&mut *computer.device.locked(), settings.microphone.clone());
     if before != settings.microphone {
-        // An open microphone starts again with the other device.
-        computer.note(Note::Configure(None));
+        computer.note(Note::Device);
     }
     computer.note(Note::Configure(options));
-}
-/// Opens the widget with the cursor in it, or hides it when it already has the keyboard.
-pub fn toggle(app: &AppHandle) {
-    if widget::focused(app) {
-        hide(app);
-    } else {
-        widget::open(app);
-    }
 }
 /// Ends everything that computer use does: the request that runs, the one that is spoken, what
 /// Conch says, and the circles on the screen.
@@ -552,9 +658,12 @@ pub fn stop(app: &AppHandle) {
     computer.hush();
     marks::clear(app);
 }
-/// Hides the widget. A request that runs goes on.
+/// Hides the widget and turns off a microphone that stays open. A request that runs goes on.
 fn hide(app: &AppHandle) {
-    app.state::<Computer>().control.drafting(false);
+    let computer = app.state::<Computer>();
+    computer.withdraw();
+    computer.control.drafting(false);
+    computer.note(Note::Hidden);
     widget::hide(app);
 }
 fn enabled(app: &AppHandle) -> bool {
@@ -575,8 +684,19 @@ pub struct Needs {
     /// Why it cannot.
     pub problem: String,
 }
+/// Why the Hermes server at `address` cannot do the work. The key goes only to the address that
+/// the user `saved`, because one that is still being typed can be anyone's.
+fn hermes_problem(address: &str, saved: &str) -> Option<String> {
+    match hermes::address(address) {
+        Err(problem) => Some(problem),
+        Ok(_) if address.trim() != saved => {
+            Some("Save your changes, and Conch checks this address".into())
+        }
+        Ok(_) => hermes::problem(saved),
+    }
+}
 impl Needs {
-    fn read(assistant: Choice, hermes: &str) -> Self {
+    fn read(assistant: Choice, hermes: &str, saved: &str) -> Self {
         let driver = driver::program().is_some();
         // A driver that fails to answer has no access to show.
         let (accessibility, screen) = if driver {
@@ -591,7 +711,7 @@ impl Needs {
         let problem = match assistant {
             Choice::Claude => installed(Assistant::Claude),
             Choice::Codex => installed(Assistant::Codex),
-            Choice::Hermes => hermes::problem(hermes),
+            Choice::Hermes => hermes_problem(hermes, saved),
         };
         Self {
             driver,
@@ -625,8 +745,13 @@ async fn background<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn computer_needs(assistant: Choice, hermes: String) -> Result<Needs, String> {
-    background(move || Needs::read(assistant, &hermes)).await
+pub async fn computer_needs(
+    app: AppHandle,
+    assistant: Choice,
+    hermes: String,
+) -> Result<Needs, String> {
+    let settings = app.state::<AppState>().inner.locked().settings.clone();
+    background(move || Needs::read(assistant, &hermes, &settings.computer_use.hermes)).await
 }
 /// Downloads and installs Cua Driver.
 #[tauri::command]
@@ -667,7 +792,7 @@ pub async fn computer_enable(app: AppHandle, enabled: bool) -> Result<(), String
         }
         let settings = app.state::<AppState>().inner.locked().settings.clone();
         let chosen = settings.computer_use;
-        let needs = computer_needs(chosen.assistant, chosen.hermes).await?;
+        let needs = computer_needs(app.clone(), chosen.assistant, chosen.hermes).await?;
         if let Some(missing) = needs.missing() {
             return Err(missing.into());
         }
@@ -734,9 +859,15 @@ pub fn computer_submit(app: AppHandle, request: String) -> Result<(), String> {
     show(&app, &board);
     Ok(())
 }
+/// The Stop button. It ends what Conch does, and when that is nothing, it turns the microphone off.
 #[tauri::command]
 pub fn computer_stop(app: AppHandle) {
+    let computer = app.state::<Computer>();
+    let busy = computer.busy();
     stop(&app);
+    if !busy {
+        computer.note(Note::Hidden);
+    }
 }
 /// Pauses the request while the user types the next one.
 #[tauri::command]
@@ -744,6 +875,7 @@ pub fn computer_drafting(computer: State<'_, Computer>, yes: bool) {
     computer.control.drafting(yes);
     if yes {
         // Whoever types has stopped speaking.
+        computer.withdraw();
         computer.note(Note::Cancel);
         computer.hush();
     }
@@ -810,14 +942,40 @@ pub fn computer_sample(
     let state = app.state::<AppState>();
     let mut settings = state.inner.locked().settings.clone();
     (settings.computer_use.voice, settings.computer_use.quality) = (voice, quality);
-    let computer = app.state::<Computer>();
     let words = "Maya asked to meet at seven thirty on Friday. I wrote a reply for you to check.";
-    computer.say(words, &settings, &state.data);
+    say(&app, words, &settings);
     Ok(())
 }
+/// Copies an openWakeWord file that the user chooses and returns its wake word, which the
+/// settings do not hold yet, or nothing when they choose none.
 #[tauri::command]
-pub fn computer_answer(computer: State<'_, Computer>, question: u64, yes: bool) {
-    computer.control.answer(question, yes);
+pub async fn computer_wake_model(app: AppHandle) -> Result<Option<WakeModel>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    background(move || {
+        let chosen = app
+            .dialog()
+            .file()
+            .set_title("Choose an openWakeWord file")
+            .add_filter("openWakeWord", &["onnx"])
+            .blocking_pick_file();
+        let Some(path) = chosen else {
+            return Ok(None);
+        };
+        let path = path.into_path().map_err(|_| "Cannot read this file")?;
+        wake::import(&app.state::<AppState>().data, &path).map(Some)
+    })
+    .await?
+}
+/// Why Jev cannot be used, or nothing when it can.
+#[tauri::command]
+pub async fn computer_judge() -> Result<Option<String>, String> {
+    background(judge::problem).await
+}
+#[tauri::command]
+pub fn computer_answer(app: AppHandle, question: u64, yes: bool) {
+    // The click gave the widget the keyboard, which the app that waits for the answer needs.
+    widget::release(&app);
+    app.state::<Computer>().control.answer(question, yes);
 }
 
 #[cfg(test)]
@@ -840,7 +998,7 @@ mod tests {
         assert_eq!(computer.hear(say("Wrote to Maya.")), None);
         assert_eq!(computer.hear(Event::Idle { latest: false }), None);
         assert_eq!(computer.board.locked().state, Progress::Working);
-        let Ok(Order::Run { request, epoch }) = orders.try_recv() else {
+        let Ok(Order::Run { request, epoch, .. }) = orders.try_recv() else {
             panic!("the request was not ordered");
         };
         assert_eq!(request, "no, to Noah");
@@ -888,9 +1046,88 @@ mod tests {
         let heard = Arc::new(Mutex::new(vec![]));
         let brain = Broken(heard.clone());
         let mut agent = Agent::new(fake::Fake::default(), brain, Arc::default(), host);
-        assert!(!run(&mut agent, "write to Maya", 0));
-        assert!(run(&mut agent, "write to Noah", 0));
+        assert!(!run(&mut agent, "write to Maya", 0, Said::Whole));
+        assert!(run(&mut agent, "write to Noah", 0, Said::Whole));
         assert!(heard.locked()[1].contains("User: write to Noah"));
+    }
+    #[test]
+    fn spoken_words_are_dropped_once_the_user_has_called_them_off() {
+        for call_off in [
+            |computer: &Computer| computer.withdraw(),
+            |computer: &Computer| drop(computer.stop()),
+        ] {
+            let (computer, orders) = Computer::new();
+            let before = computer.control.withdrawals();
+            call_off(&computer);
+            assert!(
+                computer
+                    .place("write to Maya", Said::Whole, Some(before))
+                    .is_err()
+            );
+            assert!(orders.try_recv().is_err());
+            assert_eq!(computer.board.locked().state, Progress::Idle);
+            let now = Some(computer.control.withdrawals());
+            assert!(computer.place("write to Maya", Said::Whole, now).is_ok());
+        }
+    }
+    #[test]
+    fn unfinished_words_replace_nothing_and_leave_nothing_behind() {
+        let (computer, orders) = Computer::new();
+        assert_eq!(computer.drop_unfinished(), None);
+        computer
+            .place("open the notes", Said::Unfinished, None)
+            .unwrap();
+        assert_eq!(*computer.last.locked(), "");
+        assert!(computer.board.locked().early);
+        let Ok(Order::Run { epoch, .. }) = orders.try_recv() else {
+            panic!("the request was not ordered");
+        };
+        assert!(computer.control.current(epoch));
+        // The user said nothing that was meant for Conch after all.
+        let board = computer.drop_unfinished().unwrap();
+        assert_eq!((board.state, board.early), (Progress::Idle, false));
+        assert!(!computer.control.current(epoch));
+
+        computer.submit("write to Maya").unwrap();
+        let refused = computer.place("open the notes", Said::Unfinished, None);
+        assert!(refused.is_err());
+        assert_eq!(*computer.last.locked(), "write to Maya");
+        assert_eq!(computer.drop_unfinished(), None);
+        assert_eq!(computer.board.locked().state, Progress::Working);
+    }
+    #[test]
+    fn the_hermes_key_goes_only_to_the_saved_address() {
+        let saved = "http://127.0.0.1:8642";
+        let typed = hermes_problem("http://127.0.0.1:9", saved).unwrap();
+        assert!(typed.contains("Save"), "{typed}");
+        assert!(
+            !hermes_problem("not an address", saved)
+                .unwrap()
+                .contains("Save")
+        );
+    }
+    #[test]
+    fn settings_keep_usable_wake_word_files_and_a_short_text_about_the_user() {
+        let model = |file: &str, name: &str| WakeModel {
+            file: file.into(),
+            name: name.into(),
+        };
+        let file = format!("{}.onnx", uuid::Uuid::new_v4());
+        let mut settings = ComputerUse {
+            context: format!("  {}", "\u{e9}".repeat(CONTEXT + 1)),
+            wake_words: vec![],
+            wake_models: vec![model(&file, " Hey Conch "), model("../a.onnx", "No")],
+            ..Default::default()
+        };
+        settings.normalize();
+        assert_eq!(settings.context.chars().count(), CONTEXT);
+        assert_eq!(settings.wake_models, [model(&file, "Hey Conch")]);
+        // The file is a wake word, so no other one is added.
+        assert_eq!(settings.wake_words, [""; 0]);
+        assert_eq!(settings.options().name, "Hey Conch");
+        settings.wake_models.clear();
+        settings.normalize();
+        assert_eq!(settings.wake_words, [WAKE_WORD]);
     }
     #[test]
     fn an_empty_or_huge_request_is_refused_and_stops_nothing() {

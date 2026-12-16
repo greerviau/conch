@@ -235,36 +235,63 @@ On Computer use in the sidebar, Setup lists what it needs:
 
 Save a new assistant, then click Turn on computer use.
 
+Your context, also under Setup, is a text about you and how you work, up to 4,000 characters, such as "I read mail in Gmail in Brave". The assistant gets it with every request.
+
 ### Speak or type
 
-Controls sets how Conch listens. The shortcut is Command + Shift + K unless you choose another one.
+Press Command + Shift + K in any app. The widget opens and listens at once.
 
-- Push to talk: hold the shortcut while you speak. Tap it to open the widget and type. This is the default.
-- Toggle: press the shortcut to start, and again when you have finished.
-- Open mic: the microphone stays on, and Conch waits for a wake word. The shortcut opens and hides the widget.
+- Press and let go: Conch sends the request after 0.9 seconds of silence, or when you press the shortcut again.
+- Hold: Conch listens until you let go, however long you pause.
+- Press it again before you say anything to close the widget, or type instead.
 
-The microphone button in the widget starts and ends a spoken request too. In open mic it turns the microphone off and on.
+The microphone button in the widget starts and ends a spoken request too. The widget stays open with the answer, and the next press of the shortcut or a wake word listens again.
 Conch uses the microphone and the language of your dictation settings, and the recognition model of the active profile. The words appear in the widget while you speak.
 The app in front stays in front while you speak or type in the widget.
 
-A request can be "reply to Robin that 7:30 works" or "where do I change the font?". The widget lists what Conch does while it does it, and then shows the answer. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
+A request can be "reply to Robin that 7:30 works", "pause the video", or "where do I change the font?". The widget lists what Conch does while it does it, and then shows the answer. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
 
-With Start while I speak, Conch gets the assistant ready and opens an app that you name before you finish the sentence. It clicks, types, and sends nothing until it has the whole request.
+Controls has the other choices.
 
-### Open mic
+### Keep mic open
 
-Say the wake word and the request in one breath, or pause after the wake word. The first wake word is "Hey Jarvis". Add your own under Wake words, up to eight of 40 characters. Two or more words work best, and names that a recognizer knows work better than invented ones.
+With Keep mic open, the microphone stays on after you used the shortcut or the wake word, so you can go on talking. It turns off when you click Stop listening in the widget, close the widget, or say "stop listening" or "close".
+While a task runs, Stop and "stop" end the task and leave the microphone on.
+
+The assistant gets what the microphone hears as overheard and ignores what is not for it. Say the wake word first when you want no doubt. Echo cancellation takes out what the Mac plays, so neither a video nor Conch's own voice counts. Conch refuses to keep a microphone open that macOS cannot do this for.
+
+Judge speech with Jev adds a second model that answers in about a tenth of a second. Jev decides which words are for Conch, so the others never reach the assistant, and it notices sooner that you have finished. Make a key at [TypeSafe](https://typesafe.ai), add `export JEV_API_KEY=<key>` to your shell's startup file, and restart Conch. Conch never saves the key. When Jev does not answer, Conch works as it does without it.
+
+### Wake words
+
+With Listen for a wake word, the microphone stays on while Conch runs, and the wake word opens the widget from anywhere. It is off by default.
+Say the wake word and the request in one breath, or pause after the wake word.
+
+There are two kinds, and you can have up to eight of each:
+
+- A phrase that you type, such as the default "Hey Jarvis". Conch compares what the smallest recognition model you installed for your language wrote with how the phrase sounds. Two or more words work best, and names that a recognizer knows work better than invented ones.
+- An [openWakeWord](https://github.com/dscripka/openWakeWord#training-new-models) model in an `.onnx` file. Its project has a notebook that trains one for your own phrase. Add .onnx file copies it, after Conch downloaded the two models that every such file needs (2.4 MB). The name of the file becomes the name of the wake word. The ready-made models of that project do not allow commercial use.
+
 Sensitivity sets how closely what you say must match. Higher also reacts to other phrases more often.
+Conch checks the start of each stretch of speech on this Mac and discards everything without a wake word.
 
-Conch checks the start of each stretch of speech for a wake word on this Mac, with the smallest recognition model that you installed for your language. It discards everything else.
-Echo cancellation takes out what the Mac plays, so neither a video nor Conch's own voice sets it off.
-With Keep listening after an answer, you need no wake word for 10 seconds.
+### Words for Conch itself
 
-These words control it:
+These work when they are all that you say, while the microphone is open, after the wake word, or with the shortcut:
 
-- "Stop" ends the task or the spoken answer.
-- "Mute" turns the microphone off. Say it while Conch works or speaks, or after the wake word. Only the microphone button turns it on again.
+- "Stop" ends the task or the spoken answer. While a task runs, it needs no wake word when one is on.
+- "Mute" keeps Conch from sending anything until you say "unmute" or a wake word, press the shortcut, or click the microphone button. The microphone stays on to hear that.
+- "Stop listening" turns off a microphone that was kept open. The wake word still works.
+- "Close" closes the widget as well.
 - "No" refuses an action that Conch asks about.
+
+### While you speak
+
+This sets what Conch does before you have finished a sentence:
+
+- Wait: nothing.
+- Get ready: it starts the assistant, reads the window in front, and opens an app that you name. This is the default.
+- Start working: the assistant gets your words as you say them, and can open apps and pages, switch windows, press buttons that need no approval, and scroll. It types, sends, and asks only when you have finished. If you take the request back, what it opened stays open. It uses more of your assistant's limits.
 
 ### Answers
 
@@ -282,8 +309,8 @@ A task waits while you dictate, and Conch listens to nothing else then.
 
 ### Approvals
 
-Conch asks before an action that sends, deletes, pays, or confirms, and before it presses Return outside a search field or a text editor. It also asks before it opens an address that could carry data. It finds sensitive actions by the words on the button in English and some words in German, French, Spanish, Italian, Portuguese, and Dutch, by asking the assistant to mark them, and by asking about every button it cannot read. A button whose effect its label does not tell can still be pressed without a question, so restrict the apps where that matters.
-The question shows the action, the window, and the filled-in fields. Allow once allows that one action. A spoken yes does not count, because anyone in the room or a recording could say it. Do not allow, or a spoken no, ends the task. If the window changes before you answer, or you start to type or dictate, the action is not done. The question says so when Conch could read only a part of the window.
+Conch asks before an action that sends, deletes, pays, or confirms, and before it presses Return outside a search field or a text editor. It also asks before it opens an address that could carry data. A page of a well-known site, such as Netflix or YouTube, a web search, the start page of any site, and an address that you said open without a question, unless the address can do more than show a page. It finds sensitive actions by the words on the button in English and some words in German, French, Spanish, Italian, Portuguese, and Dutch, by asking the assistant to mark them, and by asking about every button it cannot read. A button whose effect its label does not tell can still be pressed without a question, so restrict the apps where that matters.
+The question shows the action, the window, and the filled-in fields. Allow once allows that one action. A spoken yes does not count, because anyone in the room or a recording could say it. Do not allow, or a spoken no, ends the task. If the window changes before you answer, apart from the position of something that plays, or you start to type or dictate, the action is not done. The question says so when Conch could read only a part of the window.
 Conch acts only on what an app lists for accessibility. It cannot click a spot that it sees only in a picture.
 A hidden widget comes back when Conch has a question or an answer.
 

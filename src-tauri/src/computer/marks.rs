@@ -16,8 +16,38 @@ pub struct Marks(Mutex<Shown>);
 #[derive(Default)]
 struct Shown {
     marks: Vec<Mark>,
+    /// How many of `marks` are on the screen.
+    drawn: usize,
+    /// Whether circles that are no longer in `marks` are on the screen.
+    stale: bool,
     last: Option<Instant>,
     watched: bool,
+}
+impl Shown {
+    fn clear(&mut self) {
+        self.marks.clear();
+        self.stale |= self.drawn > 0;
+        self.drawn = 0;
+    }
+    /// What the main thread has to do: whether to remove all circles, and which to draw then.
+    /// It can run late, so it goes by how things are then.
+    fn plan(&mut self) -> (bool, Vec<Mark>) {
+        let new = self.marks[self.drawn..].to_vec();
+        self.drawn = self.marks.len();
+        (std::mem::take(&mut self.stale), new)
+    }
+}
+fn draw(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let (clear, new) = handle.state::<Marks>().0.locked().plan();
+        if clear {
+            native::clear();
+        }
+        for mark in &new {
+            native::draw(mark);
+        }
+    });
 }
 /// Whether `mark` no longer lies on what it was drawn around, whose window is at `now`.
 fn moved(mark: &Mark, now: Option<Frame>) -> bool {
@@ -49,11 +79,11 @@ pub fn show(app: &AppHandle, mark: Option<Mark>) -> Result<bool, String> {
     if shown.marks.len() >= MOST {
         return Err("there are five circles already".into());
     }
-    shown.marks.push(mark.clone());
+    shown.marks.push(mark);
     shown.last = Some(Instant::now());
     let watched = std::mem::replace(&mut shown.watched, true);
     drop(shown);
-    let _ = app.run_on_main_thread(move || native::draw(&mark));
+    draw(app);
     if !watched {
         let app = app.clone();
         std::thread::spawn(move || watch(&app));
@@ -64,9 +94,9 @@ pub fn clear(app: &AppHandle) {
     let state = app.state::<Marks>();
     let mut shown = state.0.locked();
     if !shown.marks.is_empty() {
-        shown.marks.clear();
+        shown.clear();
         drop(shown);
-        let _ = app.run_on_main_thread(native::clear);
+        draw(app);
     }
 }
 /// Removes the circles when they are old or wrong.
@@ -156,6 +186,26 @@ mod native {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_circle_that_was_removed_before_it_was_drawn_never_appears() {
+        let mark = |label: &str| Mark {
+            label: label.into(),
+            ..Mark::default()
+        };
+        let mut shown = Shown::default();
+        shown.marks.push(mark("a"));
+        shown.clear();
+        assert_eq!(shown.plan(), (false, vec![]));
+        shown.marks.push(mark("b"));
+        assert_eq!(shown.plan(), (false, vec![mark("b")]));
+        shown.marks.push(mark("c"));
+        assert_eq!(shown.plan(), (false, vec![mark("c")]));
+        // A new one that comes before the main thread removed the old ones stays.
+        shown.clear();
+        shown.marks.push(mark("d"));
+        assert_eq!(shown.plan(), (true, vec![mark("d")]));
+        assert_eq!(shown.plan(), (false, vec![]));
+    }
     #[test]
     fn a_mark_is_wrong_once_its_window_moves_resizes_or_goes() {
         let at = |x, width| Frame {

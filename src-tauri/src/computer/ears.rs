@@ -10,10 +10,11 @@ pub fn listen(
     stop: &Receiver<bool>,
     mut heard: impl FnMut(&[f32]),
 ) -> Result<(), String> {
-    use crate::{audio::Resampler, log};
+    use crate::{audio::Resampler, lock::Locked};
+    use std::sync::Mutex;
     use std::time::{Duration, Instant};
     unsafe extern "C" {
-        fn conch_ears_start(device: *const std::ffi::c_char, echo: bool) -> f64;
+        fn conch_ears_start(device: *const std::ffi::c_char) -> f64;
         fn conch_ears_read(samples: *mut f32, most: usize) -> usize;
         fn conch_ears_changed() -> bool;
         fn conch_ears_stop();
@@ -21,20 +22,17 @@ pub fn listen(
     /// The longest wait for audio before the microphone is opened again.
     const SILENT: Duration = Duration::from_secs(3);
     const ATTEMPTS: usize = 4;
+    /// Who uses the one microphone that macOS code holds. The next one waits for the last to let
+    /// go of it.
+    static OWNER: Mutex<()> = Mutex::new(());
     let name = std::ffi::CString::new(device).map_err(|_| "The microphone is unavailable")?;
-    let start = || {
-        let cancelling = unsafe { conch_ears_start(name.as_ptr(), true) };
-        if cancelling > 0.0 {
-            return cancelling;
-        }
-        log::warn("audio", "Open mic runs without echo cancellation");
-        unsafe { conch_ears_start(name.as_ptr(), false) }
-    };
+    let _owner = OWNER.locked();
+    let mut worked = false;
     let mut failures = 0;
     let mut samples = vec![0.0; 48_000];
     let mut result = Ok(());
     'open: while result.is_ok() {
-        let rate = start();
+        let rate = unsafe { conch_ears_start(name.as_ptr()) };
         let mut resampler = Resampler::new(rate);
         let mut last = Instant::now();
         while rate > 0.0 && !unsafe { conch_ears_changed() } && last.elapsed() < SILENT {
@@ -44,7 +42,7 @@ pub fn listen(
             }
             let count = unsafe { conch_ears_read(samples.as_mut_ptr(), samples.len()) };
             if count > 0 {
-                (last, failures) = (Instant::now(), 0);
+                (last, failures, worked) = (Instant::now(), 0, true);
                 let mut audio = vec![];
                 for frame in &samples[..count] {
                     resampler.push(*frame, |sample| audio.push(sample));
@@ -56,7 +54,13 @@ pub fn listen(
         unsafe { conch_ears_stop() };
         failures += 1;
         if failures >= ATTEMPTS {
-            result = Err("The microphone stopped working. Turn it on again".into());
+            // Without that, Conch would take its own voice or a video for the user's.
+            result = Err(if worked {
+                "The microphone stopped working. Press the shortcut to try again"
+            } else {
+                "macOS cannot take the sound of this Mac out of this microphone, so it cannot stay on. Choose another one in Settings"
+            }
+            .into());
         } else if !matches!(
             stop.recv_timeout(Duration::from_millis(500)),
             Err(RecvTimeoutError::Timeout)
@@ -69,5 +73,5 @@ pub fn listen(
 }
 #[cfg(not(target_os = "macos"))]
 pub fn listen(_: &str, _: &Receiver<bool>, _: impl FnMut(&[f32])) -> Result<(), String> {
-    Err("Open mic needs a Mac".into())
+    Err("Keep mic open needs a Mac".into())
 }

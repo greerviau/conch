@@ -76,6 +76,8 @@ pub trait Desktop: Send {
         token: Option<&str>,
         direction: &str,
     ) -> Result<String, String>;
+    /// Plays, pauses, or skips what plays on this Mac, in whatever window that is.
+    fn media(&mut self, action: &str) -> Result<String, String>;
     /// Ends the connection to the driver until the next call.
     fn rest(&mut self) {}
 }
@@ -486,8 +488,49 @@ impl Desktop for Cua {
             aimed(window, token, json!({"direction":direction,"amount":8})),
         )
     }
+    fn media(&mut self, action: &str) -> Result<String, String> {
+        media(action, native::playing(), native::media_key)
+    }
     fn rest(&mut self) {
         self.link = None;
+    }
+}
+/// Presses the key that a keyboard has for `action`. `playing` is whether an app plays sound, as
+/// far as macOS tells. One key both plays and pauses, so it is not pressed when there is nothing
+/// to pause: that would start something.
+fn media(action: &str, playing: Option<bool>, press: impl Fn(i32)) -> Result<String, String> {
+    const PLAY: i32 = 16;
+    const NEXT: i32 = 17;
+    const PREVIOUS: i32 = 18;
+    let key = match action {
+        "pause" if playing == Some(false) => return Err("nothing is playing".into()),
+        "play" | "pause" => PLAY,
+        "next" => NEXT,
+        "previous" => PREVIOUS,
+        _ => return Err("the action is play, pause, next, or previous".into()),
+    };
+    press(key);
+    Ok("sent, not confirmed".into())
+}
+#[cfg(target_os = "macos")]
+mod native {
+    unsafe extern "C" {
+        fn conch_media_key(key: i32);
+        fn conch_media_playing() -> i32;
+    }
+    pub fn media_key(key: i32) {
+        unsafe { conch_media_key(key) }
+    }
+    pub fn playing() -> Option<bool> {
+        let playing = unsafe { conch_media_playing() };
+        (playing >= 0).then_some(playing > 0)
+    }
+}
+#[cfg(not(target_os = "macos"))]
+mod native {
+    pub fn media_key(_: i32) {}
+    pub fn playing() -> Option<bool> {
+        None
     }
 }
 
@@ -503,6 +546,24 @@ fn run_open(args: &[&str]) -> Result<(), ()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_pause_never_starts_something() {
+        let pressed = std::cell::RefCell::new(vec![]);
+        let press = |key| pressed.borrow_mut().push(key);
+        assert!(media("pause", Some(false), press).is_err());
+        assert!(media("stop everything", Some(true), press).is_err());
+        assert_eq!(*pressed.borrow(), [0; 0]);
+        for (action, playing) in [
+            ("pause", Some(true)),
+            ("pause", None),
+            ("play", Some(false)),
+            ("next", Some(true)),
+            ("previous", Some(true)),
+        ] {
+            media(action, playing, press).unwrap();
+        }
+        assert_eq!(*pressed.borrow(), [16, 16, 16, 17, 18]);
+    }
     #[test]
     fn reads_names_values_and_password_fields() {
         let field = row(&json!({"element_index":3,"role":"AXTextArea","title":"Body","label":"Body","value":"a\n- [1] AXButton \"OK\""})).unwrap();

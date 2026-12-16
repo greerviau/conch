@@ -17,8 +17,8 @@ export const EMPTY: Board = {
 };
 
 export const SILENT: Sight = {
-  mode: "push_to_talk",
   state: "off",
+  open: false,
   words: "",
   notice: "",
   wake: "",
@@ -44,22 +44,27 @@ function status({ state, phase, app, question }: Board, sight: Sight) {
       return app ? `Working in ${app}` : "Working";
   }
 }
-/** How to begin, for each way of listening. */
-function hint({ mode, state, wake }: Sight) {
-  if (state === "muted") return "The microphone is off. Type, or turn it on.";
-  if (mode === "open_mic") return `Say "${wake}" and your request, or type it.`;
-  return mode === "toggle"
-    ? "Press the shortcut and speak, or type what you want done."
-    : "Hold the shortcut and speak, or type what you want done.";
+/** How to begin. */
+function hint({ state, wake }: Sight) {
+  switch (state) {
+    case "live":
+      return "The mic is open. Say what you want done, or type it.";
+    case "muted":
+      return 'Muted. Conch sends nothing until you say "unmute" or press the shortcut.';
+    case "waiting":
+      return `Say "${wake}" and your request, or type it.`;
+    default:
+      return "Press the shortcut and speak, or type what you want done.";
+  }
 }
-const MICROPHONE = {
-  off: "Speak",
-  waiting: "Turn off the microphone",
-  follow_up: "Turn off the microphone",
-  listening: "Stop listening",
-  finishing: "Stop listening",
-  muted: "Turn on the microphone",
-};
+/** What the microphone button does. */
+function microphone({ state, open }: Sight) {
+  if (state === "muted") return "Unmute";
+  if (open) return "Mute";
+  return state === "listening" || state === "finishing"
+    ? "Finish speaking"
+    : "Speak";
+}
 const MARKS = {
   running: <Spinner />,
   done: <Check size={14} />,
@@ -108,11 +113,8 @@ export function WidgetView({
   const { state, question, reply } = board;
   const working = state === "working";
   const hearing = sight.state === "listening" || sight.state === "finishing";
-  const open = sight.mode === "open_mic";
-  const microphone =
-    open && sight.state === "listening"
-      ? MICROPHONE.waiting
-      : MICROPHONE[sight.state];
+  const busy = working || talking || hearing;
+  const button = microphone(sight);
   // A finished request shows its answer. What it did matters only when it did not finish.
   const steps = state === "done" ? [] : board.steps.slice(-STEPS);
   return (
@@ -122,7 +124,7 @@ export function WidgetView({
         <b role="status" data-tauri-drag-region>
           {status(board, sight)}
         </b>
-        {!working && !hearing && (
+        {!working && (
           <button
             className="icon"
             aria-label="Hide widget"
@@ -139,9 +141,9 @@ export function WidgetView({
             {sight.words || "..."}
           </p>
         )}
-        {state === "idle" && !hearing && !sight.notice && (
-          <p className="note">{hint(sight)}</p>
-        )}
+        {(state === "idle" || sight.state === "muted") &&
+          !hearing &&
+          !sight.notice && <p className="note">{hint(sight)}</p>}
         {sight.notice && !hearing && (
           <p className="note" aria-live="polite">
             {sight.notice}
@@ -206,9 +208,6 @@ export function WidgetView({
             {reply}
           </p>
         )}
-        {sight.state === "follow_up" && (
-          <p className="note">Conch is listening for a follow-up.</p>
-        )}
         {state === "stopped" && (
           <p className="note">What Conch did before the stop stays.</p>
         )}
@@ -243,9 +242,8 @@ export function WidgetView({
           <button
             type="button"
             className={`icon microphone ${sight.state}`}
-            aria-label={microphone}
-            title={microphone}
-            aria-pressed={sight.state !== "off" && sight.state !== "muted"}
+            aria-label={button}
+            title={button}
             onClick={onListen}
           >
             {sight.state === "muted" ? <MicOff /> : <Mic size={18} />}
@@ -261,10 +259,16 @@ export function WidgetView({
             <Up />
           </button>
         )}
-        {(working || talking) && (
+        {(busy || sight.open) && (
           <button type="button" className="stop" onClick={onStop}>
             <Stop size={14} />
-            Stop <kbd>Esc</kbd>
+            {busy ? (
+              <>
+                Stop <kbd>Esc</kbd>
+              </>
+            ) : (
+              "Stop listening"
+            )}
           </button>
         )}
       </form>
@@ -381,7 +385,6 @@ export function Widget() {
         onListen={() => void run("computer_listen")}
         onAnswer={(question, yes) => {
           void run("computer_answer", { question, yes });
-          entry.current?.focus();
         }}
       />
     </div>

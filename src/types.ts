@@ -194,7 +194,8 @@ export const folderName = (root: string) =>
 /** What computer use may do in an app, from the widest to the strictest. */
 export type Access = "sensitive" | "every" | "blocked";
 export type AppRule = { name: string; access: Access };
-export type Listening = "push_to_talk" | "toggle" | "open_mic";
+/** A wake word that comes from an openWakeWord file. */
+export type WakeModel = { file: string; name: string };
 export type ComputerUse = {
   enabled: boolean;
   shortcut: string;
@@ -204,13 +205,19 @@ export type ComputerUse = {
   codex_model: string;
   /** The address of the Hermes server. */
   hermes: string;
-  listening: Listening;
+  /** What the assistant always knows, in the user's words. */
+  context: string;
+  /** Whether the microphone stays on after a request until the widget closes. */
+  keep_open: boolean;
+  /** Whether a wake word starts a request. */
+  wake: boolean;
   wake_words: string[];
+  wake_models: WakeModel[];
   sensitivity: "low" | "balanced" | "high";
-  /** Whether a request right after an answer needs no wake word. */
-  follow_up: boolean;
-  /** Whether Conch opens apps and reads windows before the user has finished speaking. */
-  early: boolean;
+  /** Whether Jev judges what is meant for Conch and when a request is finished. */
+  judge: boolean;
+  /** What happens before the user has finished speaking. */
+  early: "nothing" | "prepare" | "act";
   point: boolean;
   speak: boolean;
   /** The voice of spoken answers, or "system". */
@@ -239,12 +246,14 @@ export type Choices = {
 };
 /** What the widget shows of the listening. */
 export type Sight = {
-  mode: Listening;
-  state: "off" | "waiting" | "follow_up" | "listening" | "finishing" | "muted";
+  state: "off" | "waiting" | "live" | "listening" | "finishing" | "muted";
+  /** Whether the microphone stays on, also while it is muted. */
+  open: boolean;
   /** The request so far. */
   words: string;
   /** Why what was said had no effect. */
   notice: string;
+  /** The wake word that works now, or nothing. */
   wake: string;
 };
 /** What the widget shows. */

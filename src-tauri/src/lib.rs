@@ -75,6 +75,8 @@ pub fn run() {
             computer::computer_choices,
             computer::computer_speech,
             computer::computer_sample,
+            computer::computer_wake_model,
+            computer::computer_judge,
             update::check_update,
             update::install_update
         ])
@@ -107,6 +109,7 @@ pub fn run() {
                 tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
             ) {
                 let _ = app::cancel(app.clone());
+                computer::shutdown(app);
                 inference::shutdown(&app.state::<app::AppState>().workers);
             }
         });

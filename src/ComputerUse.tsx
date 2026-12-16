@@ -10,6 +10,8 @@ import type { Access, Board, Choices, ComputerUse, Needs, View } from "./types";
 const TABS = ["Setup", "Controls", "Permissions"] as const;
 /** How often the page looks for a permission that is still missing, in milliseconds. */
 const RECHECK = 3000;
+/** The longest text about the user that Conch keeps. */
+const CONTEXT = 4000;
 const ACCESS: [Access, string][] = [
   ["sensitive", "Sensitive actions"],
   ["every", "Every action"],
@@ -60,8 +62,7 @@ const SAMPLES: [string, Board][] = [
 /** One check of a choice at a time, also when the page closes and opens: a slow driver would
  * collect them. */
 const reading = new Map<string, Promise<Needs>>();
-function readNeeds(assistant: string, hermes: string) {
-  const key = `${assistant} ${hermes}`;
+function readNeeds(key: string, assistant: string, hermes: string) {
   const running = reading.get(key);
   if (running) return running;
   const read = invoke<Needs>("computer_needs", { assistant, hermes }).finally(
@@ -110,10 +111,11 @@ export function ComputerUsePage({
   const [choices, readChoices] = useChoices();
   const { enabled, shortcut } = view.settings.computer_use;
   const { assistant, hermes } = draft;
+  // Conch checks an address only once it is saved.
+  const address = view.settings.computer_use.hermes;
   // It is turned on with the saved assistant, so a new choice is saved first.
   const unsaved =
-    assistant !== view.settings.computer_use.assistant ||
-    hermes !== view.settings.computer_use.hermes;
+    assistant !== view.settings.computer_use.assistant || hermes !== address;
   const ready =
     !!needs &&
     needs.driver &&
@@ -125,9 +127,9 @@ export function ComputerUsePage({
   // The choice that the latest check is about. The answer for an older one does not count.
   const latest = useRef("");
   const check = useCallback(() => {
-    const key = `${assistant} ${hermes}`;
+    const key = `${assistant} ${hermes} ${address}`;
     latest.current = key;
-    return readNeeds(assistant, hermes).then(
+    return readNeeds(key, assistant, hermes).then(
       (needs) => {
         if (latest.current !== key) return;
         setNeeds(needs);
@@ -137,7 +139,7 @@ export function ComputerUsePage({
         if (latest.current === key) setUnknown(true);
       },
     );
-  }, [assistant, hermes]);
+  }, [assistant, hermes, address]);
   useEffect(() => {
     // Each letter of an address would start a check.
     const timer = window.setTimeout(
@@ -375,6 +377,18 @@ function Setup({
           )}
         </Row>
       </div>
+      <h2>Your context</h2>
+      <p className="note">
+        Tell the assistant about yourself and how you work. It gets this with
+        every request.
+      </p>
+      <textarea
+        aria-label="Your context"
+        placeholder="I read mail in Gmail in Brave. My calendar is Google Calendar. Sam is my sister."
+        maxLength={CONTEXT}
+        value={draft.context}
+        onChange={(e) => onChange({ context: e.target.value })}
+      />
       <h2>Mac access</h2>
       <div className="rows">
         <Row
@@ -453,8 +467,9 @@ function Permissions({
     <>
       <h2>Always ask first</h2>
       <p className="note">
-        Conch asks before it sends, deletes, or pays. If the window changes
-        before you answer, it asks again.
+        Conch asks before it sends, deletes, or pays, and before it opens a web
+        address that could carry what it read to a site you do not know. If the
+        window changes before you answer, it asks again.
       </p>
       <div className="rows">
         <Row
