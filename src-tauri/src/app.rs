@@ -45,7 +45,7 @@ pub struct Inner {
     pub error: String,
     pub stop: Option<mpsc::Sender<bool>>,
     pub worker: Worker,
-    pub retry: Option<(Vec<u8>, Snapshot)>,
+    pub retry: Option<(Arc<audio::Captured>, Snapshot)>,
     pub downloading: bool,
     pub capturing_shortcut: bool,
     pub paused_shortcut: Option<Shortcut>,
@@ -474,13 +474,15 @@ pub fn start(app: AppHandle) -> Result<(), String> {
             },
         );
         match captured {
-            Ok(Some(audio::Captured { wav, samples })) => {
+            Ok(Some(recording)) => {
+                let recording = Arc::new(recording);
+                let samples = &recording.samples;
                 let reuse = if SPECULATE {
-                    chunker.settled(&samples)
+                    chunker.settled(samples)
                 } else {
                     None
                 };
-                if let Some(range) = chunker.tail(&samples) {
+                if let Some(range) = chunker.tail(samples) {
                     transcriber.push_tail(samples[range].to_vec(), reuse);
                 }
                 let snapshot = {
@@ -500,10 +502,10 @@ pub fn start(app: AppHandle) -> Result<(), String> {
                     // A profile switch during the recording replaced the snapshot.
                     let snapshot = inner.live.take().map_or(snapshot, |live| live.snapshot);
                     inner.indicator_menu = false;
-                    inner.retry = Some((wav.clone(), snapshot.clone()));
+                    inner.retry = Some((recording.clone(), snapshot.clone()));
                     snapshot
                 };
-                process(&handle, generation, wav, snapshot, Some(transcriber));
+                process(&handle, generation, recording, snapshot, Some(transcriber));
             }
             Ok(None) => (),
             Err(error) => {
@@ -714,7 +716,7 @@ fn recognition_model(data: &std::path::Path, recognizer: &str) -> Result<PathBuf
 fn process(
     app: &AppHandle,
     generation: u64,
-    wav: Vec<u8>,
+    recording: Arc<audio::Captured>,
     snapshot: Snapshot,
     chunked: Option<Transcriber>,
 ) {
@@ -740,7 +742,7 @@ fn process(
     let mut recognized_at = None;
     // Chunks were recognized during the recording. If that failed, recognize
     // the whole recording once, as Retry does.
-    let recognition = match chunked.map(Transcriber::finish) {
+    let recognition = match chunked.map(|live| live.finish_for(&snapshot)) {
         Some(Ok(done)) => {
             speculative = done.speculative;
             cleaned = usable_cleaning(&done.parts, done.cleaned, &snapshot);
@@ -751,7 +753,7 @@ fn process(
             inference::transcribe(
                 &state.workers,
                 &model,
-                wav,
+                recording.wav()?,
                 &core::recognition_hint(&snapshot),
                 &snapshot.language,
                 &worker,
@@ -1046,7 +1048,7 @@ fn failed(app: &AppHandle, generation: u64, error: String) {
 pub fn retry(app: AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let mut inner = state.inner.locked();
-    let (wav, snapshot) = inner.retry.clone().ok_or("No failed recording to retry")?;
+    let (recording, snapshot) = inner.retry.clone().ok_or("No failed recording to retry")?;
     let generation = inner.session.start()?;
     log::info("dictation", "Retrying the last recording");
     inner.session.finish();
@@ -1056,7 +1058,7 @@ pub fn retry(app: AppHandle) -> Result<(), String> {
     let hold = platform::Hold::begin();
     std::thread::spawn(move || {
         let _hold = hold;
-        process(&app, generation, wav, snapshot, None)
+        process(&app, generation, recording, snapshot, None)
     });
     Ok(())
 }
@@ -2059,7 +2061,10 @@ mod tests {
         let generation = {
             let mut inner = state.inner.locked();
             inner.settings.keep_history = true;
-            inner.retry = Some((vec![], Snapshot::default()));
+            inner.retry = Some((
+                Arc::new(audio::Captured { samples: vec![] }),
+                Snapshot::default(),
+            ));
             let generation = inner.session.start().unwrap();
             inner.session.finish();
             generation
@@ -2134,7 +2139,10 @@ mod tests {
             let mut inner = state.inner.locked();
             inner.session.cancel();
             inner.session.start().unwrap();
-            inner.retry = Some((vec![1], Snapshot::default()));
+            inner.retry = Some((
+                Arc::new(audio::Captured { samples: vec![1.0] }),
+                Snapshot::default(),
+            ));
         });
         let inner = state.inner.locked();
         assert_eq!(inner.session.phase, Phase::Recording);

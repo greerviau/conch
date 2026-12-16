@@ -122,14 +122,24 @@ fn is_acronym(word: &str) -> bool {
 /// Whether `term` is written as a multi-word identifier or an acronym, the
 /// spellings a recognizer gets wrong.
 pub fn is_identifier(term: &str) -> bool {
+    let words = identifier_words(term);
+    words.len() >= 2 || (words.len() == 1 && is_acronym(&words[0]))
+}
+
+/// A mapping for a single word, even in all caps, needs no prompt.
+pub fn is_compound_identifier(term: &str) -> bool {
+    identifier_words(term).len() >= 2
+}
+
+fn identifier_words(term: &str) -> Vec<String> {
     if term
         .chars()
-        .any(|c| !(c.is_alphanumeric() || is_mark(c) || c == '_' || c == '-'))
+        .all(|c| c.is_alphanumeric() || is_mark(c) || c == '_' || c == '-')
     {
-        return false;
+        words(term)
+    } else {
+        vec![]
     }
-    let words = words(term);
-    words.len() >= 2 || (words.len() == 1 && is_acronym(&words[0]))
 }
 
 fn keys(words: &[String], letters: Option<&[&str; 26]>) -> Vec<String> {

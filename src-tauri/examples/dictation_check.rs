@@ -2,10 +2,10 @@
 //! dictation with Basic cleanup. Generate a set with scripts/dictation-samples.py.
 //! Usage: cargo run --example dictation_check -- <workers dir> <model> <clips dir> [rounds]
 //! Optional mappings.json in the clips directory holds the profile's mappings.
-//! Time runs at normal speed from the first background job. Stop to text includes encoding
-//! the kept recording, recognition and preparation, and excludes microphone and delivery.
+//! Optional vocabulary.json holds a list of indexed spellings.
+//! Time runs at normal speed from the first background job. Stop to text includes recognition
+//! and preparation, and excludes microphone and delivery.
 use conch_lib::{
-    audio,
     chunk::{Chunker, RATE},
     core, inference,
     pipeline::Transcriber,
@@ -21,6 +21,7 @@ struct Counts {
     lost: usize,
     changed: usize,
     capitals: usize,
+    missing_capitals: usize,
 }
 
 impl Counts {
@@ -56,6 +57,10 @@ fn score(reference: &str, result: &str) -> Counts {
                 && actual.starts_with(char::is_uppercase)
             {
                 change.capitals += 1;
+            } else if expected.starts_with(char::is_uppercase)
+                && actual.starts_with(char::is_lowercase)
+            {
+                change.missing_capitals += 1;
             }
             diagonal = row[j + 1];
             let mut drop_word = diagonal;
@@ -64,7 +69,7 @@ fn score(reference: &str, result: &str) -> Counts {
             insert.inserted += 1;
             row[j + 1] = [change, drop_word, insert]
                 .into_iter()
-                .min_by_key(|c| c.errors())
+                .min_by_key(|c| (c.errors(), c.capitals + c.missing_capitals))
                 .unwrap();
         }
     }
@@ -88,6 +93,19 @@ fn main() {
     let mappings = dir.join("mappings.json");
     if mappings.exists() {
         snapshot.mappings = serde_json::from_slice(&std::fs::read(mappings).unwrap()).unwrap();
+    }
+    let vocabulary = dir.join("vocabulary.json");
+    if vocabulary.exists() {
+        let terms: Vec<String> =
+            serde_json::from_slice(&std::fs::read(vocabulary).unwrap()).unwrap();
+        snapshot.vocabulary = terms
+            .into_iter()
+            .map(|text| core::Vocabulary {
+                text,
+                ..Default::default()
+            })
+            .collect();
+        snapshot.vocabulary.warm("en");
     }
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
@@ -136,12 +154,10 @@ fn main() {
                 }
             }
             let stopped = Instant::now();
-            let _kept = audio::wav(&samples).unwrap();
-            let encoded = stopped.elapsed();
             if let Some(range) = chunker.tail(&samples) {
                 transcriber.push_tail(samples[range].to_vec(), None);
             }
-            let done = transcriber.finish().unwrap();
+            let done = transcriber.finish_for(&snapshot).unwrap();
             let result = core::prepare(&done.text, &snapshot);
             let elapsed = stopped.elapsed().as_millis();
             let counts = score(&reference, &result.text);
@@ -153,10 +169,10 @@ fn main() {
             total.lost += counts.lost;
             total.changed += counts.changed;
             total.capitals += counts.capitals;
+            total.missing_capitals += counts.missing_capitals;
             println!(
-                "{} {elapsed} ms (WAV {:.1} ms) {counts:?} {:?}",
+                "{} {elapsed} ms {counts:?} {:?}",
                 path.display(),
-                encoded.as_secs_f64() * 1000.,
                 done.parts
             );
         }
@@ -191,5 +207,9 @@ mod tests {
         let counts = score("Leave the room", "Leave room");
         assert_eq!((counts.inserted, counts.lost), (0, 1));
         assert_eq!(score("", "Made up words").inserted, 3);
+        assert_eq!(
+            score("Keep Jane here", "keep jane here").missing_capitals,
+            2
+        );
     }
 }
