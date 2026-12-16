@@ -257,15 +257,15 @@ it("has one button, which is the microphone or stops what goes on", async () => 
   expect(only().getAttribute("aria-label")).toBe("Stop listening");
   fireEvent.click(only());
   expect(calls("computer_mic_off")).toHaveLength(1);
-  // While the user speaks or Conch works, it does what Escape does, and the mic stays open.
-  see({ open: true, state: "listening" });
-  fireEvent.click(only());
-  see({ open: true, state: "live" });
+  // It ends everything at once. Escape leaves the microphone on.
   tell(working);
   expect(only().getAttribute("aria-label")).toBe("Stop");
   fireEvent.click(only());
+  expect(calls("computer_stop")).toHaveLength(1);
+  expect(calls("computer_mic_off")).toHaveLength(2);
+  fireEvent.keyDown(window, { key: "Escape" });
   expect(calls("computer_stop")).toHaveLength(2);
-  expect(calls("computer_mic_off")).toHaveLength(1);
+  expect(calls("computer_mic_off")).toHaveLength(2);
   tell({ ...EMPTY, state: "done" });
   // With nothing to stop, Escape closes the widget.
   fireEvent.keyDown(window, { key: "Escape" });
@@ -279,44 +279,65 @@ it("turns a muted microphone on again with its button", async () => {
   expect(calls("computer_listen")).toHaveLength(1);
   expect(calls("computer_mic_off")).toHaveLength(0);
 });
-it("keeps stop beside send while the user types to interrupt", async () => {
+it("keeps its one button while the user types, and Enter sends", async () => {
   await start(working);
+  const button = () =>
+    within(entry().form!).getByRole("button").getAttribute("aria-label");
   type("no, to Robin");
+  expect(button()).toBe("Stop");
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   expect(calls("computer_stop")).toHaveLength(1);
+  expect(calls("computer_mic_off")).toHaveLength(0);
   expect(entry().value).toBe("no, to Robin");
-  fireEvent.click(screen.getByRole("button", { name: "Send request" }));
-  fireEvent.submit(entry().form!);
-  expect(calls("computer_submit")).toContainEqual({ request: "no, to Robin" });
-});
-const buttons = () =>
-  within(entry().form!)
-    .getAllByRole("button")
-    .map((button) => button.getAttribute("aria-label"));
-it("offers the microphone and send while text waits", async () => {
-  await start(EMPTY);
-  expect(buttons()).toEqual(["Speak"]);
-  type("reply to Robin");
-  expect(buttons()).toEqual(["Speak", "Send request"]);
-  fireEvent.click(screen.getByRole("button", { name: "Speak" }));
-  expect(calls("computer_listen")).toHaveLength(1);
-  expect(calls("computer_submit")).toHaveLength(0);
+  tell(EMPTY);
+  expect(button()).toBe("Speak");
   see({ open: true, state: "muted" });
-  expect(buttons()).toEqual(["Unmute", "Send request"]);
-});
-it("has only stop while the microphone is on, and Enter still sends", async () => {
-  await start(EMPTY);
-  type("reply to Robin");
-  for (const state of ["listening", "finishing"] as const) {
-    see({ state });
-    expect(buttons()).toEqual(["Stop"]);
-  }
-  see({ open: true, state: "live" });
-  expect(buttons()).toEqual(["Stop listening"]);
-  tell(working);
-  expect(buttons()).toEqual(["Stop"]);
+  expect(button()).toBe("Unmute");
+  see({ open: true, on: true, state: "live" });
+  expect(button()).toBe("Stop listening");
   fireEvent.submit(entry().form!);
-  expect(calls("computer_submit")).toEqual([{ request: "reply to Robin" }]);
+  expect(calls("computer_submit")).toEqual([{ request: "no, to Robin" }]);
+});
+it("turns its button into stop and back without losing the keyboard", async () => {
+  await start(EMPTY);
+  const button = screen.getByRole("button", { name: "Speak" });
+  button.focus();
+  see({ open: true, on: true, state: "live" });
+  expect(screen.getByRole("button", { name: "Stop listening" })).toBe(button);
+  expect(document.activeElement).toBe(button);
+  see({});
+  expect(screen.getByRole("button", { name: "Speak" })).toBe(button);
+});
+it("shows waves that follow the voice whenever the microphone is on", async () => {
+  await start(EMPTY);
+  const waves = () => screen.queryByRole("img", { name: "Microphone on" });
+  const heights = () =>
+    [...waves()!.querySelectorAll("span")].map((bar) => bar.style.height);
+  const hear = (level: number) =>
+    act(() => heard.get("computer-level")!({ payload: level }));
+  expect(waves()).toBeNull();
+  see({ open: true, on: true, state: "live" });
+  const flat = ["5px", "5px", "5px", "5px", "5px"];
+  expect(heights()).toEqual(flat);
+  hear(1);
+  expect(heights()).toEqual(["14px", "20.3px", "23px", "17.6px", "13.1px"]);
+  hear(0);
+  expect(heights()).toEqual(flat);
+  // Also while the user types, and while a task runs.
+  type("reply to Robin");
+  expect(waves()).toBeTruthy();
+  tell(working);
+  expect(waves()).toBeTruthy();
+  see({ open: true, state: "muted" });
+  expect(waves()).toBeNull();
+  see({ state: "waiting", wake: "Hey Conch" });
+  expect(waves()).toBeNull();
+  // A voice that was cut off is gone when the microphone comes back.
+  see({ on: true, state: "listening" });
+  hear(1);
+  see({});
+  see({ on: true, state: "listening" });
+  expect(heights()).toEqual(flat);
 });
 it("says how to begin: with the wake word, by speaking, or by the shortcut", async () => {
   await start(EMPTY);

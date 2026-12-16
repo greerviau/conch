@@ -101,11 +101,6 @@ export const Pointer = ({ size = 18 }: { size?: number }) => (
     <path d="M4 4l6.5 16 2.3-6.7L19.5 11z" />
   </Icon>
 );
-export const Up = ({ size = 16 }: { size?: number }) => (
-  <Icon size={size}>
-    <path d="M12 19V5M6 11l6-6 6 6" />
-  </Icon>
-);
 export const Lock = ({ size = 15 }: { size?: number }) => (
   <Icon size={size}>
     <path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3" />

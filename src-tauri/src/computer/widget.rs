@@ -11,7 +11,7 @@ use std::sync::{
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-const LABEL: &str = "widget";
+pub const LABEL: &str = "widget";
 /// Whether the widget gave its keyboard to the app in front and gets it back.
 static LENT: AtomicBool = AtomicBool::new(false);
 const WIDTH: f64 = 448.0;

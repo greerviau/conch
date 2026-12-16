@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import { Bars } from "./Bars";
 import { Spiral } from "./Spiral";
 export type IndicatorState = {
   visible: boolean;
@@ -81,16 +82,7 @@ export function IndicatorView({
         aria-live="polite"
         data-mode={state.mode}
       >
-        {state.mode === "recording" && (
-          <div className="audio-bars" aria-hidden="true">
-            {[0.5, 0.85, 1, 0.7, 0.45].map((v, i) => (
-              <span
-                key={i}
-                style={{ height: `${5 + Math.min(1, state.level) * 18 * v}px` }}
-              />
-            ))}
-          </div>
-        )}
+        {state.mode === "recording" && <Bars level={state.level} />}
         {state.mode === "processing" && <Spiral />}
         {state.mode === "notice" ? (
           <span className="notice-text">{state.label}</span>

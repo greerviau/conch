@@ -270,6 +270,8 @@ export type Sight = {
   state: "off" | "waiting" | "live" | "listening" | "finishing" | "muted";
   /** Whether the microphone stays on, also while it is muted. */
   open: boolean;
+  /** Whether it is on for what the user says, and not only for a wake word or the end of a mute. */
+  on: boolean;
   /** The request so far. */
   words: string;
   /** Why what was said had no effect. */

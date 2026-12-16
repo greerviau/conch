@@ -76,7 +76,12 @@ pub trait Room {
     /// Does everything else that listening asks for.
     fn act(&mut self, act: Act);
     fn show(&mut self, sight: &Sight);
+    /// Tells how loud the microphone is, from 0 to 1.
+    fn level(&mut self, level: f32);
 }
+
+/// How much audio each level is of: 50 ms.
+const LEVEL: usize = crate::audio::RATE as usize / 20;
 
 /// Listens until no more notes can come.
 pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
@@ -84,6 +89,7 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
     let mut shown = Sight::default();
     let (mut capture, mut open, mut dictated) = (0, false, false);
     let mut on = false;
+    let mut recent = vec![];
     loop {
         let note = if voice.idle() {
             match notes.recv() {
@@ -135,7 +141,15 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
                 voice.quit()
             }
             Some(Note::Audio(number, samples)) if number == capture && !now.dictating => {
-                voice.feed(&samples)
+                let acts = voice.feed(&samples);
+                if shown.on {
+                    recent.extend(samples);
+                    if recent.len() >= LEVEL {
+                        room.level(voice.level(&recent));
+                        recent.clear();
+                    }
+                }
+                acts
             }
             Some(Note::Closed(number, error)) if number == capture => voice.closed(error),
             Some(Note::Recognized(number, text)) => voice.recognized(number, text),
@@ -588,6 +602,9 @@ impl Room for Conch {
         if sight.state == State::Listening {
             self.begin(&sight.early);
         }
+    }
+    fn level(&mut self, level: f32) {
+        let _ = self.app.emit_to(widget::LABEL, "computer-level", level);
     }
 }
 /// Sends the audio of the microphone until `stop`.

@@ -153,6 +153,9 @@ pub struct Sight {
     pub state: State,
     /// Whether the microphone stays open, also while it is muted.
     pub open: bool,
+    /// Whether the microphone is on for what the user says, and not only for a wake word or the
+    /// end of a mute.
+    pub on: bool,
     /// The request so far.
     pub words: String,
     /// The part of `words` that is surely meant for Conch, so it can act before the rest.
@@ -269,6 +272,8 @@ impl Heard {
         None
     }
 }
+/// What is speech for sure, before the noise of the room is known.
+const LOUD: f32 = 0.03;
 /// The frames that tell the noise of the room.
 const WINDOW: usize = 500;
 /// The level that separates speech from silence. Old audio says nothing about the noise now.
@@ -653,6 +658,7 @@ impl Voice {
         Sight {
             state,
             open: self.live,
+            on: self.microphone && (matches!(self.mind, Mind::Talking(_)) || self.answering()),
             words,
             early,
             notice: self.notice.clone(),
@@ -891,6 +897,23 @@ impl Voice {
             }
             _ => vec![],
         }
+    }
+    /// How loud the latest `samples` are, from 0 to 1, as the recording indicator shows it. What
+    /// is no louder than the room counts as silence.
+    pub fn level(&self, samples: &[f32]) -> f32 {
+        let heard = match &self.mind {
+            Mind::Off => return 0.0,
+            Mind::Waiting(air) => &air.heard,
+            Mind::Talking(talk) => &talk.heard,
+        };
+        let least = threshold(&heard.levels).unwrap_or(LOUD);
+        // One loud frame is a click.
+        let loud = frame_energy(samples).into_iter().filter(|it| *it >= least);
+        if loud.count() < 2 {
+            return 0.0;
+        }
+        let peak = samples.iter().fold(0.0f32, |peak, it| peak.max(it.abs()));
+        (peak * 6.0).min(1.0)
     }
     /// Looks for a wake word in the speech of an open microphone.
     fn overhear(&mut self) -> Vec<Act> {

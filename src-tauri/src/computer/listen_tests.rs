@@ -8,6 +8,7 @@ enum Seen {
     Act(Act),
     State(State),
     CalledOff,
+    Level(f32),
 }
 /// A room in which recognition answers at once and the microphone closes when it is told to.
 #[derive(Clone)]
@@ -54,6 +55,9 @@ impl Room for Fake {
         } else {
             self.seen.locked().push(Seen::Act(act));
         }
+    }
+    fn level(&mut self, level: f32) {
+        self.seen.locked().push(Seen::Level(level));
     }
     fn show(&mut self, sight: &Sight) {
         let mut seen = self.seen.locked();
@@ -240,6 +244,37 @@ fn the_microphone_waits_for_the_wake_word_until_computer_use_is_turned_off() {
     std::thread::sleep(TICK * 3);
     let begun = |seen: &Seen| matches!(seen, Seen::Microphone { capture: 2, .. });
     assert!(!fake.seen.locked().iter().any(begun));
+}
+#[test]
+fn the_widget_learns_how_loud_the_user_is_but_nothing_of_the_wait_for_a_wake_word() {
+    let levels = |fake: &Fake| -> Vec<f32> {
+        let seen = fake.seen.locked();
+        let levels = seen.iter().filter_map(|seen| match seen {
+            Seen::Level(level) => Some(*level),
+            _ => None,
+        });
+        levels.collect()
+    };
+    let fake = waiting("");
+    fake.speak(1);
+    std::thread::sleep(TICK * 3);
+    assert!(levels(&fake).is_empty());
+    let fake = listening(true, "Open Mail");
+    fake.send(Note::Key(true));
+    fake.wait(&Seen::State(State::Listening));
+    // Small parts are put together, so the widget gets no more than 20 levels a second.
+    let say = |loud: f32, parts: usize| {
+        for _ in 0..parts {
+            fake.send(Note::Audio(1, vec![loud; 400]));
+        }
+    };
+    // The noise of the room is no speech.
+    say(0.01, 16);
+    say(0.1, 2);
+    say(1.0, 2);
+    fake.wait(&Seen::Level(1.0));
+    let levels = levels(&fake);
+    assert_eq!(levels, [vec![0.0; 8], vec![0.1 * 6.0, 1.0]].concat());
 }
 #[test]
 fn a_microphone_that_stays_open_is_silent_until_the_shortcut_and_ends_with_the_widget() {

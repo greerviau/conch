@@ -499,6 +499,27 @@ fn stop_listening_turns_the_microphone_off_also_while_it_is_muted() {
     }
 }
 #[test]
+fn the_microphone_shows_as_on_only_while_it_is_on_for_the_user() {
+    let mut open = live(&["Mute."]);
+    assert!(open.voice.sight().on);
+    open.hear([speech_for(0.4), quiet(0.6)].concat());
+    assert_eq!((open.state(), open.voice.sight().on), (State::Muted, false));
+    let mut hand = room(HAND, &["Open Mail."]);
+    assert!(!hand.voice.sight().on);
+    hand.key(true);
+    assert!(hand.voice.sight().on);
+    // With a wake word the microphone is on all the time, but not for anything else.
+    let mut wake = approving(Approval::Yes, WAKE, "So I said to him.");
+    assert_eq!(
+        (wake.state(), wake.voice.sight().on),
+        (State::Waiting, false)
+    );
+    wake.ask(Some(7));
+    assert!(wake.voice.sight().on);
+    wake.ask(None);
+    assert!(!wake.voice.sight().on);
+}
+#[test]
 fn mute_sends_nothing_until_unmute_the_wake_word_or_the_shortcut() {
     for (end, texts) in [
         ("word", "Unmute."),

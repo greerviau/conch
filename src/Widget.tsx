@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Ref } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Check, Close, Mic, MicOff, Spinner, Stop, Up } from "./icons";
+import { Bars } from "./Bars";
+import { Check, Close, Mic, MicOff, Spinner, Stop } from "./icons";
 import type { Board, Sight } from "./types";
 
 /** The steps shown at once. Earlier ones scroll away. */
@@ -19,6 +20,7 @@ export const EMPTY: Board = {
 export const SILENT: Sight = {
   state: "off",
   open: false,
+  on: false,
   words: "",
   notice: "",
   wake: "",
@@ -71,6 +73,26 @@ const SPOKEN = {
   stopped: "Stopped: ",
 };
 
+/** Shows that the microphone is on, and the voice that it hears. */
+function Waves({ on }: { on: boolean }) {
+  const [level, setLevel] = useState(0);
+  useEffect(() => {
+    const heard = listen<number>("computer-level", (e) => setLevel(e.payload));
+    return () => void heard.then((stop) => stop());
+  }, []);
+  useEffect(() => () => setLevel(0), [on]);
+  return (
+    <div
+      className={on ? "waves on" : "waves"}
+      role="img"
+      aria-label="Microphone on"
+      aria-hidden={!on}
+    >
+      <Bars level={on ? level : 0} />
+    </div>
+  );
+}
+
 /** The widget as it looks for one state of the request. */
 function WidgetView({
   board,
@@ -108,9 +130,13 @@ function WidgetView({
   const hearing = sight.state === "listening" || sight.state === "finishing";
   const busy = working || talking || hearing;
   const muted = sight.state === "muted" && !busy;
-  const listening = hearing || (sight.open && !muted);
-  const stop = busy ? "Stop" : "Stop listening";
-  const speak = muted ? "Unmute" : "Speak";
+  const stops = busy || (sight.open && !muted);
+  const shown = stops ? "stop" : muted ? "muted" : "microphone";
+  const label = {
+    stop: busy ? "Stop" : "Stop listening",
+    muted: "Unmute",
+    microphone: "Speak",
+  }[shown];
   // A finished request shows its answer. What it did matters only when it did not finish.
   const steps = state === "done" ? [] : board.steps.slice(-STEPS);
   return (
@@ -245,37 +271,25 @@ function WidgetView({
           value={draft}
           onChange={(e) => onDraft(e.target.value)}
         />
-        {busy || listening ? (
-          <button
-            type="button"
-            className="stop"
-            aria-label={stop}
-            title={stop}
-            onClick={onStop}
-          >
+        <Waves on={sight.on} />
+        {/* Every icon stays in the button, so one can turn into the other. */}
+        <button
+          type="button"
+          className="control"
+          aria-label={label}
+          title={label}
+          onClick={stops ? onStop : onListen}
+        >
+          <span className={shown === "microphone" ? "shown" : ""}>
+            <Mic size={18} />
+          </span>
+          <span className={shown === "muted" ? "muted shown" : "muted"}>
+            <MicOff />
+          </span>
+          <span className={shown === "stop" ? "stop shown" : "stop"}>
             <Stop size={20} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className={muted ? "microphone muted" : "microphone"}
-            aria-label={speak}
-            title={speak}
-            onClick={onListen}
-          >
-            {muted ? <MicOff /> : <Mic size={18} />}
-          </button>
-        )}
-        {draft && !listening && (
-          <button
-            className="primary"
-            aria-label="Send request"
-            title="Send"
-            disabled={!draft.trim()}
-          >
-            <Up size={18} />
-          </button>
-        )}
+          </span>
+        </button>
       </form>
     </section>
   );
@@ -415,8 +429,9 @@ export function Widget() {
           );
         }}
         onStop={() => {
-          // With nothing to stop, the button turns the microphone off.
-          void run(stops ? "computer_stop" : "computer_mic_off");
+          // The button ends everything. Escape leaves a microphone that is kept open on.
+          if (stops) void run("computer_stop");
+          if (sight.open) void run("computer_mic_off");
           entry.current?.focus();
         }}
         onHide={() => void run("computer_hide")}

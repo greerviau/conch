@@ -249,8 +249,9 @@ Press Command + Shift + K in any app. The widget opens and listens at once.
 - Hold: Conch listens until you let go, however long you pause.
 - Press it again before you say anything to close the widget, or type instead.
 
-The microphone button in the widget's text field starts a spoken request too. A send button joins it when you type.
-While the microphone is on, a red stop button replaces both, and Enter still sends what you typed. The stop button also takes the microphone's place while a task runs or Conch speaks. Between requests it turns off a microphone kept open.
+The microphone button in the widget's text field starts a spoken request too. Enter sends what you type.
+Green waves show in the field while the microphone is on for you, and they follow your voice. A microphone that waits for a wake word shows none.
+A red stop button takes the microphone's place while the microphone is on, a task runs, or Conch speaks. It ends all of that at once.
 The widget stays open, and the next press of the shortcut or a wake word listens again. An answer clears after 30 seconds, but not while you speak, type, or point at the widget. Clear answers under Controls changes the time, and Never keeps the answer.
 The widget opens at the bottom right. Position under Controls offers nine places, and you can drag the widget anywhere.
 Conch uses the microphone and the language of your dictation settings, and the recognition model of the active profile. The words appear in the widget while you speak.
@@ -263,7 +264,7 @@ Controls groups the other choices under Listening, Wake words, Answers, and Widg
 ### Keep mic open
 
 With Keep mic open, the microphone stays on after you used the shortcut or the wake word, so you can go on talking. It turns off when you click the stop button in the widget, close the widget, or say "stop listening" or "close".
-While a task runs or you speak, the stop button, Esc, and "stop" end that and leave the microphone on.
+While a task runs or you speak, Esc and "stop" end only that and leave the microphone on.
 
 The assistant gets what the microphone hears as overheard and ignores what is not for it. The widget then shows those words for seven seconds, so you can say it again when they were for Conch. Say the wake word first when you want no doubt. Echo cancellation takes out what the Mac plays, so neither a video nor Conch's own voice counts. Conch refuses to keep a microphone open that macOS cannot do this for.
 

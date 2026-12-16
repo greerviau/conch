@@ -1628,14 +1628,63 @@ html.widget-surface body {
   border-color: transparent;
   border-radius: 50%;
 }
-.widget .microphone {
-  color: var(--accent);
-  background: var(--tint);
+.widget .control {
+  position: relative;
+  background: none;
 }
-.widget .microphone.muted,
-.widget button.stop {
+.control span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--accent);
+  opacity: 0;
+  transform: scale(0.4);
+  transition:
+    opacity 180ms ease-out,
+    transform 220ms ease-out;
+}
+.control .shown {
+  opacity: 1;
+  transform: none;
+}
+.control .muted {
+  color: var(--text);
+}
+.control .stop {
   background: var(--danger-soft);
   color: var(--danger);
+}
+/* They come out of the place that the microphone leaves. */
+.waves {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  width: 0;
+  opacity: 0;
+  transform: translateX(24px) scale(0.6);
+  transition:
+    width 220ms ease-out,
+    opacity 180ms ease-out,
+    transform 220ms ease-out;
+}
+.waves.on {
+  width: 36px;
+  opacity: 1;
+  transform: none;
+}
+.waves .audio-bars {
+  flex: none;
+  margin-right: 8px;
+}
+.waves .audio-bars span {
+  background: var(--accent);
+}
+/* The words take the place of the note without moving the field. */
+.widget-body > :is(.note, .reply) {
+  min-height: 24px;
 }
 .spinner {
   animation: turn 0.9s linear infinite;
@@ -1648,6 +1697,10 @@ html.widget-surface body {
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation: none;
+  }
+  .control span,
+  .waves {
+    transition: none;
   }
 }
 /* Recording indicator: always dark, because it floats over other apps. */
