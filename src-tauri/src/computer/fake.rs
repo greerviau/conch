@@ -2,6 +2,7 @@
 
 use super::desktop::{Desktop, Places, View, Window};
 use super::safety::{Frame, Row};
+use super::sound::Sound;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -59,6 +60,7 @@ pub struct Fake {
     pub extra: Arc<Mutex<Vec<Extra>>>,
     /// What happens between the decision to drag and the drag.
     pub during: Arc<Mutex<Option<Event>>>,
+    pub sound: Arc<Mutex<Sound>>,
     /// The apps that show something from the menu bar.
     pub panels: Arc<Mutex<Vec<String>>>,
     reads: u32,
@@ -340,6 +342,15 @@ impl Desktop for Fake {
             screen(0.0, 25.0, 1000.0, 800.0),
             screen(1000.0, 0.0, 500.0, 400.0),
         ]
+    }
+    fn sound(&mut self) -> Result<Sound, String> {
+        Ok(*self.sound.lock().unwrap())
+    }
+    fn set_sound(&mut self, to: &Sound) -> Result<Sound, String> {
+        let mut sound = self.sound.lock().unwrap();
+        sound.level = to.level.or(sound.level);
+        sound.muted = to.muted.or(sound.muted);
+        Ok(*sound)
     }
     fn media(&mut self, action: &str) -> Result<String, String> {
         self.media.lock().unwrap().push(action.into());

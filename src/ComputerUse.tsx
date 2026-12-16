@@ -460,6 +460,18 @@ function Permissions({
           </select>
         </Row>
       </Group>
+      <Group title="Camera">
+        <Row
+          title="Use the camera"
+          note="One picture when you ask. It goes to the assistant."
+        >
+          <Toggle
+            label="Use the camera"
+            checked={draft.camera}
+            onChange={(camera) => onChange({ camera })}
+          />
+        </Row>
+      </Group>
       <Group title="Ask before">
         <Row title="Any app">
           <AccessChoice

@@ -42,7 +42,8 @@ static LIMITS: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)\b(?:not|no|never|t|cannot|hardly|only|unless|except|if|when|until|without|maybe|",
         r"nicht|kein\w*|nie|nur|wenn|au\u{df}er|ohne|pas|jamais|sauf|si|sans|seulement|",
         r"nunca|solo|s\u{f3}lo|salvo|sin|n\u{e3}o|s\u{f3}|se|sem|non|mai|senza|",
-        r"niet|geen|nooit|alleen|als|zonder)\b",
+        r"niet|geen|nooit|alleen|als|zonder|",
+        r"under|over|above|below|than|least|most|before|after|during)\b",
     ))
     .unwrap()
 });
@@ -52,6 +53,9 @@ pub fn said(text: &str, request: &str) -> bool {
     // Without the last s, as below, so "is" is there too.
     const ADDRESS: [&str; 13] = [
         "i", "you", "my", "your", "me", "am", "are", "the", "user", "a", "an", "that", "to",
+    ];
+    const FILLERS: [&str; 9] = [
+        "a", "an", "the", "that", "to", "and", "please", "dass", "que",
     ];
     let request = WORDS.replace_all(request, " ");
     // What "only" and "not" are about depends on the words around them, so all of those count.
@@ -82,7 +86,8 @@ pub fn said(text: &str, request: &str) -> bool {
     found.is_some_and(|start| {
         let (before, rest) = request.split_at(start);
         let mut left = before.iter().chain(&rest[text.len()..]);
-        !left.any(|(word, _)| LIMITS.is_match(word))
+        // What is left out can belong to the limit, such as "under $50".
+        !limited || left.all(|(word, _)| FILLERS.contains(&word.as_str()))
     })
 }
 fn plain(text: &str) -> String {
@@ -196,6 +201,14 @@ mod tests {
             (
                 "I only approve payments",
                 "Remember that only I approve payments",
+            ),
+            (
+                "I only approve payments",
+                "Remember I only approve payments under $50",
+            ),
+            (
+                "I approve payments",
+                "Remember I approve payments under $50",
             ),
         ] {
             assert!(!said(text, request), "{text}");

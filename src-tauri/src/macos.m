@@ -2,7 +2,10 @@
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
+#import <CoreImage/CoreImage.h>
+#import <CoreMedia/CoreMedia.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 #import <libproc.h>
@@ -761,6 +764,151 @@ bool conch_window_bounds(int64_t number, double *values) {
     }
 }
 
+// The sound of the output that macOS uses.
+static AudioObjectPropertyAddress conch_output(AudioObjectPropertySelector what) {
+    return (AudioObjectPropertyAddress){what, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+}
+static AudioDeviceID conch_output_device(void) {
+    AudioObjectPropertyAddress address = {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    AudioDeviceID device = 0;
+    UInt32 size = sizeof(device);
+    return AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &size, &device) ? 0 : device;
+}
+static bool conch_settable(AudioDeviceID device, AudioObjectPropertyAddress address) {
+    Boolean can = false;
+    return AudioObjectHasProperty(device, &address) && !AudioObjectIsPropertySettable(device, &address, &can) && can;
+}
+// Leaves alone what the output cannot change. Returns false without an output.
+bool conch_sound(double *level, int *muted) {
+    AudioDeviceID device = conch_output_device();
+    if (!device) return false;
+    AudioObjectPropertyAddress volume = conch_output(kAudioHardwareServiceDeviceProperty_VirtualMainVolume);
+    Float32 now = 0;
+    UInt32 size = sizeof(now);
+    if (conch_settable(device, volume) && !AudioObjectGetPropertyData(device, &volume, 0, NULL, &size, &now)) *level = now;
+    AudioObjectPropertyAddress mute = conch_output(kAudioDevicePropertyMute);
+    UInt32 on = 0;
+    size = sizeof(on);
+    if (conch_settable(device, mute) && !AudioObjectGetPropertyData(device, &mute, 0, NULL, &size, &on)) *muted = on != 0;
+    return true;
+}
+// A number below 0 changes nothing.
+bool conch_set_sound(double level, int muted) {
+    AudioDeviceID device = conch_output_device();
+    if (!device) return false;
+    bool done = true;
+    if (level >= 0) {
+        AudioObjectPropertyAddress volume = conch_output(kAudioHardwareServiceDeviceProperty_VirtualMainVolume);
+        Float32 to = level;
+        done = !AudioObjectSetPropertyData(device, &volume, 0, NULL, sizeof(to), &to);
+    }
+    if (done && muted >= 0) {
+        AudioObjectPropertyAddress mute = conch_output(kAudioDevicePropertyMute);
+        UInt32 on = muted;
+        done = !AudioObjectSetPropertyData(device, &mute, 0, NULL, sizeof(on), &on);
+    }
+    return done;
+}
+
+// The camera. It is on only from `conch_camera_open` to `conch_camera_close`.
+@interface ConchCamera : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
+@property(nonatomic, strong) AVCaptureSession *session;
+@property(atomic, strong) CIImage *latest;
+@property(atomic) double began;
+@end
+@implementation ConchCamera
+- (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample fromConnection:(AVCaptureConnection *)connection {
+    (void)output;
+    (void)connection;
+    CVImageBufferRef frame = CMSampleBufferGetImageBuffer(sample);
+    if (!frame) return;
+    self.latest = [CIImage imageWithCVImageBuffer:frame];
+    if (!self.began) self.began = CACurrentMediaTime();
+}
+@end
+int conch_camera_status(void) {
+    return (int)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+}
+// Asks for the permission once. macOS shows its question, and the answer comes later.
+void conch_camera_ask(void) {
+    if (conch_camera_status() != AVAuthorizationStatusNotDetermined) return;
+    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) { (void)granted; }];
+}
+// The cameras that work now, first the one of macOS. The one in a closed lid does not.
+static NSArray<AVCaptureDevice *> *conch_cameras(void) {
+    NSMutableArray *types = [NSMutableArray arrayWithObject:AVCaptureDeviceTypeBuiltInWideAngleCamera];
+    AVCaptureDevice *first = nil;
+    if (@available(macOS 14.0, *)) {
+        [types addObject:AVCaptureDeviceTypeExternal];
+    } else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [types addObject:AVCaptureDeviceTypeExternalUnknown];
+#pragma clang diagnostic pop
+    }
+    if (@available(macOS 13.0, *)) first = AVCaptureDevice.systemPreferredCamera;
+    if (!first) first = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
+    NSArray *all = [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:types mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionUnspecified].devices;
+    NSMutableOrderedSet *found = [NSMutableOrderedSet new];
+    if (first) [found addObject:first];
+    [found addObjectsFromArray:all];
+    return [found.array filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(AVCaptureDevice *camera, NSDictionary *bindings) {
+        (void)bindings;
+        return camera.isConnected && !camera.isSuspended;
+    }]];
+}
+// Their names, one on each line.
+void conch_camera_names(char *names, size_t size) {
+    @autoreleasepool {
+        NSArray *all = [conch_cameras() valueForKey:@"localizedName"];
+        strlcpy(names, [all componentsJoinedByString:@"\n"].UTF8String ?: "", size);
+    }
+}
+// Turns on the camera of that name. Returns NULL when it cannot.
+void *conch_camera_open(const char *name) {
+    @autoreleasepool {
+        AVCaptureDevice *device = nil;
+        for (AVCaptureDevice *camera in conch_cameras()) {
+            if (device) break;
+            if ([camera.localizedName isEqualToString:@(name)]) device = camera;
+        }
+        AVCaptureDeviceInput *input = device ? [AVCaptureDeviceInput deviceInputWithDevice:device error:nil] : nil;
+        ConchCamera *camera = [ConchCamera new];
+        AVCaptureVideoDataOutput *output = [AVCaptureVideoDataOutput new];
+        AVCaptureSession *session = [AVCaptureSession new];
+        if (!input || ![session canAddInput:input] || ![session canAddOutput:output]) return NULL;
+        [session addInput:input];
+        [session addOutput:output];
+        if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720]) session.sessionPreset = AVCaptureSessionPreset1280x720;
+        [output setSampleBufferDelegate:camera queue:dispatch_queue_create("conch.camera", DISPATCH_QUEUE_SERIAL)];
+        camera.session = session;
+        [session startRunning];
+        return (__bridge_retained void *)camera;
+    }
+}
+// A picture as a JPEG in base64, for `free`, once the camera had `settle` seconds to adapt to the
+// light. NULL until then.
+char *conch_camera_picture(void *open, double settle) {
+    @autoreleasepool {
+        ConchCamera *camera = (__bridge ConchCamera *)open;
+        CIImage *image = camera.latest;
+        if (!image || CACurrentMediaTime() - camera.began < settle) return NULL;
+        double scale = MIN(1, 1280 / MAX(image.extent.size.width, image.extent.size.height));
+        image = [image imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)];
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        NSData *picture = [[CIContext context] JPEGRepresentationOfImage:image colorSpace:space options:@{}];
+        CGColorSpaceRelease(space);
+        NSString *text = [picture base64EncodedStringWithOptions:0];
+        return text.length ? strdup(text.UTF8String) : NULL;
+    }
+}
+void conch_camera_close(void *open) {
+    @autoreleasepool {
+        ConchCamera *camera = (__bridge_transfer ConchCamera *)open;
+        [camera.session stopRunning];
+    }
+}
+
 // Screenshots.
 // Whether the veil covers a window: all but the icon in the menu bar and, with its marks, the
 // drawings.
@@ -824,9 +972,9 @@ void conch_seen(char *names, size_t size) {
             if ([window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
             if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
             // An icon in the menu bar shows nothing of its app. What opens from it can be in the
-            // same layer and is larger.
+            // same layer and hangs below the bar.
             bool status = [window[(id)kCGWindowLayer] intValue] == CGWindowLevelForKey(kCGStatusWindowLevelKey);
-            if (status && bounds.size.height <= 44) continue;
+            if (status && bounds.size.height <= 44 && CGRectGetMinY(bounds) <= CGRectGetMinY(main) + 2) continue;
             if (!CGRectIntersectsRect(bounds, main)) continue;
             pid_t pid = [window[(id)kCGWindowOwnerPID] intValue];
             NSString *name = window[(id)kCGWindowOwnerName];

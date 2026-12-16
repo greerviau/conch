@@ -45,6 +45,7 @@
 - Your context: what the user wrote about themselves for the assistant, which gets it with every request.
 - Memory: what the user asked Conch to remember, which the assistant gets with every request. Off by default.
 - Screenshot: a picture of a window or of the main screen that the user asks for. It goes to the clipboard, and into a file when they want one.
+- Use the camera: the choice, off by default, that lets the assistant take one picture with a camera when the user asks about what it sees.
 - Drawing: a loop, an outline, or an arrow that Conch draws by hand over what an answer is about. Clicks go through it, and a click or a scroll clears it.
 - Note: the words beside a drawing. Together, the notes can be the whole answer.
 - Spoken answer: the answer read aloud, off by default, by the Supertonic 3 voice model in a process of its own or by the macOS voice.

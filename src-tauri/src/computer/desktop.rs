@@ -3,6 +3,7 @@
 use super::{
     driver,
     safety::{Frame, Row, text_field},
+    sound::Sound,
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -99,6 +100,10 @@ pub trait Desktop: Send {
     fn media(&mut self, action: &str) -> Result<String, String>;
     /// The other apps that play sound now, or nothing when macOS does not tell.
     fn players(&mut self) -> Option<Vec<String>>;
+    /// The sound of the output that macOS uses now.
+    fn sound(&mut self) -> Result<Sound, String>;
+    /// Changes what `to` has and returns how it is then.
+    fn set_sound(&mut self, to: &Sound) -> Result<Sound, String>;
     /// Ends the connection to the driver until the next call.
     fn rest(&mut self) {}
 }
@@ -581,6 +586,25 @@ impl Desktop for Cua {
     fn players(&mut self) -> Option<Vec<String>> {
         native::players()
     }
+    fn sound(&mut self) -> Result<Sound, String> {
+        native::sound().ok_or("the Mac has no sound output".into())
+    }
+    fn set_sound(&mut self, to: &Sound) -> Result<Sound, String> {
+        if !native::set_sound(to) {
+            return Err("macOS did not change the sound".into());
+        }
+        // Some outputs take a moment, and some know only a few steps.
+        let start = Instant::now();
+        loop {
+            let now = self.sound()?;
+            let near = |level: f64| now.level.is_some_and(|it| (it - level).abs() < 0.01);
+            let done = to.level.is_none_or(near) && (to.muted.is_none() || now.muted == to.muted);
+            if done || start.elapsed() > Duration::from_millis(400) {
+                return Ok(now);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
     fn opener(&mut self, url: &str) -> Option<String> {
         native::opener(url)
     }
@@ -620,10 +644,12 @@ pub fn screens() -> Vec<Frame> {
 
 #[cfg(target_os = "macos")]
 mod native {
-    use super::Frame;
+    use super::{Frame, Sound};
     unsafe extern "C" {
         fn conch_screens(values: *mut f64, most: i32) -> i32;
         fn conch_media_key(key: i32);
+        fn conch_sound(level: *mut f64, muted: *mut i32) -> bool;
+        fn conch_set_sound(level: f64, muted: i32) -> bool;
         fn conch_media_players(names: *mut std::ffi::c_char, size: usize) -> bool;
         fn conch_url_app(
             address: *const std::ffi::c_char,
@@ -653,6 +679,17 @@ mod native {
     pub fn media_key(key: i32) {
         unsafe { conch_media_key(key) }
     }
+    pub fn sound() -> Option<Sound> {
+        let (mut level, mut muted) = (-1.0, -1);
+        let there = unsafe { conch_sound(&mut level, &mut muted) };
+        there.then(|| Sound {
+            level: (level >= 0.0).then_some(level),
+            muted: (muted >= 0).then_some(muted > 0),
+        })
+    }
+    pub fn set_sound(to: &Sound) -> bool {
+        unsafe { conch_set_sound(to.level.unwrap_or(-1.0), to.muted.map_or(-1, i32::from)) }
+    }
     pub fn players() -> Option<Vec<String>> {
         let mut names = [0; 2048];
         let told = unsafe { conch_media_players(names.as_mut_ptr(), names.len()) };
@@ -672,6 +709,12 @@ mod native {
         vec![]
     }
     pub fn media_key(_: i32) {}
+    pub fn sound() -> Option<super::Sound> {
+        None
+    }
+    pub fn set_sound(_: &super::Sound) -> bool {
+        false
+    }
     pub fn opener(_: &str) -> Option<String> {
         None
     }

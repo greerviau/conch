@@ -2,12 +2,13 @@
 
 use super::{
     brain::{Brain, Follow, Message},
+    camera::Photo,
     desktop::{Desktop, View, Window},
     hand,
     ink::{self, Stroke},
     memory,
     safety::{self, Access, Frame, Rules, Scene, Verdict},
-    shot,
+    shot, sound,
 };
 use crate::lock::Locked;
 use crate::log;
@@ -263,6 +264,7 @@ type Shoot = dyn Fn(
     ) -> Result<String, String>
     + Send
     + Sync;
+type Look = dyn Fn(Option<&str>, &dyn Fn() -> bool) -> Result<Photo, String> + Send + Sync;
 /// What the agent needs from the rest of Conch.
 pub struct Host {
     pub report: Box<dyn Fn(Event) + Send + Sync>,
@@ -278,6 +280,8 @@ pub struct Host {
     pub answer: Box<Tell>,
     /// Puts a picture on the clipboard, and into a file when the user wants one.
     pub shoot: Box<Shoot>,
+    /// Takes a picture with the camera of this name, or with the one of macOS.
+    pub camera: Box<Look>,
     /// What the user asked Conch to remember, or nothing while that is off.
     pub memory: Box<dyn Fn() -> Vec<String> + Send + Sync>,
     /// Remembers one more thing, or tells why it cannot.
@@ -581,6 +585,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         let mut image = false;
         // Whether the drawings of an earlier request are still there.
         let mut old = spares(request, said);
+        let (mut photo, mut looked) = (None, false);
         for _ in 0..ROUNDS {
             // Nothing is read or sent while the user types or dictates.
             if clear(&self.control, &self.host, epoch).is_none() {
@@ -599,7 +604,11 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             self.tell(Event::Phase(Phase::Thinking));
             let message = Message {
                 text: format!("{note}\n\n{seen}"),
-                image: view.image.clone(),
+                // The user can have turned the camera off since it took the picture.
+                image: photo
+                    .take()
+                    .filter(|_| rules.camera)
+                    .or_else(|| view.image.clone()),
             };
             let (mut next, mut results) = (Next::Continue, vec![]);
             let control = self.control.clone();
@@ -625,6 +634,8 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     opener: None,
                     acted: false,
                     old: &mut old,
+                    photo: &mut photo,
+                    looked: &mut looked,
                     request,
                     epoch,
                     said,
@@ -814,6 +825,10 @@ struct Hands<'a, D: Desktop> {
     acted: bool,
     /// Whether the drawings of an earlier request are still there for a screenshot.
     old: &'a mut bool,
+    /// A picture of the camera for the next message.
+    photo: &'a mut Option<String>,
+    /// Whether the request had its picture of the camera. Another one needs a yes.
+    looked: &'a mut bool,
     request: &'a str,
     epoch: u64,
     said: Said,
@@ -947,7 +962,7 @@ impl<D: Desktop> Hands<'_, D> {
         let rules = (self.host.rules)();
         let elsewhere = matches!(
             kind.as_str(),
-            "open" | "window" | "media" | "arrange" | "screenshot"
+            "open" | "window" | "media" | "volume" | "camera" | "arrange" | "screenshot"
         );
         if self.stale
             && !elsewhere
@@ -1072,7 +1087,11 @@ impl<D: Desktop> Hands<'_, D> {
             under: ends.as_ref().map_or(&[], |ends| &ends.under),
             app: &app,
             title: &title,
-            request: self.request,
+            request: if kind == "camera" && *self.looked {
+                ""
+            } else {
+                self.request
+            },
             apps: self.players.clone(),
             opener: self.opener.clone(),
         };
@@ -1127,7 +1146,9 @@ impl<D: Desktop> Hands<'_, D> {
                 result("DONE", &detail);
                 self.step(&step, StepState::Done);
                 match kind.as_str() {
-                    "open" | "window" | "scroll" | "context" => Next::Look { image: false },
+                    "open" | "window" | "scroll" | "context" | "camera" => {
+                        Next::Look { image: false }
+                    }
                     _ => Next::Continue,
                 }
             }
@@ -1488,8 +1509,37 @@ impl<D: Desktop> Hands<'_, D> {
                 .desktop
                 .media(action["action"].as_str().unwrap_or_default());
         }
-        let window = self.target.clone().ok_or("no window is open")?;
+        if kind == "volume" {
+            let was = self.desktop.sound()?;
+            let next = was.after(action)?;
+            self.ready(rules)?;
+            let now = self.desktop.set_sound(&next)?;
+            return Ok(format!(
+                "the volume was {} and is {}",
+                was.name(),
+                now.name()
+            ));
+        }
         let (control, host, epoch) = (self.control, self.host, self.epoch);
+        if kind == "camera" {
+            let go = || ready(control, host, epoch, rules).is_ok();
+            self.ready(rules)?;
+            *self.looked = true;
+            let photo = (host.camera)(action["name"].as_str(), &go)?;
+            self.ready(rules)?;
+            let told = format!(
+                "the picture with this message is from the camera \"{}\", not from the window{}",
+                photo.name,
+                if photo.others.is_empty() {
+                    String::new()
+                } else {
+                    format!(". Other cameras: {}", photo.others.join(", "))
+                }
+            );
+            *self.photo = Some(photo.data);
+            return Ok(told);
+        }
+        let window = self.target.clone().ok_or("no window is open")?;
         if kind == "point" {
             return self.point(&window, action, row, rules);
         }
@@ -2293,6 +2343,8 @@ fn describe(action: &Value, name: Option<&str>, onto: Option<&str>) -> String {
             "play" => "Play".into(),
             _ => "Pause".into(),
         },
+        "volume" => sound::step(action),
+        "camera" => "Look through the camera".into(),
         "draw" if word("text").is_empty() => "Draw".into(),
         "draw" => format!("Draw {}", word("text")),
         "point" if name.is_empty() => format!("Point at {}", word("text")),

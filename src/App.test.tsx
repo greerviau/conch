@@ -78,6 +78,7 @@ const fixture = () => ({
       early: "prepare",
       answers: "screen",
       draw: true,
+      camera: false,
       speak: false,
       voice: "F1",
       quality: "balanced",

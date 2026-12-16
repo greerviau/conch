@@ -26,14 +26,21 @@ static WORDS: LazyLock<Regex> = LazyLock::new(|| {
 /// Words for a file or a place for one.
 static FILE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)\b(?:sav(?:e|ed|ing)|files?|(?:to|on|onto) (?:the|my) desktop|folder|downloads?|png|",
-        r"speicher\w*|datei|schreibtisch|ordner|enregistr\w*|sauvegard\w*|fichier|bureau|dossier|",
-        r"gu\u{e1}rd\w*|guard\w*|archivo|escritorio|carpeta|salva\w*|scrivania|cartella|",
-        r"ficheiro|arquivo|opsla\w*|sla|bewaar\w*|bestand|bureaublad)\b",
+        r"(?i)\b(?:sav(?:e|ed|ing)|(?:as|into|want|need) (?:a |an )?(?:\w+ )?file|",
+        r"(?:to|on|onto|in|into) (?:the |my )?(?:desktop|(?:\w+ )?(?:folder|downloads?))|",
+        r"speicher\w*|als datei|enregistr\w*|sauvegard\w*|",
+        r"gu\u{e1}rda\w*|guarda\w*|salva(?:r|re|lo|la)?|opslaan|bewaar\w*)\b",
     ))
     .unwrap()
 });
-/// Words for the whole screen, besides those for a screenshot.
+/// Words with another meaning than the whole screen: a screenshot, and a place for a file.
+static OTHER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\bscreen ?(?:shot|grab|capture)\w*|\b(?:to|on|onto) (?:the|my) desktop\b|\bcapture d['\u{2019}]\u{e9}cran",
+    )
+    .unwrap()
+});
+/// Words for the whole screen.
 static WHOLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)\b(?:screen|display|desktop|monitor|all|everything|bildschirm|alles|\u{e9}cran|tout|",
@@ -41,16 +48,15 @@ static WHOLE: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
-/// Words that say not to, unless "you" follows, as in "why don't you".
+/// Words that say not to, unless "why" comes first, as in "why don't you".
 static NOT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)\b(?:don['\u{2019}]?t|not|never|without|no|nicht|kein\w*|pas|non|n\u{e3}o|niet|geen)\b",
-        r"( you\b)?",
-    ))
+    Regex::new(
+        r"(?i)\b(why )?(?:don['\u{2019}]?t|not|never|without|no|nicht|kein\w*|pas|non|n\u{e3}o|niet|geen)\b",
+    )
     .unwrap()
 });
 /// Whether `words` are in the request, and their part of the sentence does not say not to.
-fn asks(words: &Regex, request: &str) -> bool {
+pub fn asks(words: &Regex, request: &str) -> bool {
     words.find_iter(request).any(|found| {
         let before = &request[..found.start()];
         let part = before.rsplit(['.', ',', ';', ':', '!', '?', '\n']).next();
@@ -68,7 +74,7 @@ pub fn filed(request: &str) -> bool {
 }
 /// Whether the user wants the whole screen in it.
 pub fn whole(request: &str) -> bool {
-    asks(&WHOLE, request)
+    asks(&WHOLE, &OTHER.replace_all(request, " "))
 }
 
 /// How long the main thread gets.
@@ -325,13 +331,38 @@ mod tests {
             "Don't take a screenshot or save a file",
             "summarize it, but do not take a screenshot",
             "never take a picture of my screen",
+            "Don't you take a screenshot",
         ] {
             assert!(!wanted(request), "{request}");
         }
-        assert!(filed("screenshot this and save it on my desktop"));
+        for request in [
+            "screenshot this and save it on my desktop",
+            "screenshot this as a file",
+            "put a screenshot in the Downloads folder",
+            "mach ein Bildschirmfoto und speichere es",
+        ] {
+            assert!(filed(request), "{request}");
+        }
+        for request in [
+            "screenshot the whole screen",
+            "take a picture of my screen",
+            "screenshot my desktop and save it to my desktop",
+            "screenshot all of it",
+        ] {
+            assert!(whole(request), "{request}");
+        }
+        for request in [
+            "take a screenshot",
+            "Take a screen shot of just this window",
+            "Screenshot this window and save it to my desktop",
+        ] {
+            assert!(!whole(request), "{request}");
+        }
         for request in [
             "screenshot my desktop",
             "screenshot this, but don't save it",
+            "Screenshot the Downloads folder",
+            "screenshot the file list",
             "Don't take a screenshot or save a file",
         ] {
             assert!(!filed(request), "{request}");

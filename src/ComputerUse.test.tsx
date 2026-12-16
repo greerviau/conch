@@ -66,6 +66,7 @@ const saved: ComputerUse = {
   early: "prepare",
   answers: "screen",
   draw: true,
+  camera: false,
   speak: false,
   voice: "F1",
   quality: "balanced",
@@ -433,6 +434,14 @@ it("turns each way to listen and to answer on and off", async () => {
   choose("While you speak", "act");
   expect(changed).toHaveBeenLastCalledWith({ early: "act" });
   expect(screen.getByText(/as you talk/)).toBeTruthy();
+});
+it("lets the assistant use the camera only after the user turns that on", async () => {
+  await open(saved);
+  fireEvent.click(button("Permissions"));
+  const camera = screen.getByRole("checkbox", { name: "Use the camera" });
+  expect((camera as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(camera);
+  expect(changed).toHaveBeenLastCalledWith({ camera: true });
 });
 it("lists what Conch remembers while that is on", async () => {
   const memories = ["You take the 9:10", "Robin is your boss"];

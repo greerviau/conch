@@ -338,6 +338,16 @@ Say "screenshot this window" or "screenshot the whole screen", and Conch copies 
 The windows of Conch and its answers are never in it. Drawings and their notes are there when you ask for them, such as "circle the Export button and screenshot it with the circle".
 The whole screen means the main one. Conch takes no picture of a blocked app, and none of the whole screen while a blocked app shows on it. It asks first where every action does, and when your own words do not ask for a screenshot or for a file.
 
+### Volume
+
+Say "turn it down", "set the volume to 30", or "mute the sound", and Conch changes the sound of the output that macOS uses. Some displays and speakers can only be changed on the device, and Conch says so. "Mute" alone is for Conch itself.
+
+### Camera
+
+With Use the camera, off by default under Permissions, you can ask things such as "what am I holding?" or "open my webcam and tell me what you see". Conch turns the camera on for about a second, takes one picture for the assistant, and saves it nowhere. The light of the camera shows that.
+Conch asks first when your own words are not about the camera or about what only a camera sees, where every action asks, and before a second picture for the same request.
+It uses the camera that macOS prefers. Name another one to use that. macOS asks for the permission once.
+
 ### Memory
 
 With Remember things, off by default, Conch keeps what you ask it to remember, such as "remember that I take the 9:10", and the assistant gets it with every later request. The widget shows what it remembered, with Undo.
