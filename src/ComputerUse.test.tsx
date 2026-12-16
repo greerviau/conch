@@ -10,7 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import { ComputerUsePage } from "./ComputerUse";
-import type { ComputerUse, Needs, View } from "./types";
+import type { Choices, ComputerUse, Needs, View } from "./types";
 
 const ipc = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc }));
@@ -30,24 +30,59 @@ const all: Needs = {
   accessibility: true,
   screen: true,
   assistant: true,
+  problem: "",
+};
+const offered: Choices = {
+  codex_models: [
+    { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
+    { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
+  ],
+  voices: [
+    { id: "F1", label: "Woman 1" },
+    { id: "M1", label: "Man 1" },
+    { id: "system", label: "macOS voice" },
+  ],
+  speech: false,
+  speech_size: 401_000_000,
 };
 const saved: ComputerUse = {
   enabled: false,
   shortcut: "CommandOrControl+Shift+KeyK",
+  assistant: "claude",
   model: "claude-opus-5-5",
+  codex_model: "gpt-6.2-sol",
+  hermes: "http://127.0.0.1:8642",
+  listening: "push_to_talk",
+  wake_words: ["Hey Jarvis"],
+  sensitivity: "balanced",
+  follow_up: true,
+  early: true,
+  point: true,
+  speak: false,
+  voice: "F1",
+  quality: "balanced",
   access: "sensitive",
   apps: [],
 };
 let needs = all;
+let choices = offered;
+/** What the backend answers, apart from the needs. */
+const other = (name: string) =>
+  name === "computer_choices" ? Promise.resolve(choices) : undefined;
+const asked = () =>
+  ipc.mock.calls.filter(([name]) => name === "computer_needs");
 const command =
   vi.fn<(name: string, args?: Record<string, unknown>) => Promise<boolean>>();
 const changed = vi.fn();
 beforeEach(() => {
   needs = all;
+  choices = offered;
   command.mockReset().mockResolvedValue(true);
   changed.mockReset();
   ipc.mockReset();
-  ipc.mockImplementation(async () => needs);
+  ipc.mockImplementation(
+    (name: string) => other(name) ?? Promise.resolve(needs),
+  );
 });
 afterEach(() => {
   cleanup();
@@ -77,7 +112,11 @@ function Page({ stored }: { stored: ComputerUse }) {
 }
 const open = async (stored: Partial<ComputerUse> = {}) => {
   render(<Page stored={{ ...saved, ...stored }} />);
-  await act(async () => undefined);
+  // The first check starts with the next turn of the timers.
+  await act(async () => {
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
+    else await new Promise((resolve) => setTimeout(resolve, 1));
+  });
 };
 const button = (name: string) =>
   screen.getByRole("button", { name }) as HTMLButtonElement;
@@ -90,12 +129,13 @@ it("offers each missing part in turn and cannot turn on before all are there", a
     accessibility: false,
     screen: false,
     assistant: false,
+    problem: "Install Claude Code first",
   };
   await open();
   expect(toggle().disabled).toBe(true);
   expect(button("Turn on computer use").disabled).toBe(true);
   expect(button("Allow Accessibility").disabled).toBe(true);
-  expect(screen.getByText(/Install Claude Code and sign in/)).toBeTruthy();
+  expect(screen.getByText("Install Claude Code first")).toBeTruthy();
 
   let finish: (done: boolean) => void = () => {};
   command.mockImplementation(
@@ -123,9 +163,9 @@ it("notices a permission that is allowed in System Settings", async () => {
     screen.queryByRole("button", { name: "Allow Screen Recording" }),
   ).toBeNull();
   expect(button("Turn on computer use").disabled).toBe(false);
-  const asked = ipc.mock.calls.length;
+  const before = asked().length;
   await act(() => vi.advanceTimersByTimeAsync(30_000));
-  expect(ipc.mock.calls).toHaveLength(asked);
+  expect(asked()).toHaveLength(before);
 });
 it("asks once at a time and offers another check when one fails", async () => {
   vi.useFakeTimers();
@@ -133,17 +173,20 @@ it("asks once at a time and offers another check when one fails", async () => {
   await open();
   let fail = () => {};
   ipc.mockImplementation(
-    () => new Promise((_, reject) => (fail = () => reject("no answer"))),
+    (name: string) =>
+      other(name) ??
+      new Promise((_, reject) => (fail = () => reject("no answer"))),
   );
   ipc.mockClear();
   await act(() => vi.advanceTimersByTimeAsync(12_000));
   cleanup();
   await open();
-  expect(ipc).toHaveBeenCalledTimes(1);
+  expect(asked()).toHaveLength(1);
   await act(async () => fail());
   expect(screen.getByRole("alert").textContent).toContain("could not check");
-  ipc.mockImplementation(async () => all);
-  await act(async () => fireEvent.click(button("Check again")));
+  ipc.mockImplementation((name: string) => other(name) ?? Promise.resolve(all));
+  const again = within(screen.getByRole("alert")).getByRole("button");
+  await act(async () => fireEvent.click(again));
   expect(screen.queryByRole("alert")).toBeNull();
   expect(button("Turn on computer use").disabled).toBe(false);
 });
@@ -218,8 +261,118 @@ it("previews the widget without any effect", async () => {
   // No key or pointer reaches the sample.
   expect(sample.closest("[inert]")).toBeTruthy();
   fireEvent.click(within(preview).getByText("Allow once"));
-  expect(ipc.mock.calls.every(([name]) => name === "computer_needs")).toBe(
-    true,
-  );
+  const reads = ["computer_needs", "computer_choices"];
+  expect(ipc.mock.calls.every(([name]) => reads.includes(name))).toBe(true);
   expect(command).not.toHaveBeenCalled();
+});
+
+const choose = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+it("checks the assistant that is chosen and turns on only after a save", async () => {
+  await open();
+  expect(button("Turn on computer use").disabled).toBe(false);
+  needs = { ...all, assistant: false, problem: "Set HERMES_API_KEY first" };
+  choose("Assistant", "hermes");
+  expect(changed).toHaveBeenLastCalledWith({ assistant: "hermes" });
+  expect(await screen.findByText("Set HERMES_API_KEY first")).toBeTruthy();
+  expect(asked().at(-1)![1]).toEqual({
+    assistant: "hermes",
+    hermes: saved.hermes,
+  });
+  expect(screen.queryByLabelText("Computer use model")).toBeNull();
+  expect(screen.getByText(/your Hermes server/)).toBeTruthy();
+  needs = all;
+  choose("Hermes address", "http://10.0.0.5:8642");
+  await waitFor(() =>
+    expect(asked().at(-1)![1]).toEqual({
+      assistant: "hermes",
+      hermes: "http://10.0.0.5:8642",
+    }),
+  );
+  expect(button("Turn on computer use").disabled).toBe(true);
+  expect(screen.getByText(/Save your changes before/)).toBeTruthy();
+});
+it("ignores the answer about an assistant that is no longer chosen", async () => {
+  await open();
+  const answers: ((needs: Needs) => void)[] = [];
+  ipc.mockImplementation(
+    (name: string) =>
+      other(name) ?? new Promise((resolve) => answers.push(resolve)),
+  );
+  choose("Assistant", "codex");
+  await waitFor(() => expect(answers).toHaveLength(1));
+  choose("Assistant", "hermes");
+  await waitFor(() => expect(answers).toHaveLength(2));
+  await act(async () => answers[1](all));
+  await act(async () =>
+    answers[0]({ ...all, assistant: false, problem: "Install Codex first" }),
+  );
+  expect(screen.queryByText("Install Codex first")).toBeNull();
+});
+it("offers the models of Codex", async () => {
+  await open({ assistant: "codex" });
+  choose("Computer use model", "gpt-6.3-astra");
+  expect(changed).toHaveBeenLastCalledWith({ codex_model: "gpt-6.3-astra" });
+});
+it("shows the wake words only for open mic and keeps at least one", async () => {
+  await open();
+  fireEvent.click(button("Controls"));
+  expect(screen.queryByText("Wake words")).toBeNull();
+  choose("How Conch listens", "open_mic");
+  expect(button("Remove Hey Jarvis").disabled).toBe(true);
+  const entry = screen.getByLabelText("Wake word");
+  for (const [text, refused] of [
+    ["  hey   jarvis ", true],
+    ["...", true],
+    [" Hey  Conch ", false],
+  ] as const) {
+    fireEvent.change(entry, { target: { value: text } });
+    expect(button("Add wake word").disabled).toBe(refused);
+  }
+  fireEvent.click(button("Add wake word"));
+  expect(changed).toHaveBeenLastCalledWith({
+    wake_words: ["Hey Jarvis", "Hey Conch"],
+  });
+  fireEvent.click(button("Remove Hey Jarvis"));
+  expect(changed).toHaveBeenLastCalledWith({ wake_words: ["Hey Conch"] });
+  choose("Sensitivity", "high");
+  expect(changed).toHaveBeenLastCalledWith({ sensitivity: "high" });
+});
+it("turns each way to answer and to start early on and off", async () => {
+  await open({ listening: "open_mic" });
+  fireEvent.click(button("Controls"));
+  for (const [name, patch] of [
+    ["Start while I speak", { early: false }],
+    ["Keep listening after an answer", { follow_up: false }],
+    ["Point at things", { point: false }],
+    ["Speak answers", { speak: true }],
+  ] as const) {
+    fireEvent.click(screen.getByRole("checkbox", { name }));
+    expect(changed).toHaveBeenLastCalledWith(patch);
+  }
+});
+it("downloads the voice, plays it as drafted, and needs neither for macOS", async () => {
+  await open({ speak: true });
+  fireEvent.click(button("Controls"));
+  expect(screen.getByText(/speaks with the macOS voice/)).toBeTruthy();
+  let finish: (done: boolean) => void = () => {};
+  command.mockImplementation(
+    () => new Promise<boolean>((resolve) => (finish = resolve)),
+  );
+  fireEvent.click(button("Download, 401 MB"));
+  act(() => heard.get("speech-progress")!({ payload: [99, 200] }));
+  expect(screen.getByText("Downloading, 49%")).toBeTruthy();
+  choices = { ...offered, speech: true };
+  await act(async () => finish(true));
+  expect(screen.queryByText(/speaks with the macOS voice/)).toBeNull();
+  expect(screen.getByText("Installed")).toBeTruthy();
+  choose("Voice", "M1");
+  choose("Voice quality", "best");
+  fireEvent.click(button("Play"));
+  expect(command).toHaveBeenLastCalledWith("computer_sample", {
+    voice: "M1",
+    quality: "best",
+  });
+  choose("Voice", "system");
+  expect(screen.queryByLabelText("Voice quality")).toBeNull();
 });

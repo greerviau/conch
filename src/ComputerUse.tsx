@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ShortcutRecorder } from "./Setup";
+import { Controls, useChoices } from "./ComputerControls";
 import { EMPTY, WidgetView } from "./Widget";
 import { Check, Close, Lock, Plus } from "./icons";
 import { PageHead, Row, Scroll, SubPages, Toggle } from "./ui";
-import type { Access, Board, ComputerUse, Needs, View } from "./types";
+import type { Access, Board, Choices, ComputerUse, Needs, View } from "./types";
 
 const TABS = ["Setup", "Controls", "Permissions"] as const;
 /** How often the page looks for a permission that is still missing, in milliseconds. */
@@ -57,12 +57,36 @@ const SAMPLES: [string, Board][] = [
   ],
 ];
 
-/** One check at a time, also when the page closes and opens: a slow driver would collect them. */
-let reading: Promise<Needs> | undefined;
-const readNeeds = () =>
-  (reading ??= invoke<Needs>("computer_needs").finally(
-    () => (reading = undefined),
-  ));
+/** One check of a choice at a time, also when the page closes and opens: a slow driver would
+ * collect them. */
+const reading = new Map<string, Promise<Needs>>();
+function readNeeds(assistant: string, hermes: string) {
+  const key = `${assistant} ${hermes}`;
+  const running = reading.get(key);
+  if (running) return running;
+  const read = invoke<Needs>("computer_needs", { assistant, hermes }).finally(
+    () => reading.delete(key),
+  );
+  reading.set(key, read);
+  return read;
+}
+const ASSISTANTS = {
+  claude: {
+    name: "Claude Code",
+    sends:
+      "Sends your request, window text, and sometimes a picture of the window to Anthropic, under your account.",
+  },
+  codex: {
+    name: "Codex",
+    sends:
+      "Sends your request, window text, and sometimes a picture of the window to OpenAI, under your account.",
+  },
+  hermes: {
+    name: "Hermes",
+    sends:
+      "Sends your request, window text, and sometimes a picture of the window to your Hermes server. If Hermes uses a local model, they go no further.",
+  },
+};
 
 export function ComputerUsePage({
   view,
@@ -83,22 +107,46 @@ export function ComputerUsePage({
   const [tab, setTab] = useState<(typeof TABS)[number]>("Setup");
   const [needs, setNeeds] = useState<Needs>();
   const [busy, setBusy] = useState(false);
+  const [choices, readChoices] = useChoices();
   const { enabled, shortcut } = view.settings.computer_use;
-  const ready = !!needs && Object.values(needs).every(Boolean);
+  const { assistant, hermes } = draft;
+  // It is turned on with the saved assistant, so a new choice is saved first.
+  const unsaved =
+    assistant !== view.settings.computer_use.assistant ||
+    hermes !== view.settings.computer_use.hermes;
+  const ready =
+    !!needs &&
+    needs.driver &&
+    needs.accessibility &&
+    needs.screen &&
+    needs.assistant &&
+    !unsaved;
   const [unknown, setUnknown] = useState(false);
-  const check = useCallback(
-    () =>
-      readNeeds().then(
-        (needs) => {
-          setNeeds(needs);
-          setUnknown(false);
-        },
-        () => setUnknown(true),
-      ),
-    [],
-  );
+  // The choice that the latest check is about. The answer for an older one does not count.
+  const latest = useRef("");
+  const check = useCallback(() => {
+    const key = `${assistant} ${hermes}`;
+    latest.current = key;
+    return readNeeds(assistant, hermes).then(
+      (needs) => {
+        if (latest.current !== key) return;
+        setNeeds(needs);
+        setUnknown(false);
+      },
+      () => {
+        if (latest.current === key) setUnknown(true);
+      },
+    );
+  }, [assistant, hermes]);
   useEffect(() => {
-    void check();
+    // Each letter of an address would start a check.
+    const timer = window.setTimeout(
+      () => void check(),
+      latest.current ? 400 : 0,
+    );
+    return () => window.clearTimeout(timer);
+  }, [check]);
+  useEffect(() => {
     const focused = () => void check();
     window.addEventListener("focus", focused);
     return () => window.removeEventListener("focus", focused);
@@ -149,6 +197,8 @@ export function ComputerUsePage({
               <Setup
                 view={view}
                 draft={draft}
+                choices={choices}
+                unsaved={unsaved}
                 onChange={onChange}
                 needs={needs}
                 unknown={unknown}
@@ -161,32 +211,15 @@ export function ComputerUsePage({
               />
             )}
             {tab === "Controls" && (
-              <>
-                <div className="rows">
-                  <Row
-                    title="Widget shortcut"
-                    note="Opens the widget in any app, and hides it again."
-                  >
-                    <ShortcutRecorder
-                      value={shortcut}
-                      mac
-                      onCapture={onCapture}
-                      onChange={(shortcut) =>
-                        void command("computer_shortcut", { shortcut })
-                      }
-                    />
-                  </Row>
-                </div>
-                <h2>Interrupt a task</h2>
-                <p className="note">
-                  Start typing to pause it, and send a new request to redirect
-                  it. Press Esc in any app, or click Stop, to end it.
-                </p>
-                <h2>Dictation comes first</h2>
-                <p className="note">
-                  A task waits while you dictate, so both never type at once.
-                </p>
-              </>
+              <Controls
+                shortcut={shortcut}
+                draft={draft}
+                choices={choices}
+                onChoices={readChoices}
+                onChange={onChange}
+                command={command}
+                onCapture={onCapture}
+              />
             )}
             {tab === "Permissions" && (
               <Permissions draft={draft} onChange={onChange} />
@@ -209,6 +242,8 @@ const Done = ({ children }: { children: string }) => (
 function Setup({
   view,
   draft,
+  choices,
+  unsaved,
   onChange,
   needs,
   unknown,
@@ -221,6 +256,9 @@ function Setup({
 }: {
   view: View;
   draft: ComputerUse;
+  choices?: Choices;
+  /** Whether another assistant was chosen and not saved yet. */
+  unsaved: boolean;
   onChange: (patch: Partial<ComputerUse>) => void;
   needs?: Needs;
   /** Whether the last check failed. */
@@ -239,6 +277,13 @@ function Setup({
     );
     return () => void heard.then((stop) => stop());
   }, []);
+  const models = {
+    claude: { field: "model", offered: view.claude_models },
+    codex: { field: "codex_model", offered: choices?.codex_models ?? [] },
+    hermes: undefined,
+  }[draft.assistant] as
+    | { field: "model" | "codex_model"; offered: Choices["codex_models"] }
+    | undefined;
   const install = async () => {
     setPercent(0);
     await command("computer_driver");
@@ -271,31 +316,63 @@ function Setup({
       )}
       <h2>Assistant</h2>
       <div className="rows">
-        <Row
-          title="Claude Code"
-          note={
-            needs && !needs.assistant
-              ? "Install Claude Code and sign in to it, then check again."
-              : "Sends your request, window text, and sometimes a picture of the window to Anthropic, under your account."
-          }
-        >
-          {needs?.assistant && <Done>Installed</Done>}
-          {needs && !needs.assistant && (
-            <button onClick={() => void check()}>Check again</button>
-          )}
-        </Row>
-        <Row title="Model" note="A larger model makes fewer mistakes.">
+        <Row title="Who does the work" note={ASSISTANTS[draft.assistant].sends}>
           <select
-            aria-label="Computer use model"
-            value={draft.model}
-            onChange={(e) => onChange({ model: e.target.value })}
+            aria-label="Assistant"
+            value={draft.assistant}
+            onChange={(e) =>
+              onChange({
+                assistant: e.target.value as ComputerUse["assistant"],
+              })
+            }
           >
-            {view.claude_models.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.label}
+            {Object.entries(ASSISTANTS).map(([id, { name }]) => (
+              <option key={id} value={id}>
+                {name}
               </option>
             ))}
           </select>
+        </Row>
+        {draft.assistant === "hermes" && (
+          <Row
+            title="Server address"
+            note="Conch reads the key from HERMES_API_KEY in your shell profile and never saves it. What Hermes does on its own server, such as controlling your home, does not pass the checks of Conch. Hermes asks for those itself."
+          >
+            <input
+              type="text"
+              aria-label="Hermes address"
+              spellCheck={false}
+              value={draft.hermes}
+              onChange={(e) => onChange({ hermes: e.target.value })}
+            />
+          </Row>
+        )}
+        {models && (
+          <Row title="Model" note="A larger model makes fewer mistakes.">
+            <select
+              aria-label="Computer use model"
+              value={draft[models.field]}
+              onChange={(e) => onChange({ [models.field]: e.target.value })}
+            >
+              {models.offered.map((model) => (
+                <option key={model.id} value={model.id}>
+                  {model.label}
+                </option>
+              ))}
+            </select>
+          </Row>
+        )}
+        <Row
+          title={ASSISTANTS[draft.assistant].name}
+          note={needs && !needs.assistant ? needs.problem : undefined}
+        >
+          {needs?.assistant ? (
+            <Done>Ready</Done>
+          ) : (
+            <button disabled={!needs} onClick={() => void check()}>
+              Check again
+            </button>
+          )}
         </Row>
       </div>
       <h2>Mac access</h2>
@@ -343,8 +420,9 @@ function Setup({
             </button>
           </p>
           <p className="note">
-            Computer use is off. Nothing reads your windows until you turn it on
-            and send a request.
+            {unsaved
+              ? "Save your changes before you turn computer use on."
+              : "Computer use is off. Nothing reads your windows until you turn it on and send a request."}
           </p>
         </>
       )}

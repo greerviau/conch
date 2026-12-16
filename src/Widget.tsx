@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Ref } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Check, Close, Spinner, Stop, Up } from "./icons";
-import type { Board } from "./types";
+import { Check, Close, Mic, MicOff, Spinner, Stop, Up } from "./icons";
+import type { Board, Sight } from "./types";
 
 /** The steps shown at once. Earlier ones scroll away. */
 const STEPS = 4;
@@ -16,7 +16,17 @@ export const EMPTY: Board = {
   reply: "",
 };
 
-function status({ state, phase, app, question }: Board) {
+export const SILENT: Sight = {
+  mode: "push_to_talk",
+  state: "off",
+  words: "",
+  notice: "",
+  wake: "",
+};
+
+function status({ state, phase, app, question }: Board, sight: Sight) {
+  if (sight.state === "listening") return "Listening";
+  if (sight.state === "finishing") return "One moment";
   if (question) return question.app ? `Review in ${question.app}` : "Review";
   switch (state) {
     case "idle":
@@ -29,10 +39,27 @@ function status({ state, phase, app, question }: Board) {
       return "Conch could not finish";
     case "working":
       if (phase === "typing") return "Paused while you type";
+      if (phase === "speaking") return "Paused while you speak";
       if (phase === "dictating") return "Paused while you dictate";
       return app ? `Working in ${app}` : "Working";
   }
 }
+/** How to begin, for each way of listening. */
+function hint({ mode, state, wake }: Sight) {
+  if (state === "muted") return "The microphone is off. Type, or turn it on.";
+  if (mode === "open_mic") return `Say "${wake}" and your request, or type it.`;
+  return mode === "toggle"
+    ? "Press the shortcut and speak, or type what you want done."
+    : "Hold the shortcut and speak, or type what you want done.";
+}
+const MICROPHONE = {
+  off: "Speak",
+  waiting: "Turn off the microphone",
+  follow_up: "Turn off the microphone",
+  listening: "Stop listening",
+  finishing: "Stop listening",
+  muted: "Turn on the microphone",
+};
 const MARKS = {
   running: <Spinner />,
   done: <Check size={14} />,
@@ -49,6 +76,8 @@ const SPOKEN = {
 /** The widget as it looks for one state of the request. */
 export function WidgetView({
   board,
+  sight = SILENT,
+  talking = false,
   draft = "",
   problem = "",
   entry,
@@ -57,8 +86,12 @@ export function WidgetView({
   onStop,
   onHide,
   onAnswer,
+  onListen,
 }: {
   board: Board;
+  sight?: Sight;
+  /** Whether Conch speaks an answer. */
+  talking?: boolean;
   /** The text in the entry. */
   draft?: string;
   /** Why the last submit was refused. */
@@ -69,9 +102,17 @@ export function WidgetView({
   onStop?: () => void;
   onHide?: () => void;
   onAnswer?: (question: number, yes: boolean) => void;
+  /** The microphone button. */
+  onListen?: () => void;
 }) {
   const { state, question, reply } = board;
   const working = state === "working";
+  const hearing = sight.state === "listening" || sight.state === "finishing";
+  const open = sight.mode === "open_mic";
+  const microphone =
+    open && sight.state === "listening"
+      ? MICROPHONE.waiting
+      : MICROPHONE[sight.state];
   // A finished request shows its answer. What it did matters only when it did not finish.
   const steps = state === "done" ? [] : board.steps.slice(-STEPS);
   return (
@@ -79,9 +120,9 @@ export function WidgetView({
       <header data-tauri-drag-region>
         <img src="/icon.svg" alt="" data-tauri-drag-region />
         <b role="status" data-tauri-drag-region>
-          {status(board)}
+          {status(board, sight)}
         </b>
-        {!working && (
+        {!working && !hearing && (
           <button
             className="icon"
             aria-label="Hide widget"
@@ -93,8 +134,18 @@ export function WidgetView({
         )}
       </header>
       <div className="widget-body">
-        {state === "idle" && (
-          <p className="note">Type what you want done in your apps.</p>
+        {hearing && (
+          <p className="reply words" aria-live="off">
+            {sight.words || "..."}
+          </p>
+        )}
+        {state === "idle" && !hearing && !sight.notice && (
+          <p className="note">{hint(sight)}</p>
+        )}
+        {sight.notice && !hearing && (
+          <p className="note" aria-live="polite">
+            {sight.notice}
+          </p>
         )}
         {question ? (
           <div className="ask" role="group" aria-label="Approval">
@@ -150,10 +201,13 @@ export function WidgetView({
             </ol>
           )
         )}
-        {reply && !question && (
+        {reply && !question && !hearing && (
           <p className="reply" aria-live="polite">
             {reply}
           </p>
+        )}
+        {sight.state === "follow_up" && (
+          <p className="note">Conch is listening for a follow-up.</p>
         )}
         {state === "stopped" && (
           <p className="note">What Conch did before the stop stays.</p>
@@ -185,7 +239,19 @@ export function WidgetView({
           value={draft}
           onChange={(e) => onDraft?.(e.target.value)}
         />
-        {(!working || draft) && (
+        {!draft && (
+          <button
+            type="button"
+            className={`icon microphone ${sight.state}`}
+            aria-label={microphone}
+            title={microphone}
+            aria-pressed={sight.state !== "off" && sight.state !== "muted"}
+            onClick={onListen}
+          >
+            {sight.state === "muted" ? <MicOff /> : <Mic size={18} />}
+          </button>
+        )}
+        {draft && (
           <button
             className="icon"
             aria-label="Send request"
@@ -195,7 +261,7 @@ export function WidgetView({
             <Up />
           </button>
         )}
-        {working && (
+        {(working || talking) && (
           <button type="button" className="stop" onClick={onStop}>
             <Stop size={14} />
             Stop <kbd>Esc</kbd>
@@ -209,12 +275,18 @@ export function WidgetView({
 /** The floating widget: shows the request that runs and sends the next one. */
 export function Widget() {
   const [board, setBoard] = useState(EMPTY);
+  const [sight, setSight] = useState(SILENT);
+  const [talking, setTalking] = useState(false);
   const [draft, setDraft] = useState("");
   const [problem, setProblem] = useState("");
   const root = useRef<HTMLDivElement>(null);
   const entry = useRef<HTMLInputElement>(null);
   const height = useRef(0);
-  const working = board.state === "working";
+  const stops =
+    board.state === "working" ||
+    talking ||
+    sight.state === "listening" ||
+    sight.state === "finishing";
   const run = (name: string, args?: Record<string, unknown>) =>
     invoke(name, args).then(
       () => {
@@ -233,13 +305,26 @@ export function Widget() {
       changed = true;
       setBoard(e.payload);
     });
+    let listened = false;
+    const seen = listen<Sight>("computer-voice", (e) => {
+      listened = true;
+      setSight(e.payload);
+    });
+    const talked = listen<boolean>("computer-talking", (e) =>
+      setTalking(e.payload),
+    );
     const focused = listen("computer-focus", () => entry.current?.focus());
     // An event that came first is newer than this answer.
     invoke<Board>("computer_state")
       .then((board) => !changed && setBoard(board))
       .catch((error) => setProblem(String(error)));
+    invoke<Sight>("computer_voice")
+      .then((sight) => !listened && sight && setSight(sight))
+      .catch(() => undefined);
     return () => {
       void heard.then((stop) => stop());
+      void seen.then((stop) => stop());
+      void talked.then((stop) => stop());
       void focused.then((stop) => stop());
     };
   }, []);
@@ -265,15 +350,17 @@ export function Widget() {
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.isComposing) return;
       e.preventDefault();
-      void run(working ? "computer_stop" : "computer_hide");
+      void run(stops ? "computer_stop" : "computer_hide");
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [working]);
+  }, [stops]);
   return (
     <div ref={root}>
       <WidgetView
         board={board}
+        sight={sight}
+        talking={talking}
         draft={draft}
         problem={problem}
         entry={entry}
@@ -291,6 +378,7 @@ export function Widget() {
           entry.current?.focus();
         }}
         onHide={() => void run("computer_hide")}
+        onListen={() => void run("computer_listen")}
         onAnswer={(question, yes) => {
           void run("computer_answer", { question, yes });
           entry.current?.focus();

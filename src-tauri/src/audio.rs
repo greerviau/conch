@@ -10,6 +10,8 @@ use std::{
 };
 pub const MAX_SECONDS: usize = 180;
 pub const RATE: u32 = 16_000;
+/// Why a recording of less than a fifth of a second is refused.
+pub const TOO_SHORT: &str = "Recording is too short; record again";
 pub struct Captured {
     pub wav: Vec<u8>,
     pub samples: Vec<f32>,
@@ -330,7 +332,8 @@ pub fn capture(
         &mut observe,
     )?;
     drop(lease);
-    if !heard.load(Ordering::Relaxed) {
+    // A tap of the computer use shortcut ends before any audio can come.
+    if !heard.load(Ordering::Relaxed) && started.elapsed() > Duration::from_millis(500) {
         log::warn("audio", "The microphone sent only silence");
     }
     if !keep {
@@ -338,7 +341,7 @@ pub fn capture(
     }
     let mut buffer = buffer.locked();
     if buffer.len() < RATE as usize / 5 {
-        return Err("Recording is too short; record again".into());
+        return Err(TOO_SHORT.into());
     }
     Ok(Some(Captured {
         wav: wav(&buffer)?,
@@ -528,14 +531,14 @@ fn detach_if_silent(sink: &Mutex<Option<Sink>>, heard: &AtomicBool) -> bool {
     true
 }
 /// Converts the microphone's mono frames at its own rate to samples at `RATE`.
-struct Resampler {
+pub struct Resampler {
     rate: f64,
     phase: f64,
     sum: f32,
     count: usize,
 }
 impl Resampler {
-    fn new(rate: f64) -> Self {
+    pub fn new(rate: f64) -> Self {
         Self {
             rate,
             phase: 0.0,
@@ -546,7 +549,7 @@ impl Resampler {
     /// Takes one frame and passes each sample that is now due to `emit`: the mean
     /// of the frames since the last one. A microphone slower than `RATE` owes more
     /// than one sample for a frame, and the frame is repeated for each.
-    fn push(&mut self, frame: f32, mut emit: impl FnMut(f32)) {
+    pub fn push(&mut self, frame: f32, mut emit: impl FnMut(f32)) {
         self.sum += frame;
         self.count += 1;
         self.phase += RATE as f64;

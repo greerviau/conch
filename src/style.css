@@ -1510,6 +1510,18 @@ html.widget-surface body {
 .widget form button {
   flex: none;
 }
+.widget .words {
+  color: var(--muted);
+}
+.widget .microphone:is(.listening, .finishing, .waiting, .follow_up) {
+  color: var(--accent);
+}
+.widget .microphone:is(.listening, .follow_up) {
+  background: var(--tint);
+}
+.widget .microphone.muted {
+  color: var(--danger);
+}
 .widget .stop kbd {
   padding: 0 4px;
   background: none;

@@ -391,10 +391,13 @@ pub mod tests {
     /// Installs a fake command that records its arguments and input, then runs `body`.
     /// Only this thread finds it, and it finds no other assistant.
     pub fn install(dir: &Path, name: &str, body: &str) {
+        let record = r#"for a in "$@"; do printf '%s\n' "$a"; done > args"#;
+        fake(dir, name, &format!("{record}\ncat > input\n{body}"));
+    }
+    /// Installs a fake command that runs `body` in its own directory.
+    pub fn fake(dir: &Path, name: &str, body: &str) {
         let path = dir.join(name);
-        let script = format!(
-            "#!/bin/sh\ncd \"$(dirname \"$0\")\"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > args\ncat > input\n{body}\n"
-        );
+        let script = format!("#!/bin/sh\ncd \"$(dirname \"$0\")\"\n{body}\n");
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         TEST_DIRECTORIES.with(|t| *t.borrow_mut() = Some(vec![dir.into()]));

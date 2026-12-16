@@ -70,6 +70,11 @@ pub fn run() {
             computer::computer_stop,
             computer::computer_drafting,
             computer::computer_answer,
+            computer::computer_voice,
+            computer::computer_listen,
+            computer::computer_choices,
+            computer::computer_speech,
+            computer::computer_sample,
             update::check_update,
             update::install_update
         ])

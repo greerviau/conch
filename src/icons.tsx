@@ -126,3 +126,8 @@ export const Spinner = ({ size = 14 }: { size?: number }) => (
     <path d="M12 3a9 9 0 1 1-9 9" />
   </svg>
 );
+export const MicOff = ({ size = 18 }: { size?: number }) => (
+  <Icon size={size}>
+    <path d="M9 5.5a3 3 0 0 1 6 0v5M9 9.5v2a3 3 0 0 0 4.5 2.6M5.5 11.5a6.5 6.5 0 0 0 10.6 5M12 18v3.2M8.5 21.2h7M4 3l16 17" />
+  </Icon>
+);

@@ -1,9 +1,9 @@
 //! The loop: show the model a window, run its actions one by one, and obey the user first.
 
 use super::{
-    brain::{Brain, Message},
+    brain::{Brain, Follow, Message},
     desktop::{Desktop, View, Window},
-    safety::{self, Rules, Scene, Verdict},
+    safety::{self, Frame, Rules, Scene, Verdict},
 };
 use crate::lock::Locked;
 use serde::Serialize;
@@ -13,8 +13,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const ROUNDS: usize = 30;
+/// How long an app can take to show a window before Conch asks for one.
+const REOPEN: Duration = Duration::from_millis(1500);
 /// Characters typed between two checks for a stop.
 const CHUNK: usize = 12;
+/// The longest label of a mark.
+const LABEL: usize = 80;
 
 /// What the user wants right now. The widget changes it while the agent works.
 #[derive(Default)]
@@ -22,6 +26,7 @@ pub struct Control {
     /// Every stop and every new message makes a new epoch. An action of an old epoch never runs.
     epoch: AtomicU64,
     drafting: AtomicBool,
+    speaking: AtomicBool,
     /// The epoch that the last stop made, or 0 when the request after it has begun. A stop ends
     /// the requests before it, while a new message only redirects them.
     ended: AtomicU64,
@@ -46,6 +51,9 @@ impl Control {
     }
     pub fn drafting(&self, yes: bool) {
         self.drafting.store(yes, SeqCst);
+    }
+    pub fn speaking(&self, yes: bool) {
+        self.speaking.store(yes, SeqCst);
     }
     pub fn answer(&self, question: u64, yes: bool) {
         let mut asked = self.asked.locked();
@@ -98,6 +106,8 @@ pub enum Phase {
     Thinking,
     /// The user is typing in the widget.
     Typing,
+    /// The user is speaking to the widget.
+    Speaking,
     /// The user is dictating, which comes first.
     Dictating,
 }
@@ -129,6 +139,16 @@ pub struct Question {
     pub partial: bool,
 }
 
+/// A thing on the screen to draw a circle around.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mark {
+    pub window: i64,
+    /// Where the window was when the mark was placed. The mark is wrong once it moved.
+    pub bounds: Frame,
+    pub frame: Frame,
+    pub label: String,
+}
+
 /// What the agent needs from the rest of Conch.
 pub struct Host {
     pub report: Box<dyn Fn(Event) + Send + Sync>,
@@ -136,6 +156,9 @@ pub struct Host {
     pub rules: Box<dyn Fn() -> Rules + Send + Sync>,
     /// Whether a dictation is recording or being prepared. Both type into the same windows.
     pub dictating: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Draws a mark on the screen, or removes all of them. Returns whether it could: another
+    /// window can cover the place.
+    pub point: Box<dyn Fn(Option<Mark>) -> Result<bool, String> + Send + Sync>,
 }
 
 pub struct Agent<D: Desktop, B: Brain> {
@@ -163,6 +186,26 @@ enum Next {
     Denied,
 }
 
+/// The local day and time, such as "Tuesday, December 15 2026, 19:08".
+#[cfg(unix)]
+fn now() -> Option<String> {
+    let mut text = [0u8; 80];
+    let length = unsafe {
+        let seconds = libc::time(std::ptr::null_mut());
+        let mut parts = std::mem::zeroed();
+        if libc::localtime_r(&seconds, &mut parts).is_null() {
+            return None;
+        }
+        let form = c"%A, %B %d %Y, %H:%M";
+        libc::strftime(text.as_mut_ptr().cast(), text.len(), form.as_ptr(), &parts)
+    };
+    Some(String::from_utf8_lossy(&text[..length]).into_owned())
+}
+#[cfg(not(unix))]
+fn now() -> Option<String> {
+    None
+}
+
 /// Marks text from outside as content: every line gets the mark that the prompt explains.
 fn quoted(text: &str) -> String {
     let breaks = |c: char| c.is_control() && c != '\t' || matches!(c, '\u{2028}' | '\u{2029}');
@@ -173,6 +216,8 @@ fn quoted(text: &str) -> String {
 fn held(control: &Control, host: &Host) -> Option<Phase> {
     if control.drafting.load(SeqCst) {
         Some(Phase::Typing)
+    } else if control.speaking.load(SeqCst) {
+        Some(Phase::Speaking)
     } else {
         (host.dictating)().then_some(Phase::Dictating)
     }
@@ -231,6 +276,27 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
     fn tell(&self, event: Event) {
         (self.host.report)(event);
     }
+    /// Gets ready while the user still speaks, so the request that comes is answered sooner.
+    /// `app` is an application that the request already names. Nothing else is touched.
+    pub fn warm(&mut self, app: Option<&str>) {
+        self.brain.warm();
+        let rules = (self.host.rules)();
+        if let Some(app) = app
+            && rules.access(app) == safety::Access::Sensitive
+        {
+            let _ = self.desktop.open_app(app);
+        }
+        // A browser builds its list of elements only after the first reading, which is slow.
+        let front = self
+            .desktop
+            .windows()
+            .unwrap_or_default()
+            .into_iter()
+            .next();
+        if let Some(front) = front.filter(|front| !rules.blocked(&front.app)) {
+            let _ = self.desktop.view(&front, false, "conch");
+        }
+    }
     /// Forgets the conversation and ends the programs it used.
     pub fn rest(&mut self) {
         self.brain.rest();
@@ -252,6 +318,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             self.idle(epoch);
             return;
         }
+        let _ = (self.host.point)(None);
         let mut note = String::new();
         if std::mem::take(&mut self.interrupted) {
             note.push_str(
@@ -269,6 +336,9 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         }
         if self.control.ended.swap(0, SeqCst) > 0 {
             self.target = None;
+        }
+        if let Some(now) = now() {
+            note.push_str(&format!("Now: {now}\n"));
         }
         note.push_str(&format!("User: {request}"));
         match self.work(note, request, epoch) {
@@ -320,7 +390,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     target,
                     ..
                 } = self;
-                let mut hands = Hands {
+                let hands = Hands {
                     desktop,
                     host,
                     target,
@@ -333,10 +403,12 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     request,
                     epoch,
                 };
-                brain.turn(message, &|| control.current(epoch), &mut |line| {
-                    next = hands.run(line, &mut results);
-                    next == Next::Continue
-                })
+                let mut reader = Reader {
+                    hands,
+                    next: &mut next,
+                    results: &mut results,
+                };
+                brain.turn(message, &mut reader)
             };
             self.undelivered = results.clone();
             if !self.control.current(epoch) {
@@ -429,6 +501,36 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             target.id
         );
         Ok((view, seen))
+    }
+}
+
+/// Carries out a reply of the model as it arrives.
+struct Reader<'a, D: Desktop> {
+    hands: Hands<'a, D>,
+    next: &'a mut Next,
+    results: &'a mut Vec<String>,
+}
+impl<D: Desktop> Follow for Reader<'_, D> {
+    fn alive(&self) -> bool {
+        self.hands.alive()
+    }
+    fn line(&mut self, line: &str) -> bool {
+        *self.next = self.hands.run(line, self.results);
+        *self.next == Next::Continue
+    }
+    fn ask(&mut self, step: &str) -> bool {
+        let reason = "act outside of this Mac or of Conch";
+        let yes = self.hands.confirm(step, reason, false) == Ok(true);
+        let state = if yes {
+            StepState::Done
+        } else {
+            StepState::Stopped
+        };
+        self.hands.step(step, state);
+        yes
+    }
+    fn uses(&mut self, tool: &str) {
+        self.hands.step(&format!("Use {tool}"), StepState::Done);
     }
 }
 
@@ -550,6 +652,10 @@ impl<D: Desktop> Hands<'_, D> {
             }
         };
         let step = describe(&action, row.as_ref().map(safety::Row::name));
+        if kind != "point" && !elsewhere {
+            // The marks show how things are, and this can change them.
+            let _ = (self.host.point)(None);
+        }
         let (app, title) = self
             .target
             .as_ref()
@@ -582,7 +688,9 @@ impl<D: Desktop> Hands<'_, D> {
                 }
             },
         }
-        (self.stale, self.acted) = (true, true);
+        if kind != "point" {
+            (self.stale, self.acted) = (true, true);
+        }
         let outcome = self.act(&kind, &action, row.as_ref().map(|row| row.id), &rules);
         match outcome {
             Err(error) if !self.alive() => {
@@ -655,7 +763,8 @@ impl<D: Desktop> Hands<'_, D> {
                 break Some(yes);
             }
             // Typing or dictating means that the user is busy with something newer than this.
-            if held(self.control, self.host).is_some() {
+            // Speech can be about the question itself.
+            if held(self.control, self.host).is_some_and(|phase| phase != Phase::Speaking) {
                 break None;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -667,6 +776,10 @@ impl<D: Desktop> Hands<'_, D> {
         }
         if answer.is_none() {
             return Err("the user turned to something else before answering".into());
+        }
+        // What the user says can replace the request, so their words come first.
+        while self.alive() && self.control.speaking.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
         }
         // The comparison comes last, so nothing slow lies between it and the action.
         self.step(step, StepState::Running);
@@ -715,6 +828,9 @@ impl<D: Desktop> Hands<'_, D> {
         }
         let window = self.target.clone().ok_or("no window is open")?;
         let (control, host, epoch) = (self.control, self.host, self.epoch);
+        if kind == "point" {
+            return self.point(&window, action, rules);
+        }
         self.ready(rules)?;
         match kind {
             "press" => self.desktop.press(element()?),
@@ -750,6 +866,51 @@ impl<D: Desktop> Hands<'_, D> {
         }
     }
 
+    fn point(&mut self, window: &Window, action: &Value, rules: &Rules) -> Result<String, String> {
+        let (view, shown) = (&self.view, self.shown);
+        let frame = if let Some(id) = action["id"].as_u64() {
+            let row = view.rows.iter().find(|row| u64::from(row.id) == id);
+            row.ok_or("no such element")?.frame
+        } else {
+            let (Some(x), Some(y)) = (action["x"].as_f64(), action["y"].as_f64()) else {
+                return Err("it needs the id of an element, or x and y in a picture".into());
+            };
+            if shown.image.is_none() || shown.size.0 <= 0.0 {
+                return Err("look with a picture first".into());
+            }
+            if shown.bounds != view.bounds {
+                return Err("the window moved after the picture".into());
+            }
+            // The picture can be smaller than the window.
+            let scale = view.bounds.width / shown.size.0;
+            let half = 22.0;
+            Frame {
+                x: view.bounds.x + x * scale - half,
+                y: view.bounds.y + y * scale - half,
+                width: 2.0 * half,
+                height: 2.0 * half,
+            }
+        };
+        let frame = frame
+            .within(&view.bounds)
+            .ok_or("it is outside of the visible part of the window, so scroll to it first")?;
+        let label = action["text"].as_str().unwrap_or_default();
+        let mark = Mark {
+            window: window.id,
+            bounds: view.bounds,
+            frame,
+            label: label.trim().chars().take(LABEL).collect(),
+        };
+        if !(self.host.point)(Some(mark.clone()))? {
+            self.ready(rules)?;
+            self.desktop.raise(window)?;
+            if !(self.host.point)(Some(mark))? {
+                return Err("another window covers it".into());
+            }
+        }
+        Ok("ok".into())
+    }
+
     fn open(&mut self, action: &Value, rules: &Rules) -> Result<String, String> {
         if let Some(url) = action["url"].as_str() {
             let before = self.desktop.windows()?.first().cloned();
@@ -770,6 +931,7 @@ impl<D: Desktop> Hands<'_, D> {
         self.ready(rules)?;
         let pid = self.desktop.open_app(name)?;
         let start = Instant::now();
+        let mut reopened = false;
         loop {
             if !self.alive() {
                 return Err("stopped while it was opening".into());
@@ -784,8 +946,17 @@ impl<D: Desktop> Hands<'_, D> {
                 if (self.host.rules)().blocked(&window.app) {
                     return Err(format!("{} is blocked in Conch", window.app));
                 }
+                self.ready(rules)?;
+                // Some windows refuse, and the app works behind the others too.
+                let _ = self.desktop.raise(&window);
                 *self.target = Some(window);
                 return Ok("opened".into());
+            }
+            // An app that just started takes longer to show its window than one that runs.
+            if !reopened && start.elapsed() > REOPEN {
+                reopened = true;
+                self.ready(rules)?;
+                self.desktop.reopen_app(name)?;
             }
             if start.elapsed() > Duration::from_secs(8) {
                 return Err(format!("{name} opened no window on this Space"));
@@ -850,6 +1021,8 @@ fn describe(action: &Value, name: Option<&str>) -> String {
         ),
         "menu" => format!("Choose {}", list(action, "path").join(" > ")),
         "scroll" => format!("Scroll {}", word("direction")),
+        "point" if name.is_empty() => format!("Point at {}", word("text")),
+        "point" => format!("Point at {name}"),
         other => other.to_string(),
     }
 }

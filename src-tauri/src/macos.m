@@ -2,6 +2,8 @@
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <CoreAudio/CoreAudio.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -190,5 +192,261 @@ int conch_overlay_bounds_test(double x, double y, double width, double height) {
         conch_overlay_visibility((__bridge void *)panel, false);
         [panel close];
         return passed ? 0 : 1;
+    }
+}
+
+// The sound that plays, made of samples or spoken by macOS. One thread uses these.
+static AVAudioPlayer *conch_player;
+static AVSpeechSynthesizer *conch_synthesizer;
+void conch_sound_play(const void *bytes, size_t length) {
+    @autoreleasepool {
+        conch_player = [[AVAudioPlayer alloc] initWithData:[NSData dataWithBytes:bytes length:length] error:nil];
+        [conch_player play];
+    }
+}
+// The best installed voice for a language such as "de". The user can download better ones.
+static AVSpeechSynthesisVoice *conch_best_voice(NSString *language) {
+    AVSpeechSynthesisVoice *best = [AVSpeechSynthesisVoice voiceWithLanguage:nil];
+    if (language.length && ![language isEqualToString:@"auto"] && ![best.language hasPrefix:language]) best = nil;
+    NSString *prefix = best ? best.language : language;
+    for (AVSpeechSynthesisVoice *voice in AVSpeechSynthesisVoice.speechVoices) {
+        if ([voice.language hasPrefix:prefix] && (!best || voice.quality > best.quality)) best = voice;
+    }
+    return best;
+}
+void conch_sound_say(const char *text, const char *language) {
+    @autoreleasepool {
+        if (!conch_synthesizer) conch_synthesizer = [AVSpeechSynthesizer new];
+        AVSpeechUtterance *words = [AVSpeechUtterance speechUtteranceWithString:@(text) ?: @""];
+        words.voice = conch_best_voice(@(language));
+        [conch_synthesizer speakUtterance:words];
+    }
+}
+bool conch_sound_playing(void) {
+    @autoreleasepool { return conch_player.isPlaying || conch_synthesizer.isSpeaking; }
+}
+void conch_sound_stop(void) {
+    @autoreleasepool {
+        [conch_player stop];
+        conch_player = nil;
+        [conch_synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+    }
+}
+
+// The microphone in open mic, with what the Mac plays taken out of the sound.
+static AVAudioEngine *conch_ears;
+static id conch_ears_observer;
+static NSMutableData *conch_ears_audio;
+static _Atomic bool conch_ears_stale;
+static AudioDeviceID conch_input_named(NSString *name) {
+    AudioObjectPropertyAddress address = {kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, NULL, &size)) return 0;
+    NSMutableData *list = [NSMutableData dataWithLength:size];
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &size, list.mutableBytes)) return 0;
+    const AudioDeviceID *devices = list.bytes;
+    for (UInt32 i = 0; i < size / sizeof(AudioDeviceID); i++) {
+        AudioObjectPropertyAddress inputs = {kAudioDevicePropertyStreams, kAudioDevicePropertyScopeInput, kAudioObjectPropertyElementMain};
+        UInt32 streams = 0;
+        if (AudioObjectGetPropertyDataSize(devices[i], &inputs, 0, NULL, &streams) || !streams) continue;
+        AudioObjectPropertyAddress title = {kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        CFStringRef found = NULL;
+        UInt32 length = sizeof(found);
+        if (AudioObjectGetPropertyData(devices[i], &title, 0, NULL, &length, &found) || !found) continue;
+        if ([(__bridge_transfer NSString *)found isEqualToString:name]) return devices[i];
+    }
+    return 0;
+}
+void conch_ears_stop(void) {
+    @autoreleasepool {
+        if (conch_ears_observer) [NSNotificationCenter.defaultCenter removeObserver:conch_ears_observer];
+        conch_ears_observer = nil;
+        [conch_ears.inputNode removeTapOnBus:0];
+        [conch_ears stop];
+        conch_ears = nil;
+    }
+}
+// Returns the rate of the audio, or 0 when the microphone does not start.
+double conch_ears_start(const char *device, bool echo) {
+    @autoreleasepool {
+        conch_ears_stop();
+        conch_ears_stale = false;
+        NSMutableData *audio = [NSMutableData new];
+        conch_ears_audio = audio;
+        AVAudioEngine *engine = [AVAudioEngine new];
+        @try {
+            AVAudioInputNode *input = engine.inputNode;
+            if (echo && ![input setVoiceProcessingEnabled:YES error:nil]) return 0;
+            if (echo) {
+                if (@available(macOS 14.0, *)) {
+                    AVAudioVoiceProcessingOtherAudioDuckingConfiguration ducking = {NO, AVAudioVoiceProcessingOtherAudioDuckingLevelMin};
+                    input.voiceProcessingOtherAudioDuckingConfiguration = ducking;
+                }
+            }
+            NSString *name = @(device);
+            AudioDeviceID chosen = name.length ? conch_input_named(name) : 0;
+            if (chosen) {
+                OSStatus set = AudioUnitSetProperty(input.audioUnit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, echo ? 1 : 0, &chosen, sizeof(chosen));
+                if (set) return 0;
+            }
+            AVAudioFormat *format = [input outputFormatForBus:0];
+            if (format.sampleRate <= 0 || !format.channelCount) return 0;
+            // The replacement needs macOS 27.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            [input installTapOnBus:0 bufferSize:1024 format:format block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
+                (void)when;
+                if (!buffer.floatChannelData) return;
+                // With voice processing only the first channel is the cleaned voice.
+                const float *samples = buffer.floatChannelData[0];
+                NSUInteger stride = buffer.stride;
+                @synchronized(audio) {
+                    // Nobody reads while the app is suspended, and old audio is of no use then.
+                    if (audio.length > 4 * 1024 * 1024) audio.length = 0;
+                    for (AVAudioFrameCount i = 0; i < buffer.frameLength; i++) [audio appendBytes:&samples[i * stride] length:sizeof(float)];
+                }
+            }];
+#pragma clang diagnostic pop
+            [engine prepare];
+            if (![engine startAndReturnError:nil]) return 0;
+            conch_ears_observer = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification object:engine queue:nil usingBlock:^(NSNotification *note) {
+                (void)note;
+                conch_ears_stale = true;
+            }];
+            conch_ears = engine;
+            return format.sampleRate;
+        } @catch (NSException *exception) {
+            return 0;
+        }
+    }
+}
+bool conch_ears_changed(void) { return conch_ears_stale; }
+size_t conch_ears_read(float *samples, size_t most) {
+    NSMutableData *audio = conch_ears_audio;
+    @synchronized(audio) {
+        size_t bytes = MIN(audio.length, most * sizeof(float));
+        if (!bytes) return 0;
+        memcpy(samples, audio.bytes, bytes);
+        [audio replaceBytesInRange:NSMakeRange(0, bytes) withBytes:NULL length:0];
+        return bytes / sizeof(float);
+    }
+}
+
+// Circles around things on the screen. Positions count from the top left of the main display.
+static NSMutableArray<NSPanel *> *conch_marks;
+static id conch_marks_monitor;
+static _Atomic bool conch_marks_moved;
+bool conch_marks_touched(void) { return conch_marks_moved; }
+void conch_marks_clear(void) {
+    for (NSPanel *panel in conch_marks) [panel orderOut:nil];
+    [conch_marks removeAllObjects];
+    if (conch_marks_monitor) [NSEvent removeMonitor:conch_marks_monitor];
+    conch_marks_monitor = nil;
+}
+void conch_marks_draw(double x, double y, double width, double height, const char *text) {
+    if (!conch_marks) conch_marks = [NSMutableArray new];
+    if (!conch_marks.count) {
+        conch_marks_moved = false;
+        conch_marks_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskScrollWheel | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown handler:^(NSEvent *event) {
+            (void)event;
+            conch_marks_moved = true;
+        }];
+    }
+    NSColor *color = [NSColor colorWithSRGBRed:0.93 green:0.36 blue:0.24 alpha:1];
+    double top = NSMaxY(NSScreen.screens.firstObject.frame);
+    // The circle leaves room around a small thing, and the line has a width and a shadow.
+    NSRect circle = NSInsetRect(NSMakeRect(x, top - y - height, width, height), -10, -8);
+    if (NSWidth(circle) < 44) circle = NSInsetRect(circle, (NSWidth(circle) - 44) / 2, 0);
+    if (NSHeight(circle) < 36) circle = NSInsetRect(circle, 0, (NSHeight(circle) - 36) / 2);
+    NSString *words = @(text) ?: @"";
+    NSTextField *label = [NSTextField wrappingLabelWithString:words];
+    label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+    label.textColor = NSColor.whiteColor;
+    label.selectable = NO;
+    NSSize size = words.length ? [label.cell cellSizeForBounds:NSMakeRect(0, 0, 260, 200)] : NSZeroSize;
+    NSSize bubble = words.length ? NSMakeSize(ceil(size.width) + 20, ceil(size.height) + 10) : NSZeroSize;
+    NSScreen *screen = NSScreen.mainScreen;
+    for (NSScreen *each in NSScreen.screens) {
+        if (NSPointInRect(NSMakePoint(NSMidX(circle), NSMidY(circle)), each.frame)) screen = each;
+    }
+    NSRect area = NSInsetRect(screen.frame, 6, 6);
+    NSRect note = NSMakeRect(NSMidX(circle) - bubble.width / 2, NSMinY(circle) - bubble.height - 8, bubble.width, bubble.height);
+    if (NSMinY(note) < NSMinY(area)) note.origin.y = NSMaxY(circle) + 8;
+    if (NSMaxY(note) > NSMaxY(area)) note.origin.y = NSMidY(circle) - bubble.height / 2;
+    note.origin.x = MAX(NSMinX(area), MIN(NSMinX(note), NSMaxX(area) - bubble.width));
+    NSRect frame = NSInsetRect(words.length ? NSUnionRect(circle, note) : circle, -8, -8);
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+    panel.releasedWhenClosed = NO;
+    panel.opaque = NO;
+    panel.backgroundColor = NSColor.clearColor;
+    panel.hasShadow = NO;
+    panel.ignoresMouseEvents = YES;
+    panel.hidesOnDeactivate = NO;
+    panel.level = NSFloatingWindowLevel;
+    panel.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
+    NSView *content = panel.contentView;
+    content.wantsLayer = YES;
+    CAShapeLayer *line = [CAShapeLayer layer];
+    CGPathRef path = CGPathCreateWithRoundedRect(NSOffsetRect(circle, -NSMinX(frame), -NSMinY(frame)), MIN(NSWidth(circle), NSHeight(circle)) / 2, MIN(NSWidth(circle), NSHeight(circle)) / 2, NULL);
+    line.path = path;
+    CGPathRelease(path);
+    line.fillColor = nil;
+    line.strokeColor = color.CGColor;
+    line.lineWidth = 3.5;
+    line.lineCap = kCALineCapRound;
+    line.shadowOpacity = 0.35;
+    line.shadowRadius = 3;
+    line.shadowOffset = CGSizeZero;
+    [content.layer addSublayer:line];
+    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        CABasicAnimation *draw = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+        draw.fromValue = @0;
+        draw.toValue = @1;
+        draw.duration = 0.45;
+        draw.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [line addAnimation:draw forKey:@"draw"];
+    }
+    if (words.length) {
+        NSView *back = [[NSView alloc] initWithFrame:NSOffsetRect(note, -NSMinX(frame), -NSMinY(frame))];
+        back.wantsLayer = YES;
+        back.layer.backgroundColor = color.CGColor;
+        back.layer.cornerRadius = 9;
+        label.frame = NSMakeRect(10, 5, bubble.width - 20, bubble.height - 10);
+        [back addSubview:label];
+        [content addSubview:back];
+    }
+    [panel orderFrontRegardless];
+    [conch_marks addObject:panel];
+}
+// The number of the front window at a place, without those of Conch, or 0.
+// Cua Driver draws its pointer in a window that covers the whole screen and lets clicks through.
+static bool conch_is_driver(NSDictionary *window) {
+    if ([window[(id)kCGWindowOwnerName] isEqual:@"Cua Driver"]) return true;
+    pid_t pid = [window[(id)kCGWindowOwnerPID] intValue];
+    return [[NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier isEqual:@"com.trycua.driver"];
+}
+int64_t conch_window_at(double x, double y) {
+    @autoreleasepool {
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        for (NSDictionary *window in windows) {
+            CGRect bounds;
+            if ([window[(id)kCGWindowLayer] intValue] != 0 || [window[(id)kCGWindowOwnerPID] intValue] == getpid()) continue;
+            if ([window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
+            if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
+            if (CGRectContainsPoint(bounds, CGPointMake(x, y)) && !conch_is_driver(window)) return [window[(id)kCGWindowNumber] longLongValue];
+        }
+        return 0;
+    }
+}
+bool conch_window_bounds(int64_t number, double *values) {
+    @autoreleasepool {
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)number));
+        NSDictionary *window = windows.firstObject;
+        CGRect bounds;
+        if (![window[(id)kCGWindowIsOnscreen] boolValue]) return false;
+        if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) return false;
+        double found[] = {bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height};
+        memcpy(values, found, sizeof(found));
+        return true;
     }
 }

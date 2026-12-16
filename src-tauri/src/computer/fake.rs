@@ -1,7 +1,7 @@
 //! A pretend Mac with a mail app, for tests.
 
 use super::desktop::{Desktop, View, Window};
-use super::safety::Row;
+use super::safety::{Frame, Row};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,6 +19,10 @@ pub struct Mail {
     pub behind: bool,
     /// Why the next press fails.
     pub broken: String,
+    /// How far the window was moved.
+    pub moved: f64,
+    /// Whether the app runs with its window closed, so only a click in the Dock shows one.
+    pub closed: bool,
     /// Opens a second mail window, behind the first.
     pub second: bool,
 }
@@ -37,6 +41,12 @@ impl Desktop for Fake {
             app: app.into(),
             title: title.into(),
             z,
+            bounds: Frame {
+                x: 100.0 + mail.moved,
+                y: 50.0,
+                width: 800.0,
+                height: 600.0,
+            },
         };
         let mut windows = vec![window(2, "Safari", "Start Page", 1)];
         if mail.second {
@@ -63,7 +73,7 @@ impl Desktop for Fake {
         }
         Ok(windows)
     }
-    fn view(&mut self, window: &Window, _: bool, _: &str) -> Result<View, String> {
+    fn view(&mut self, window: &Window, image: bool, _: &str) -> Result<View, String> {
         self.reads += 1;
         let mail = self.mail.lock().unwrap();
         let elements: Vec<(&str, &str, &str)> = match (window.id, mail.composing) {
@@ -90,6 +100,10 @@ impl Desktop for Fake {
         };
         let mut view = View {
             snapshot: format!("s{:08x}", self.reads),
+            image: image.then(|| "a picture".into()),
+            // The picture has half the size of the window.
+            size: (400.0, 300.0),
+            bounds: window.bounds,
             ..View::default()
         };
         for (id, (role, label, value)) in elements.into_iter().enumerate() {
@@ -100,6 +114,13 @@ impl Desktop for Fake {
                 role: role.into(),
                 label: label.into(),
                 value: value.into(),
+                // The fourth element is below the visible part of the window.
+                frame: Frame {
+                    x: 120.0 + mail.moved,
+                    y: 60.0 + 250.0 * id as f64,
+                    width: 100.0,
+                    height: 20.0,
+                },
                 ..Row::default()
             });
         }
@@ -109,8 +130,17 @@ impl Desktop for Fake {
         if name != "Mail" {
             return Err(format!("{name} is not installed"));
         }
-        self.mail.lock().unwrap().open = true;
+        let mut mail = self.mail.lock().unwrap();
+        mail.open = !mail.closed;
         Ok(1)
+    }
+    fn reopen_app(&mut self, _: &str) -> Result<(), String> {
+        self.mail.lock().unwrap().open = true;
+        Ok(())
+    }
+    fn raise(&mut self, window: &Window) -> Result<(), String> {
+        self.mail.lock().unwrap().behind = window.id != 1;
+        Ok(())
     }
     fn open_url(&mut self, _: &str) -> Result<(), String> {
         Err("no network".into())

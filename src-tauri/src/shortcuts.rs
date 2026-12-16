@@ -1,4 +1,7 @@
+use crate::lock::Locked;
+use std::sync::Mutex;
 use tauri_plugin_global_shortcut::{Code, Shortcut};
+
 pub trait Registry {
     fn registered(&self, key: Shortcut) -> bool;
     fn register(&mut self, key: Shortcut) -> Result<(), String>;
@@ -50,20 +53,33 @@ pub fn purpose(key: &Shortcut, settings: &crate::storage::Settings, capturing: b
 fn escape() -> Shortcut {
     Shortcut::new(None, Code::Escape)
 }
-/// Escape, taken from every app while a request runs, so it stops the request from anywhere.
-/// Dropping it gives Escape back.
-pub struct Escape<R: Registry>(R);
-impl<R: Registry> Escape<R> {
-    /// Nothing when there are no shortcuts or another app has Escape.
-    pub fn take(registry: Option<R>) -> Option<Self> {
+/// Escape, taken from every app while a request runs or is spoken, so it ends that from
+/// anywhere. Dropping the last one gives Escape back.
+pub struct Escape<'a, R: Registry> {
+    holders: &'a Mutex<usize>,
+    registry: R,
+}
+impl<'a, R: Registry> Escape<'a, R> {
+    /// Nothing when there are no shortcuts or another app has Escape. The main thread does the
+    /// registration while `holders` is locked, so it may never lock `holders`.
+    pub fn take(holders: &'a Mutex<usize>, registry: Option<R>) -> Option<Self> {
         let mut registry = registry?;
-        registry.register(escape()).ok()?;
-        Some(Self(registry))
+        let mut count = holders.locked();
+        if *count == 0 {
+            registry.register(escape()).ok()?;
+        }
+        *count += 1;
+        drop(count);
+        Some(Self { holders, registry })
     }
 }
-impl<R: Registry> Drop for Escape<R> {
+impl<R: Registry> Drop for Escape<'_, R> {
     fn drop(&mut self) {
-        let _ = self.0.unregister(escape());
+        let mut count = self.holders.locked();
+        *count -= 1;
+        if *count == 0 {
+            let _ = self.registry.unregister(escape());
+        }
     }
 }
 
@@ -212,16 +228,41 @@ pub mod tests {
     }
     #[test]
     fn escape_is_taken_while_a_request_runs_and_given_back() {
+        let holders = Mutex::new(0);
         let mut registry = Fake::default();
-        let taken = Escape::take(Some(&mut registry));
-        assert!(taken.as_ref().unwrap().0.registered(escape()));
+        let taken = Escape::take(&holders, Some(&mut registry));
+        assert!(taken.as_ref().unwrap().registry.registered(escape()));
         drop(taken);
         assert!(registry.keys.is_empty());
         // Another app has it.
         registry.keys.insert(escape().id());
-        assert!(Escape::take(Some(&mut registry)).is_none());
+        assert!(Escape::take(&holders, Some(&mut registry)).is_none());
         assert_eq!(registry.keys.len(), 1);
-        assert!(Escape::take(None::<Fake>).is_none());
+        assert!(Escape::take(&holders, None::<Fake>).is_none());
+        assert_eq!(*holders.locked(), 0);
+    }
+    #[test]
+    fn escape_stays_taken_until_the_last_one_lets_go() {
+        #[derive(Clone, Default)]
+        struct Shared(std::sync::Arc<Mutex<Fake>>);
+        impl Registry for Shared {
+            fn registered(&self, key: Shortcut) -> bool {
+                self.0.locked().registered(key)
+            }
+            fn register(&mut self, key: Shortcut) -> Result<(), String> {
+                self.0.locked().register(key)
+            }
+            fn unregister(&mut self, key: Shortcut) -> Result<(), String> {
+                self.0.locked().unregister(key)
+            }
+        }
+        let (holders, registry) = (Mutex::new(0), Shared::default());
+        let request = Escape::take(&holders, Some(registry.clone())).unwrap();
+        let speech = Escape::take(&holders, Some(registry.clone())).unwrap();
+        drop(request);
+        assert!(registry.registered(escape()));
+        drop(speech);
+        assert!(!registry.registered(escape()));
     }
     #[test]
     fn only_escape_works_while_a_shortcut_is_chosen() {

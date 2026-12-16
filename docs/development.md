@@ -31,6 +31,7 @@ Windows targets NSIS/MSI, and Linux targets AppImage/deb/rpm through Tauri.
 Public distribution requires a Developer ID identity, notarization credentials, and platform validation.
 Model attribution and the S1-mini LICENSE and NOTICE ship in the app resources.
 The S1-mini license adds a naming condition to Apache 2.0.
+The macOS program contains ONNX Runtime, which `ort` downloads during the build and links statically. Supertonic 3, the voice of computer use, downloads after installation. The licenses of both ship in the app resources, and the Open RAIL-M license of the voice weights restricts some uses.
 
 ## Releasing
 

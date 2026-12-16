@@ -194,10 +194,28 @@ export const folderName = (root: string) =>
 /** What computer use may do in an app, from the widest to the strictest. */
 export type Access = "sensitive" | "every" | "blocked";
 export type AppRule = { name: string; access: Access };
+export type Listening = "push_to_talk" | "toggle" | "open_mic";
 export type ComputerUse = {
   enabled: boolean;
   shortcut: string;
+  assistant: "claude" | "codex" | "hermes";
+  /** The Claude model, and the Codex one. */
   model: string;
+  codex_model: string;
+  /** The address of the Hermes server. */
+  hermes: string;
+  listening: Listening;
+  wake_words: string[];
+  sensitivity: "low" | "balanced" | "high";
+  /** Whether a request right after an answer needs no wake word. */
+  follow_up: boolean;
+  /** Whether Conch opens apps and reads windows before the user has finished speaking. */
+  early: boolean;
+  point: boolean;
+  speak: boolean;
+  /** The voice of spoken answers, or "system". */
+  voice: string;
+  quality: "fast" | "balanced" | "best";
   /** The access of every app without a rule. */
   access: Access;
   apps: AppRule[];
@@ -208,11 +226,31 @@ export type Needs = {
   accessibility: boolean;
   screen: boolean;
   assistant: boolean;
+  /** Why the assistant cannot work. */
+  problem: string;
+};
+/** What the settings of computer use offer. */
+export type Choices = {
+  codex_models: { id: string; label: string }[];
+  voices: { id: string; label: string }[];
+  /** Whether the neural voice is downloaded, and its size in bytes. */
+  speech: boolean;
+  speech_size: number;
+};
+/** What the widget shows of the listening. */
+export type Sight = {
+  mode: Listening;
+  state: "off" | "waiting" | "follow_up" | "listening" | "finishing" | "muted";
+  /** The request so far. */
+  words: string;
+  /** Why what was said had no effect. */
+  notice: string;
+  wake: string;
 };
 /** What the widget shows. */
 export type Board = {
   state: "idle" | "working" | "done" | "stopped" | "failed";
-  phase: null | "looking" | "thinking" | "typing" | "dictating";
+  phase: null | "looking" | "thinking" | "typing" | "speaking" | "dictating";
   app: string;
   steps: { text: string; state: "running" | "done" | "failed" | "stopped" }[];
   question: null | {

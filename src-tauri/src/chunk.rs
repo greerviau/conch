@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 pub const RATE: usize = crate::audio::RATE as usize;
-const FRAME: usize = RATE / 50;
+pub const FRAME: usize = RATE / 50;
 /// A chunk is never cut before this much audio is pending, so the recognizer
 /// gets enough context and short dictations stay a single request.
 pub const MIN_CHUNK: usize = 8 * RATE;
@@ -103,7 +103,7 @@ impl Chunker {
         Some(range)
     }
 }
-fn frame_energy(samples: &[f32]) -> Vec<f32> {
+pub fn frame_energy(samples: &[f32]) -> Vec<f32> {
     samples
         .chunks_exact(FRAME)
         .map(|frame| (frame.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).sqrt())
@@ -122,7 +122,7 @@ fn silence_threshold(energy: &[f32]) -> f32 {
 /// of all frames, as `silence_threshold` takes, reads a pause shorter than a
 /// tenth of the recording as speech and so counts quiet speech as silence.
 /// `None` when the audio is shorter than 300 ms.
-fn settle_threshold(energy: &[f32]) -> Option<f32> {
+pub fn settle_threshold(energy: &[f32]) -> Option<f32> {
     let quietest = energy
         .windows(SETTLE_FRAMES)
         .map(|window| window.iter().sum::<f32>() / SETTLE_FRAMES as f32)

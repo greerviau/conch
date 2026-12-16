@@ -2,7 +2,7 @@
 
 use super::{
     driver,
-    safety::{Row, text_field},
+    safety::{Frame, Row, text_field},
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -20,6 +20,7 @@ pub struct Window {
     pub app: String,
     pub title: String,
     pub z: i64,
+    pub bounds: Frame,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -30,6 +31,10 @@ pub struct View {
     /// The same elements as data, which on-screen words cannot imitate.
     pub rows: Vec<Row>,
     pub image: Option<String>,
+    /// The size of `image` in pixels.
+    pub size: (f64, f64),
+    /// Where the window is.
+    pub bounds: Frame,
     /// Whether the driver read less than the whole window.
     pub partial: bool,
 }
@@ -39,7 +44,12 @@ pub trait Desktop: Send {
     fn windows(&mut self) -> Result<Vec<Window>, String>;
     /// `reader` keeps separate readings apart, so a check does not expire the ids the model is using.
     fn view(&mut self, window: &Window, image: bool, reader: &str) -> Result<View, String>;
+    /// Starts an app, or finds it when it runs. Returns its process.
     fn open_app(&mut self, name: &str) -> Result<i64, String>;
+    /// Does what a click in the Dock does, which gives a running app without a window one.
+    fn reopen_app(&mut self, name: &str) -> Result<(), String>;
+    /// Puts a window in front of all others.
+    fn raise(&mut self, window: &Window) -> Result<(), String>;
     fn open_url(&mut self, url: &str) -> Result<(), String>;
     fn press(&mut self, token: &str) -> Result<String, String>;
     /// Types at the cursor of an element. Input can need preparation, such as a second attempt
@@ -278,6 +288,16 @@ fn aimed(window: &Window, token: Option<&str>, mut arguments: Value) -> Value {
     arguments
 }
 
+const BOUNDS: [&str; 4] = ["x", "y", "width", "height"];
+fn frame(value: &Value, names: [&str; 4]) -> Frame {
+    let [x, y, width, height] = names.map(|name| value[name].as_f64().unwrap_or_default());
+    Frame {
+        x,
+        y,
+        width,
+        height,
+    }
+}
 fn row(element: &Value) -> Option<Row> {
     let field = element["role"].as_str().is_some_and(text_field);
     let value = element["value"].as_str().unwrap_or_default();
@@ -309,6 +329,7 @@ fn row(element: &Value) -> Option<Row> {
             .join(" "),
         identifier: identifier.into(),
         value: value.into(),
+        frame: frame(&element["frame"], ["x", "y", "w", "h"]),
     })
 }
 
@@ -331,6 +352,7 @@ impl Desktop for Cua {
                 app: window["app_name"].as_str().unwrap_or_default().into(),
                 title: window["title"].as_str().unwrap_or_default().into(),
                 z: window["z_index"].as_i64().unwrap_or_default(),
+                bounds: frame(&window["bounds"], BOUNDS),
             })
             .collect();
         windows.sort_by_key(|window| -window.z);
@@ -366,6 +388,16 @@ impl Desktop for Cua {
                 .map(|all| all.iter().filter_map(row).collect())
                 .unwrap_or_default(),
             tree,
+            // Only a reading with a picture tells where the window is.
+            bounds: if found["window_bounds"].is_object() {
+                frame(&found["window_bounds"], BOUNDS)
+            } else {
+                window.bounds
+            },
+            size: (
+                found["screenshot_width"].as_f64().unwrap_or_default(),
+                found["screenshot_height"].as_f64().unwrap_or_default(),
+            ),
             // `elements_complete` is also false for a whole window, so it says nothing.
             partial: found["truncated"] == true,
             image: parts
@@ -380,18 +412,20 @@ impl Desktop for Cua {
             .as_i64()
             .ok_or(format!("{name} did not open"))
     }
+    fn reopen_app(&mut self, name: &str) -> Result<(), String> {
+        let result = self.call("launch_app", json!({"name":name}))?;
+        let bundle = result["structuredContent"]["bundle_id"].as_str();
+        let bundle = bundle.ok_or(format!("{name} did not open"))?;
+        run_open(&["-b", bundle]).map_err(|_| format!("{name} did not open"))
+    }
+    fn raise(&mut self, window: &Window) -> Result<(), String> {
+        let window = json!({"pid":window.pid,"window_id":window.id});
+        self.call("bring_to_front", window).map(drop)
+    }
     fn open_url(&mut self, url: &str) -> Result<(), String> {
         // A parsed address starts with its scheme, so `open` cannot read it as an option.
         let url = tauri::Url::parse(url).map_err(|_| "that is not a web address")?;
-        let status = Command::new("/usr/bin/open")
-            .arg(url.as_str())
-            .status()
-            .map_err(|error| error.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("the link did not open".into())
-        }
+        run_open(&[url.as_str()]).map_err(|_| "the link did not open".into())
     }
     fn press(&mut self, token: &str) -> Result<String, String> {
         self.act("click", json!({"element_token":token}))
@@ -457,6 +491,14 @@ impl Desktop for Cua {
     }
 }
 
+fn run_open(args: &[&str]) -> Result<(), ()> {
+    let status = Command::new("/usr/bin/open").args(args).status();
+    status
+        .is_ok_and(|status| status.success())
+        .then_some(())
+        .ok_or(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,6 +526,40 @@ mod tests {
             json!({"element_index":6,"role":"AXLink","label":"Delete it","value":"Delete it"});
         assert_eq!(row(&link).unwrap().label, "Delete it");
         assert_eq!(row(&json!({"role":"AXStaticText","value":"x"})), None);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_view_knows_where_the_window_is_with_and_without_a_picture() {
+        let at = |x| Frame {
+            x,
+            y: 2.0,
+            width: 300.0,
+            height: 200.0,
+        };
+        let list = r#"{"windows":[{"layer":0,"pid":1,"window_id":7,"bounds":{"x":5,"y":2,"width":300,"height":200}}]}"#;
+        let element = r#""elements":[{"element_index":1,"role":"AXButton","frame":{"x":9,"y":8,"w":7,"h":6}}]"#;
+        let picture = r#""screenshot_width":150,"screenshot_height":100,"window_bounds":{"x":6,"y":2,"width":300,"height":200}"#;
+        let body = format!(
+            r#"case "$line" in
+*list_windows*) found='{list}';;
+*'"include_screenshot":true'*) found='{{{element},{picture}}}';;
+*) found='{{{element}}}';;
+esac
+echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut cua = made_up(dir.path(), &body);
+        let window = cua.windows().unwrap().remove(0);
+        assert_eq!(window.bounds, at(5.0));
+        let view = cua.view(&window, false, "conch").unwrap();
+        assert_eq!(view.bounds, at(5.0));
+        let frame = view.rows[0].frame;
+        assert_eq!(
+            (frame.x, frame.y, frame.width, frame.height),
+            (9.0, 8.0, 7.0, 6.0)
+        );
+        let view = cua.view(&window, true, "conch").unwrap();
+        assert_eq!((view.bounds, view.size), (at(6.0), (150.0, 100.0)));
     }
     /// A made-up driver that runs `body` for each call, which it also records.
     #[cfg(unix)]

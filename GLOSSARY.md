@@ -26,11 +26,19 @@
 - Status line: the one-line note under the result that names how the result was cleaned and delivered, including the reason for a Clipboard fallback. It links to Logs for timing and details.
 - Basic cleanup: local deterministic removal of configured hesitation tokens with limited whitespace/punctuation repair. It always runs, and blank tokens leave the transcript unchanged.
 - Enhanced cleanup: optional model-assisted transcript cleanup using managed local S1-mini, an Assistant, or a Local endpoint, with Basic fallback on failure. Each profile chooses it, disabled by default; the endpoint, its model, and the Claude model are shared by every profile.
-- Assistant: a command-line program, Claude Code or Codex, that the user installed and signed in to. Enhanced cleanup can run either, and Computer use runs Claude Code. It sends what Conch gives it to its provider under the user's account, and Conch holds none of its credentials.
-- Computer use: the optional Mac feature, off by default, in which an assistant works in other apps at the user's typed request. It is separate from dictation, and dictation runs first.
-- Widget: the small floating window where the user types a request for Computer use and sees its steps, questions, and answer. It takes typing while the app in front stays in front. The Widget shortcut opens and hides it.
-- Request: one task the user sends from the widget. A new request replaces the one that runs.
-- Approval: the user's Allow once for one action of a request. It counts only for the window as it was when Conch asked.
+- Assistant: a command-line program, Claude Code or Codex, that the user installed and signed in to. Enhanced cleanup and Computer use can run either, and Computer use can use Hermes instead. It sends what Conch gives it to its provider under the user's account, and Conch holds none of its credentials.
+- Computer use: the optional Mac feature, off by default, in which an assistant works in other apps at the user's spoken or typed request. It is separate from dictation, and dictation runs first.
+- Widget: the small floating window where the user types a request for Computer use, sees the words of a spoken one, and sees its steps, questions, and answer. It takes typing while the app in front stays in front. The Widget shortcut opens and hides it, and is also how the user speaks with Push to talk and Toggle.
+- Hermes: an agent server that the user runs, which Computer use can use as its assistant. It keeps tools of its own, which run on its server and pass none of Conch's checks. Conch reads its key from `HERMES_API_KEY` and never saves it.
+- Listening: how Computer use hears a request: Push to talk (while the Widget shortcut is held), Toggle (from one press to the next), or Open mic. It is separate from the recording activation of dictation.
+- Open mic: the Listening choice in which the microphone stays on and Conch waits for a wake word. What has no wake word is discarded on this Mac. Muted means that the microphone is off until the user turns it on in the widget.
+- Wake word: a phrase that begins a request in Open mic, "Hey Jarvis" unless the user adds others. It is compared by sound with what the smallest installed recognition model wrote.
+- Sensitivity: how far what was heard may be from a wake word: Low, Balanced, or High.
+- Follow-up: a request after an answer that continues the conversation. In Open mic it needs no wake word for 10 seconds, unless Keep listening after an answer is off.
+- Circle: a mark that Conch draws around something on the screen that an answer is about. Clicks go through it.
+- Spoken answer: the answer read aloud, off by default, by the Supertonic 3 voice model in a process of its own or by the macOS voice.
+- Request: one task the user speaks or types in the widget. A new request replaces the one that runs.
+- Approval: the user's click on Allow once for one action of a request. A spoken yes is not an approval. It counts only for the window as it was when Conch asked.
 - App access: how much Computer use may do in an app: Sensitive actions (asks before those), Every action (asks before each), or Blocked. An app rule can only make the access stricter than the choice for all apps.
 - Cua Driver: the separate app that reads windows and sends clicks and keys for Computer use. It holds the Accessibility and Screen Recording permissions that Computer use needs.
 - Microphone: the input device Conch records from. System default follows the system input, and a chosen device that is not connected falls back to it.

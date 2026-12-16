@@ -1,17 +1,31 @@
-//! The model: one long-lived `claude` process, signed in with the user's own account.
+//! The model that decides what to do: what Conch asks of it, and the one the user chose.
 
+use super::{ComputerUse, claude::Claude, codex::Codex, hermes::Hermes};
 use crate::assistant::{Assistant, Running, command};
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 const PROMPT: &str = include_str!("prompt.md");
+/// The line of the prompt that offers pointing.
+const POINT: &str = "{\"do\":\"point\"";
 /// The longest wait for the next part of a reply.
-const SILENCE: Duration = Duration::from_secs(60);
+pub const SILENCE: Duration = Duration::from_secs(60);
 /// The longest wait for the end of a reply that was interrupted.
-const INTERRUPTED: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
+pub const INTERRUPTED: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 5 });
+
+/// The instructions for the model, without the actions that `settings` turns off.
+pub fn prompt(settings: &ComputerUse) -> String {
+    let offered = |line: &&str| settings.point || !line.starts_with(POINT);
+    PROMPT
+        .lines()
+        .filter(offered)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 pub struct Message {
     pub text: String,
@@ -19,22 +33,100 @@ pub struct Message {
     pub image: Option<String>,
 }
 
+/// What happens with a reply while it arrives.
+pub trait Follow {
+    /// Whether the reply is still wanted.
+    fn alive(&self) -> bool;
+    /// Takes a complete line of the reply. Returns whether to go on.
+    fn line(&mut self, line: &str) -> bool;
+    /// Asks the user about `step`, which the assistant would do outside of Conch.
+    fn ask(&mut self, step: &str) -> bool;
+    /// Tells that the assistant works with a tool outside of Conch.
+    fn uses(&mut self, tool: &str);
+}
+
 pub trait Brain: Send {
-    /// Sends `message` and passes each complete line of the reply to `line`.
-    /// Stops the reply as soon as `line` returns false or `alive` does.
-    fn turn(
-        &mut self,
-        message: Message,
-        alive: &dyn Fn() -> bool,
-        line: &mut dyn FnMut(&str) -> bool,
-    ) -> Result<(), String>;
-    /// Uses `model` from the next turn on. Another model starts a new conversation.
-    fn choose(&mut self, _model: &str) {}
+    /// Sends `message` and passes the reply to `follow`. Stops the reply as soon as `follow`
+    /// does not want more.
+    fn turn(&mut self, message: Message, follow: &mut dyn Follow) -> Result<(), String>;
+    /// Follows `settings` from the next turn on. Another model starts a new conversation.
+    fn choose(&mut self, _settings: &ComputerUse) {}
+    /// Gets ready for a turn that is about to come.
+    fn warm(&mut self) {}
     /// Forgets the conversation.
     fn rest(&mut self) {}
 }
 
-struct Process {
+/// Who does the work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    #[default]
+    Claude,
+    Codex,
+    Hermes,
+}
+/// Every assistant, of which the chosen one works.
+#[derive(Default)]
+pub struct Brains {
+    choice: Choice,
+    claude: Claude,
+    codex: Codex,
+    hermes: Hermes,
+}
+impl Brains {
+    fn chosen(&mut self) -> &mut dyn Brain {
+        match self.choice {
+            Choice::Claude => &mut self.claude,
+            Choice::Codex => &mut self.codex,
+            Choice::Hermes => &mut self.hermes,
+        }
+    }
+}
+impl Brain for Brains {
+    fn turn(&mut self, message: Message, follow: &mut dyn Follow) -> Result<(), String> {
+        self.chosen().turn(message, follow)
+    }
+    fn choose(&mut self, settings: &ComputerUse) {
+        if self.choice != settings.assistant {
+            self.chosen().rest();
+            self.choice = settings.assistant;
+        }
+        self.chosen().choose(settings);
+    }
+    fn warm(&mut self) {
+        self.chosen().warm();
+    }
+    fn rest(&mut self) {
+        self.chosen().rest();
+    }
+}
+
+/// A reply as it arrives, cut into lines.
+#[derive(Default)]
+pub struct Lines(String);
+impl Lines {
+    /// Passes on each line that `part` completes. Returns whether to go on.
+    pub fn push(&mut self, part: &str, follow: &mut dyn Follow) -> bool {
+        self.0.push_str(part);
+        while let Some(end) = self.0.find('\n') {
+            let whole: String = self.0.drain(..=end).collect();
+            if !whole.trim().is_empty() && !follow.line(whole.trim()) {
+                return false;
+            }
+        }
+        true
+    }
+    /// Passes on the last line, which has no line break.
+    pub fn end(&mut self, follow: &mut dyn Follow) -> bool {
+        let rest = std::mem::take(&mut self.0);
+        rest.trim().is_empty() || follow.line(rest.trim())
+    }
+}
+
+/// A command-line assistant that stays running and speaks JSON, one value on each line.
+pub struct Process {
+    name: &'static str,
     running: Running,
     /// Lines for the process. A thread writes them, because a picture does not fit in the pipe
     /// and a process that stopped reading would block the writer.
@@ -46,43 +138,16 @@ impl Drop for Process {
         self.running.stop();
     }
 }
-
-#[derive(Default)]
-pub struct Claude {
-    model: String,
-    process: Option<Process>,
-}
-
-impl Claude {
-    fn start(&self) -> Result<Process, String> {
-        let failed = || "Cannot start Claude Code".to_string();
-        let executable = Assistant::Claude
+impl Process {
+    pub fn start(assistant: Assistant, arguments: &[&str]) -> Result<Self, String> {
+        let name = assistant.name();
+        let failed = || format!("Cannot start {name}");
+        let executable = assistant
             .executable()
-            .ok_or("Claude Code is not installed")?;
+            .ok_or_else(|| format!("{name} is not installed"))?;
         let mut command = command(&executable).ok_or_else(failed)?;
         command
-            .args([
-                "--print",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--include-partial-messages",
-                "--model",
-                &self.model,
-                "--effort",
-                "low",
-                "--system-prompt",
-                PROMPT,
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--setting-sources",
-                "",
-                "--disable-slash-commands",
-                "--no-session-persistence",
-            ])
+            .args(arguments)
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -111,256 +176,91 @@ impl Claude {
                 }
             }
         });
-        Ok(Process {
+        Ok(Self {
+            name,
             running,
             input,
             events,
         })
     }
-}
-
-fn write(process: &Process, value: &Value) -> Result<(), String> {
-    let sent = process.input.send(value.to_string());
-    sent.map_err(|_| "Claude Code stopped running".into())
-}
-
-impl Brain for Claude {
-    fn rest(&mut self) {
-        self.process = None;
+    pub fn exited(&self) -> bool {
+        self.running.exited()
     }
-    fn choose(&mut self, model: &str) {
-        if self.model != model {
-            self.model = model.into();
-            self.process = None;
-        }
+    pub fn send(&self, value: &Value) -> Result<(), String> {
+        let sent = self.input.send(value.to_string());
+        sent.map_err(|_| format!("{} stopped running", self.name))
     }
-    fn turn(
-        &mut self,
-        message: Message,
-        alive: &dyn Fn() -> bool,
-        line: &mut dyn FnMut(&str) -> bool,
-    ) -> Result<(), String> {
-        if alive() && self.process.is_none() {
-            self.process = Some(self.start()?);
-        }
-        // Nothing of a request that ended leaves the Mac.
-        if !alive() {
-            return Ok(());
-        }
-        let mut content = vec![json!({"type":"text","text":message.text})];
-        if let Some(data) = message.image {
-            content.push(json!({"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":data}}));
-        }
-        let process = self.process.as_ref().ok_or("Claude Code stopped running")?;
-        let result = (|| {
-            write(
-                process,
-                &json!({"type":"user","message":{"role":"user","content":content}}),
-            )?;
-            let (mut text, mut heard) = (String::new(), Instant::now());
-            let mut stopped: Option<Instant> = None;
-            loop {
-                if stopped.is_none() && !alive() {
-                    stopped = Some(Instant::now());
-                    write(process, &interrupt())?;
-                }
-                if stopped.is_some_and(|at| at.elapsed() > INTERRUPTED) {
-                    return Err("Claude Code did not stop".to_string());
-                }
-                let event = match process.events.recv_timeout(Duration::from_millis(20)) {
-                    Ok(event) => event,
-                    Err(RecvTimeoutError::Timeout) if heard.elapsed() < SILENCE => continue,
-                    Err(RecvTimeoutError::Timeout) => {
-                        return Err("Claude Code did not answer".to_string());
-                    }
-                    Err(RecvTimeoutError::Disconnected) => {
-                        return Err("Claude Code stopped running".to_string());
-                    }
-                };
-                heard = Instant::now();
-                if event["type"] == "result" {
-                    if stopped.is_some() {
-                        return Ok(());
-                    }
-                    if event["api_error"] == "no_credential" {
-                        return Err("Sign in to Claude Code to use it here".into());
-                    }
-                    if event["is_error"] == true {
-                        return Err(event["result"]
-                            .as_str()
-                            .unwrap_or("Claude Code failed")
-                            .to_string());
-                    }
-                    if !text.trim().is_empty() {
-                        line(text.trim());
-                    }
-                    return Ok(());
-                }
-                if stopped.is_some() {
-                    continue;
-                }
-                if let Some(part) = event["event"]["delta"]["text"].as_str() {
-                    text.push_str(part);
-                    while let Some(end) = text.find('\n') {
-                        let whole: String = text.drain(..=end).collect();
-                        if !whole.trim().is_empty() && !line(whole.trim()) {
-                            stopped = Some(Instant::now());
-                            write(process, &interrupt())?;
-                            break;
-                        }
-                    }
-                }
+    /// The next event, or nothing when none came within a moment. `heard` is when the last one
+    /// came.
+    pub fn next(&self, heard: &mut Instant) -> Result<Option<Value>, String> {
+        match self.events.recv_timeout(Duration::from_millis(20)) {
+            Ok(event) => {
+                *heard = Instant::now();
+                Ok(Some(event))
             }
-        })();
-        if result.is_err() {
-            self.process = None;
+            Err(RecvTimeoutError::Timeout) if heard.elapsed() < SILENCE => Ok(None),
+            Err(RecvTimeoutError::Timeout) => Err(format!("{} did not answer", self.name)),
+            Err(RecvTimeoutError::Disconnected) => Err(format!("{} stopped running", self.name)),
         }
-        result
     }
 }
 
-fn interrupt() -> Value {
-    json!({"type":"control_request","request_id":"stop","request":{"subtype":"interrupt"}})
-}
-
-#[cfg(all(test, unix))]
-mod tests {
+#[cfg(test)]
+pub mod tests {
     use super::*;
-    use crate::assistant::TEST_DIRECTORIES;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
 
-    /// Installs a fake `claude` that records its arguments and each message, and answers a
-    /// message with `body`.
-    fn install(dir: &Path, body: &str) -> Claude {
-        script(
-            dir,
-            &format!("while read -r line; do\nprintf '%s\\n' \"$line\" >> input\n{body}\ndone"),
-        )
+    /// Follows a reply until `alive` says no or `keep` lines came.
+    pub struct Listener<A: Fn() -> bool> {
+        pub alive: A,
+        pub keep: usize,
+        pub lines: Vec<String>,
+        /// The steps the user was asked about, and the answer.
+        pub asked: Vec<String>,
+        pub yes: bool,
+        pub tools: Vec<String>,
     }
-    fn script(dir: &Path, body: &str) -> Claude {
-        let path = dir.join("claude");
-        let script = format!(
-            "#!/bin/sh\ncd \"$(dirname \"$0\")\"\necho start >> starts\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > args\n{body}\n"
-        );
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        TEST_DIRECTORIES.with(|t| *t.borrow_mut() = Some(vec![dir.into()]));
-        let mut claude = Claude::default();
-        claude.choose("claude-opus-5-5");
-        claude
+    impl<A: Fn() -> bool> Listener<A> {
+        pub fn new(alive: A, keep: usize) -> Self {
+            Self {
+                alive,
+                keep,
+                lines: vec![],
+                asked: vec![],
+                yes: false,
+                tools: vec![],
+            }
+        }
     }
-    fn part(text: &str) -> String {
-        let delta = json!({"type":"stream_event","event":{"delta":{"text":text}}});
-        format!("echo '{delta}'")
+    impl<A: Fn() -> bool> Follow for Listener<A> {
+        fn alive(&self) -> bool {
+            (self.alive)()
+        }
+        fn line(&mut self, line: &str) -> bool {
+            self.lines.push(line.into());
+            self.lines.len() < self.keep
+        }
+        fn ask(&mut self, step: &str) -> bool {
+            self.asked.push(step.into());
+            self.yes
+        }
+        fn uses(&mut self, tool: &str) {
+            self.tools.push(tool.into());
+        }
     }
-    const END: &str = r#"echo '{"type":"result","is_error":false}'"#;
-    fn ask(claude: &mut Claude, keep: usize) -> (Result<(), String>, Vec<String>) {
-        let mut lines = vec![];
-        let message = Message {
-            text: "Open Mail".into(),
+    pub fn message(text: &str) -> Message {
+        Message {
+            text: text.into(),
             image: None,
-        };
-        let result = claude.turn(message, &|| true, &mut |line| {
-            lines.push(line.into());
-            lines.len() < keep
-        });
-        (result, lines)
+        }
     }
-    fn starts(dir: &Path) -> usize {
-        std::fs::read_to_string(dir.join("starts"))
-            .unwrap()
-            .lines()
-            .count()
-    }
+
     #[test]
-    fn each_line_of_a_reply_arrives_whole_and_the_next_request_continues_the_conversation() {
-        let dir = tempfile::tempdir().unwrap();
-        let body = [part("{\\\"do\\\":"), part("1}\\n{2"), part("}"), END.into()].join("\n");
-        let mut claude = install(dir.path(), &body.replace("\\\\\\\"", "\\\""));
-        let (result, lines) = ask(&mut claude, 9);
-        assert_eq!(result, Ok(()));
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert_eq!(lines[1], "{2}");
-        assert_eq!(ask(&mut claude, 9).0, Ok(()));
-        assert_eq!(starts(dir.path()), 1);
-        claude.rest();
-        assert_eq!(ask(&mut claude, 9).0, Ok(()));
-        assert_eq!(starts(dir.path()), 2);
-        let arguments = std::fs::read_to_string(dir.path().join("args")).unwrap();
-        assert!(arguments.contains("--tools\n\n"), "{arguments}");
-        assert!(arguments.contains("--setting-sources\n\n"));
-        assert!(arguments.contains("--model\nclaude-opus-5-5\n"));
-    }
-    #[test]
-    fn a_line_that_ends_the_turn_interrupts_the_reply() {
-        let dir = tempfile::tempdir().unwrap();
-        // It ends the reply only when it is told to.
-        let body = format!(
-            "case \"$line\" in *interrupt*) {END} ;; *) {} ;; esac",
-            part("{1}\\n{2}\\n")
-        );
-        let mut claude = install(dir.path(), &body);
-        let (result, lines) = ask(&mut claude, 1);
-        assert_eq!((result, lines), (Ok(()), vec!["{1}".to_string()]));
-        let heard = std::fs::read_to_string(dir.path().join("input")).unwrap();
-        assert!(heard.contains(r#""subtype":"interrupt""#), "{heard}");
-        assert!(heard.contains("Open Mail"));
-    }
-    #[test]
-    fn a_process_that_stops_reading_does_not_hold_up_a_stop() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut claude = script(dir.path(), "exec sleep 60");
-        let message = || Message {
-            text: "a".repeat(1_000_000),
-            image: None,
-        };
-        let start = Instant::now();
-        let alive = || start.elapsed() < Duration::from_millis(200);
-        let error = claude.turn(message(), &alive, &mut |_| true).unwrap_err();
-        assert_eq!(error, "Claude Code did not stop");
-        assert!(start.elapsed() < Duration::from_secs(20));
-    }
-    #[test]
-    fn a_process_that_keeps_talking_does_not_hold_up_a_stop() {
-        let dir = tempfile::tempdir().unwrap();
-        let talk = format!("while true; do {}; sleep 0.1; done", part("{"));
-        let mut claude = install(dir.path(), &talk);
-        let message = Message {
-            text: "Open Mail".into(),
-            image: None,
-        };
-        let start = Instant::now();
-        let alive = || start.elapsed() < Duration::from_millis(200);
-        let error = claude.turn(message, &alive, &mut |_| true).unwrap_err();
-        assert_eq!(error, "Claude Code did not stop");
-    }
-    #[test]
-    fn a_request_that_ended_is_not_sent() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut claude = install(dir.path(), END);
-        assert_eq!(ask(&mut claude, 9).0, Ok(()));
-        let message = Message {
-            text: "a private draft".into(),
-            image: None,
-        };
-        assert_eq!(claude.turn(message, &|| false, &mut |_| true), Ok(()));
-        assert_eq!(ask(&mut claude, 9).0, Ok(()));
-        let heard = std::fs::read_to_string(dir.path().join("input")).unwrap();
-        assert!(!heard.contains("private"), "{heard}");
-    }
-    #[test]
-    fn failures_name_what_to_do() {
-        let dir = tempfile::tempdir().unwrap();
-        let signed_out = r#"echo '{"type":"result","is_error":true,"api_error":"no_credential","result":"Not logged in"}'"#;
-        let mut claude = install(dir.path(), signed_out);
-        let error = ask(&mut claude, 9).0.unwrap_err();
-        assert_eq!(error, "Sign in to Claude Code to use it here");
-        let mut claude = install(dir.path(), "exit 1");
-        let error = ask(&mut claude, 9).0.unwrap_err();
-        assert_eq!(error, "Claude Code stopped running");
-        std::fs::remove_file(dir.path().join("claude")).unwrap();
-        let error = ask(&mut claude, 9).0.unwrap_err();
-        assert_eq!(error, "Claude Code is not installed");
+    fn the_prompt_offers_pointing_only_while_it_is_on() {
+        let mut settings = ComputerUse::default();
+        assert!(prompt(&settings).contains(POINT));
+        settings.point = false;
+        let without = prompt(&settings);
+        assert!(!without.contains(POINT));
+        assert!(without.contains("{\"do\":\"press\""));
     }
 }

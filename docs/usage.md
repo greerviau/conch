@@ -21,14 +21,15 @@ Settings saved before profiles existed load as the Default profile with the lang
 On the Profiles page, click Add profile, then set its name, language, model, cleanup, repositories, and Auto-accept, and click Save changes. Duplicate copies a profile, Make active makes it the one recordings use, and Delete profile removes it. The last profile cannot be deleted.
 The shortcut, activation mode, microphone, and Automatic paste in Settings, and the hesitation tokens and excluded terms in Vocabulary, apply to every profile. The local cleanup endpoint is on the Profiles page and also applies to every profile.
 With more than one profile, switch the active profile from any of these:
+
 - The Active profile menu on the Dictation page.
 - Profile in the menu bar icon's menu. Its submenu lists the profiles with a check on the active one and ends with Edit Profiles..., which opens the Profiles page.
 - The recording indicator while you record. Click the profile name after the time to list the profiles, then click one.
-A switch during a recording applies to that recording: Conch recognizes what you already said again with the new profile while you keep speaking, so the result is the same as if you had started with it. Switching late in a long recording can add a few seconds after you stop.
-A profile whose model is not downloaded cannot be chosen during a recording. Choose it between recordings and the Dictation page asks for the download.
-Once you stop, the profile cannot change until the result is ready.
-The Dictation page also shows the active profile's model, cleanup, and number of repositories, and whether the transcript leaves this device. Ticking a repository under Context there changes that profile's repositories.
-A repository you add supplies context to the active profile only. Tick it in other profiles on the Profiles page.
+  A switch during a recording applies to that recording: Conch recognizes what you already said again with the new profile while you keep speaking, so the result is the same as if you had started with it. Switching late in a long recording can add a few seconds after you stop.
+  A profile whose model is not downloaded cannot be chosen during a recording. Choose it between recordings and the Dictation page asks for the download.
+  Once you stop, the profile cannot change until the result is ready.
+  The Dictation page also shows the active profile's model, cleanup, and number of repositories, and whether the transcript leaves this device. Ticking a repository under Context there changes that profile's repositories.
+  A repository you add supplies context to the active profile only. Tick it in other profiles on the Profiles page.
 
 ## Choosing a recognition language
 
@@ -219,26 +220,70 @@ The raw transcript remains available until another result replaces it or Conch c
 
 ## Computer use
 
-On a Mac, Conch can also work in your apps: you type a request in a small widget, and an assistant reads the window in front, clicks, and types. It is off until you turn it on, and dictation never needs it.
+On a Mac, Conch can also work in your apps. You speak or type a request, and an assistant reads the window in front, clicks, types, points at things on the screen, and answers. It is off until you turn it on, and dictation never needs it.
+
+### Setup
 
 On Computer use in the sidebar, Setup lists what it needs:
 
-1. Claude Code, installed and signed in. The model is a choice of its own, separate from Enhanced cleanup.
+1. An assistant and its model, separate from Enhanced cleanup:
+   - Claude Code, installed and signed in.
+   - Codex, installed and signed in.
+   - [Hermes](https://hermesagent.com/docs/user-guide/features/api-server), running on this Mac or on your network with its API server on. Enter its address. The key is `API_SERVER_KEY` in `~/.hermes/.env` on the server. Add `export HERMES_API_KEY=<key>` to your shell's startup file, such as `~/.zshrc`, and restart Conch. Conch never saves the key.
 2. [Cua Driver](https://github.com/trycua/cua), a free app that reads windows and sends clicks and keys. Download gets version 0.76.3 (73 MB), checks its hash and its publisher's signature, and puts it in Applications. Conch uses a copy that is already there if its publisher signed it.
 3. Accessibility and Screen Recording for Cua Driver. Allow opens its guide to the two switches. Conch's own permissions do not change.
 
-Then click Turn on computer use.
+Save a new assistant, then click Turn on computer use.
 
-Press Command + Shift + K in any app to open the widget, or click Open widget. Press it again to hide the widget. Choose another shortcut under Controls. The app in front stays in front while you type in the widget.
-Type a request, such as "reply to Robin that 7:30 works", and press Return. The widget lists what Conch does while it does it, and then shows the answer. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
+### Speak or type
 
-Start typing in the widget to pause a task. Send the text to redirect the task, or delete it to let the task go on.
+Controls sets how Conch listens. The shortcut is Command + Shift + K unless you choose another one.
+
+- Push to talk: hold the shortcut while you speak. Tap it to open the widget and type. This is the default.
+- Toggle: press the shortcut to start, and again when you have finished.
+- Open mic: the microphone stays on, and Conch waits for a wake word. The shortcut opens and hides the widget.
+
+The microphone button in the widget starts and ends a spoken request too. In open mic it turns the microphone off and on.
+Conch uses the microphone and the language of your dictation settings, and the recognition model of the active profile. The words appear in the widget while you speak.
+The app in front stays in front while you speak or type in the widget.
+
+A request can be "reply to Robin that 7:30 works" or "where do I change the font?". The widget lists what Conch does while it does it, and then shows the answer. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
+
+With Start while I speak, Conch gets the assistant ready and opens an app that you name before you finish the sentence. It clicks, types, and sends nothing until it has the whole request.
+
+### Open mic
+
+Say the wake word and the request in one breath, or pause after the wake word. The first wake word is "Hey Jarvis". Add your own under Wake words, up to eight of 40 characters. Two or more words work best, and names that a recognizer knows work better than invented ones.
+Sensitivity sets how closely what you say must match. Higher also reacts to other phrases more often.
+
+Conch checks the start of each stretch of speech for a wake word on this Mac, with the smallest recognition model that you installed for your language. It discards everything else.
+Echo cancellation takes out what the Mac plays, so neither a video nor Conch's own voice sets it off.
+With Keep listening after an answer, you need no wake word for 10 seconds.
+
+These words control it:
+
+- "Stop" ends the task or the spoken answer.
+- "Mute" turns the microphone off. Say it while Conch works or speaks, or after the wake word. Only the microphone button turns it on again.
+- "No" refuses an action that Conch asks about.
+
+### Answers
+
+With Point at things, Conch circles what it talks about, up to five things at once. Clicks go through the circles. They go away after 12 seconds, when you scroll or click, when the window moves, and when you send another request. Conch brings a covered window to the front to point at it.
+
+Speak answers is off by default, and the answer always shows in the widget as well. The voices come from Supertonic 3, which runs on this Mac after a download of about 400 MB. It uses about 500 MB of memory while it speaks and for two minutes afterwards. Quality trades the wait before the first word for a better voice. The macOS voice needs no download, and Conch uses it until the other one is there.
+Conch speaks the first 1,200 characters of an answer.
+
+### Interrupt a task
+
+Speak or start typing to pause a task. Send the new request to redirect the task, or delete the text to let the task go on.
 After a pause, Conch drops the action that was about to run and looks at the window again.
-Press Esc in any app, or click Stop, to end a task. What it did before the stop stays. While a task runs, other apps do not receive Esc. A task does not start when another app has taken Esc as its shortcut.
-A task waits while you dictate.
+Press Esc in any app, or click Stop, to end a task, a spoken answer, or a request that you are speaking. What Conch did before the stop stays. Other apps do not receive Esc at those times. A task does not start when another app has taken Esc as its shortcut.
+A task waits while you dictate, and Conch listens to nothing else then.
+
+### Approvals
 
 Conch asks before an action that sends, deletes, pays, or confirms, and before it presses Return outside a search field or a text editor. It also asks before it opens an address that could carry data. It finds sensitive actions by the words on the button in English and some words in German, French, Spanish, Italian, Portuguese, and Dutch, by asking the assistant to mark them, and by asking about every button it cannot read. A button whose effect its label does not tell can still be pressed without a question, so restrict the apps where that matters.
-The question shows the action, the window, and the filled-in fields. Allow once allows that one action. Do not allow ends the task. If the window changes before you answer, or you start to type or dictate, the action is not done. The question says so when Conch could read only a part of the window.
+The question shows the action, the window, and the filled-in fields. Allow once allows that one action. A spoken yes does not count, because anyone in the room or a recording could say it. Do not allow, or a spoken no, ends the task. If the window changes before you answer, or you start to type or dictate, the action is not done. The question says so when Conch could read only a part of the window.
 Conch acts only on what an app lists for accessibility. It cannot click a spot that it sees only in a picture.
 A hidden widget comes back when Conch has a question or an answer.
 
@@ -249,5 +294,9 @@ Permissions sets how much Conch may do:
 - Blocked keeps Conch from reading or using the app. Password managers are always blocked, and Conch never types in a password field.
 
 Restrict app adds a rule for one app. A rule can only make access stricter than the choice for all apps. A rule covers an app, so a website in a browser has the browser's access.
+
+### Hermes
+
+Hermes keeps its own tools, such as search, research, and smart home control. They run on its server. Conch shows their names while they run and passes on the approvals that Hermes asks for. Conch cannot check what they do, and the rules under Permissions cover only this Mac.
 
 See [permissions](permissions.md) for what paste needs and [privacy](privacy.md) for what leaves the device.

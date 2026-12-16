@@ -226,6 +226,7 @@ pub fn save_settings(
     if settings.microphone != old.microphone {
         prepare_microphone(&app, settings.microphone.clone());
     }
+    crate::computer::configured(&app);
     let models = |settings: &Settings| {
         let mut ids: Vec<_> = settings
             .profiles
@@ -682,6 +683,46 @@ fn recognition_for(
             }) as pipeline::Cleaner
         });
     Ok((model, recognize, clean))
+}
+/// Recognizes a request to computer use as the active profile recognizes dictation. Its model
+/// is loaded before this returns.
+pub fn request_recognizer(state: &AppState) -> Result<pipeline::Recognizer, String> {
+    let snapshot = {
+        let inner = state.inner.locked();
+        storage::snapshot_reusing(
+            &inner.settings,
+            &state.indexes.locked(),
+            &mut state.terms.locked(),
+        )
+    };
+    let worker = inference::new_worker();
+    let (model, recognize, _) = recognition_for(state, &snapshot, &worker)?;
+    inference::preload(&state.workers, &model, Kind::Whisper, &worker, false)?;
+    Ok(recognize)
+}
+/// Recognizes the start of what is said in open mic, to find a wake word. The smallest model
+/// that is installed does this, because it runs on everything that is said. `hint` holds words
+/// that it should expect.
+pub fn wake_recognizer(state: &AppState, hint: &str) -> Result<pipeline::Recognizer, String> {
+    let language = state.inner.locked().settings.active().language.clone();
+    let model = inference::RECOGNIZERS
+        .iter()
+        .filter(|model| model.supports(&language))
+        .filter(|model| inference::missing(&state.data, model.id).is_ok_and(|m| m.is_empty()))
+        .min_by_key(|model| model.size)
+        .ok_or("Download a recognition model on the Profiles page first")?;
+    let worker = inference::new_worker();
+    let recognizer = inference::ChunkRecognizer::new(
+        &language,
+        &state.workers,
+        &state.data.join(model.name),
+        hint,
+        &worker,
+        false,
+    );
+    Ok(Box::new(move |wav, _| {
+        recognizer.transcribe_speculative(wav)
+    }))
 }
 /// Opens the input for the Microphone setting `wanted` in the background, so
 /// the next recording starts without opening it. Waits for microphone access,
@@ -1502,7 +1543,7 @@ pub fn shortcut(
     let down = event.state == ShortcutState::Pressed;
     match crate::shortcuts::purpose(key, &settings, capturing) {
         Use::Dictate => {}
-        Use::Widget if down => return crate::computer::toggle(app),
+        Use::Widget => return crate::computer::key(app, down),
         Use::Stop if down => return crate::computer::stop(app),
         _ => return,
     }

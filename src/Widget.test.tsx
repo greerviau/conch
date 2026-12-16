@@ -7,8 +7,8 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { EMPTY, Widget } from "./Widget";
-import type { Board } from "./types";
+import { EMPTY, SILENT, Widget } from "./Widget";
+import type { Board, Sight } from "./types";
 
 const ipc = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc }));
@@ -56,6 +56,9 @@ const asking: Board = {
 };
 const tell = (next: Board) =>
   act(() => heard.get("computer-state")!({ payload: next }));
+const see = (next: Partial<Sight>) =>
+  act(() => heard.get("computer-voice")!({ payload: { ...SILENT, ...next } }));
+const status = () => screen.getByRole("status").textContent;
 const entry = () => screen.getByLabelText("Request") as HTMLInputElement;
 const type = (value: string) =>
   fireEvent.change(entry(), { target: { value } });
@@ -115,6 +118,8 @@ it("pauses the request from the first typed character until the entry is empty",
   expect(screen.getByRole("status").textContent).toBe(
     "Paused while you dictate",
   );
+  tell({ ...working, phase: "speaking" });
+  expect(status()).toBe("Paused while you speak");
 });
 it("asks with the whole text of the window and answers that question only", async () => {
   await start(asking);
@@ -207,4 +212,58 @@ it("gives the window the height of the page once for each height", async () => {
   tell(working);
   expect(calls("computer_fit")).toEqual([{ height: 120 }, { height: 200 }]);
   measured.mockRestore();
+});
+it("shows the words while the user speaks, and why nothing came of them", async () => {
+  await start(EMPTY);
+  expect(screen.getByText(/^Hold the shortcut and speak/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Speak" }));
+  expect(calls("computer_listen")).toHaveLength(1);
+  see({ state: "listening", words: "Open Mail and" });
+  expect(status()).toBe("Listening");
+  expect(screen.getByText("Open Mail and")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Stop listening" }));
+  expect(calls("computer_listen")).toHaveLength(2);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(calls("computer_stop")).toHaveLength(1);
+  expect(calls("computer_hide")).toHaveLength(0);
+  see({ notice: "Conch heard no words. Try again." });
+  expect(status()).toBe("Ask Conch");
+  expect(screen.getByText("Conch heard no words. Try again.")).toBeTruthy();
+});
+it("keeps the answer in sight while it waits for a follow-up", async () => {
+  await start({ ...EMPTY, state: "done", reply: "Tuesday at 3." });
+  see({ mode: "open_mic", state: "follow_up", wake: "Hey Conch" });
+  expect(screen.getByText("Tuesday at 3.")).toBeTruthy();
+  expect(status()).toBe("Done");
+  expect(screen.getByText("Conch is listening for a follow-up.")).toBeTruthy();
+  expect(screen.getByLabelText("Hide widget")).toBeTruthy();
+  expect(screen.getByLabelText("Turn off the microphone")).toBeTruthy();
+});
+it("names the wake word, and says when the open microphone is off", async () => {
+  await start(EMPTY);
+  see({ mode: "open_mic", state: "waiting", wake: "Hey Conch" });
+  expect(screen.getByText(/^Say "Hey Conch"/)).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Turn off the microphone" }),
+  ).toBeTruthy();
+  see({ mode: "open_mic", state: "muted", wake: "Hey Conch" });
+  expect(screen.getByText(/^The microphone is off/)).toBeTruthy();
+  const microphone = screen.getByRole("button", {
+    name: "Turn on the microphone",
+  });
+  expect(microphone.getAttribute("aria-pressed")).toBe("false");
+});
+it("keeps a question on screen with its buttons while the user speaks", async () => {
+  await start(asking);
+  see({ state: "listening", words: "no" });
+  expect(screen.getByRole("button", { name: "Allow once" })).toBeTruthy();
+});
+it("stops a spoken answer with Escape or the button", async () => {
+  await start({ ...EMPTY, state: "done", reply: "Maya asked to meet." });
+  act(() => heard.get("computer-talking")!({ payload: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Stop Esc" }));
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(calls("computer_stop")).toHaveLength(2);
+  act(() => heard.get("computer-talking")!({ payload: false }));
+  expect(screen.queryByRole("button", { name: "Stop Esc" })).toBeNull();
 });

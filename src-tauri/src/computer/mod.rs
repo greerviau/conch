@@ -5,38 +5,57 @@
 pub mod agent;
 pub mod board;
 pub mod brain;
+pub mod claude;
+pub mod codex;
 pub mod desktop;
 pub mod driver;
+pub mod ears;
 #[cfg(test)]
 mod fake;
+pub mod hermes;
+pub mod listen;
+pub mod marks;
+pub mod phrase;
 pub mod safety;
+pub mod speech;
+pub mod voice;
 pub mod widget;
 
 use crate::{
     app::{self, AppState},
-    assistant::{Assistant, CLAUDE_MODELS},
+    assistant::{Assistant, AssistantModel, CLAUDE_MODELS},
     lock::Locked,
     log,
     session::Phase,
     shortcuts::{Escape, NativeRegistry, Registry},
+    storage::Settings,
 };
 use agent::{Agent, Control, Host};
 use board::{Board, State as Progress};
-use brain::{Brain, Claude};
+use brain::{Brain, Brains, Choice};
 use desktop::{Cua, Desktop};
+use listen::Note;
+use phrase::Phrase;
 use serde::{Deserialize, Serialize};
+use speech::Speaker;
+use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
 };
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
+use voice::Sight;
 
 /// How long the assistant and the driver stay running after a request.
 const REST: Duration = Duration::from_secs(600);
 /// The longest request, in bytes.
 const REQUEST_LIMIT: usize = 20_000;
+const WAKE_WORD: &str = "Hey Jarvis";
+/// The most wake words, and the longest one in characters.
+const WAKE_WORDS: usize = 8;
+const WAKE_LENGTH: usize = 40;
 
 /// The settings of computer use. Only its own commands change `enabled` and `shortcut`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -45,8 +64,28 @@ pub struct ComputerUse {
     pub enabled: bool,
     /// Opens the widget in any app.
     pub shortcut: String,
+    pub assistant: Choice,
     /// The Claude model that does the work.
     pub model: String,
+    /// The Codex model that does the work.
+    pub codex_model: String,
+    /// The address of the Hermes server.
+    pub hermes: String,
+    pub listening: voice::Listening,
+    /// What the user says first in open mic.
+    pub wake_words: Vec<String>,
+    pub sensitivity: phrase::Sensitivity,
+    /// Whether a request right after an answer needs no wake word.
+    pub follow_up: bool,
+    /// Whether Conch opens apps and reads windows before the user has finished speaking.
+    pub early: bool,
+    /// Whether an answer can circle things on the screen.
+    pub point: bool,
+    /// Whether answers are spoken too.
+    pub speak: bool,
+    /// The voice of spoken answers, or `system` for the one of macOS.
+    pub voice: String,
+    pub quality: speech::Quality,
     /// The access of every application without a rule.
     pub access: safety::Access,
     pub apps: Vec<safety::AppRule>,
@@ -56,7 +95,19 @@ impl Default for ComputerUse {
         Self {
             enabled: false,
             shortcut: "CommandOrControl+Shift+KeyK".into(),
+            assistant: Choice::default(),
             model: "claude-opus-5-5".into(),
+            codex_model: codex::MODELS[0].id.into(),
+            hermes: "http://127.0.0.1:8642".into(),
+            listening: voice::Listening::default(),
+            wake_words: vec![WAKE_WORD.into()],
+            sensitivity: phrase::Sensitivity::default(),
+            follow_up: true,
+            early: true,
+            point: true,
+            speak: false,
+            voice: speech::VOICES[0].id.into(),
+            quality: speech::Quality::default(),
             access: safety::Access::default(),
             apps: vec![],
         }
@@ -73,10 +124,52 @@ impl ComputerUse {
             apps: self.apps.clone(),
         }
     }
-    /// Drops what cannot be used: a model Conch does not offer and a rule without a name.
+    /// How Conch listens.
+    pub fn options(&self) -> voice::Options {
+        voice::Options {
+            mode: self.listening,
+            phrases: self
+                .wake_words
+                .iter()
+                .filter_map(|w| Phrase::new(w))
+                .collect(),
+            sensitivity: self.sensitivity,
+            follow_up: self.follow_up,
+            wake: self.wake_words.first().cloned().unwrap_or_default(),
+        }
+    }
+    /// Drops what cannot be used, such as a model that Conch does not offer, a rule without a
+    /// name, and a wake word without letters.
     pub fn normalize(&mut self) {
+        let default = Self::default();
         if !CLAUDE_MODELS.iter().any(|model| model.id == self.model) {
-            self.model = Self::default().model;
+            self.model = default.model;
+        }
+        if !codex::MODELS
+            .iter()
+            .any(|model| model.id == self.codex_model)
+        {
+            self.codex_model = default.codex_model;
+        }
+        if !speech::VOICES.iter().any(|voice| voice.id == self.voice) {
+            self.voice = default.voice;
+        }
+        self.hermes = self.hermes.trim().into();
+        let mut seen = vec![];
+        self.wake_words = std::mem::take(&mut self.wake_words)
+            .into_iter()
+            .map(|words| words.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|words| words.chars().count() <= WAKE_LENGTH)
+            .filter(|words| {
+                let phrase = Phrase::new(words);
+                let new = phrase.is_some() && !seen.contains(&phrase);
+                seen.push(phrase);
+                new
+            })
+            .take(WAKE_WORDS)
+            .collect();
+        if self.wake_words.is_empty() {
+            self.wake_words = default.wake_words;
         }
         for rule in &mut self.apps {
             rule.name = rule.name.trim().into();
@@ -86,7 +179,14 @@ impl ComputerUse {
 }
 
 enum Order {
-    Run { request: String, epoch: u64 },
+    /// Gets ready for a request that is still spoken, which can already name an app.
+    Warm {
+        app: Option<String>,
+    },
+    Run {
+        request: String,
+        epoch: u64,
+    },
     Rest,
 }
 /// Computer use while Conch runs.
@@ -99,6 +199,19 @@ pub struct Computer {
     running: AtomicU64,
     orders: Mutex<Sender<Order>>,
     installing: AtomicBool,
+    /// How many hold Escape: the request that runs and the one that is spoken. The main thread
+    /// never locks it.
+    escape: Mutex<usize>,
+    /// What the widget shows of the listening.
+    sight: Mutex<Sight>,
+    notes: OnceLock<Mutex<Sender<Note>>>,
+    /// The microphone that listening was set up with.
+    device: Mutex<String>,
+    speaker: OnceLock<Speaker>,
+    /// Whether Conch speaks, and whether it was told to be quiet.
+    talking: AtomicBool,
+    hushed: AtomicBool,
+    fetching: AtomicBool,
 }
 impl Computer {
     fn new() -> (Self, Receiver<Order>) {
@@ -109,12 +222,41 @@ impl Computer {
             running: AtomicU64::new(0),
             orders: Mutex::new(send),
             installing: AtomicBool::new(false),
+            escape: Mutex::default(),
+            sight: Mutex::default(),
+            notes: OnceLock::new(),
+            device: Mutex::default(),
+            speaker: OnceLock::new(),
+            talking: AtomicBool::new(false),
+            hushed: AtomicBool::new(false),
+            fetching: AtomicBool::new(false),
         };
         (computer, orders)
     }
     fn order(&self, order: Order) -> Result<(), String> {
         let sent = self.orders.locked().send(order);
         sent.map_err(|_| "Computer use stopped working. Quit Conch and open it again".into())
+    }
+    fn note(&self, note: Note) {
+        if let Some(notes) = self.notes.get() {
+            let _ = notes.locked().send(note);
+        }
+    }
+    pub fn talking(&self) -> bool {
+        self.talking.load(SeqCst)
+    }
+    /// Ends what Conch says.
+    fn hush(&self) {
+        self.hushed.store(true, SeqCst);
+        if let Some(speaker) = self.speaker.get() {
+            speaker.stop();
+        }
+    }
+    fn say(&self, text: &str, settings: &Settings, data: &Path) {
+        if let Some(speaker) = self.speaker.get() {
+            self.hushed.store(false, SeqCst);
+            speaker.say(text, style(settings, data));
+        }
     }
     /// Replaces the request that runs, if any, with a new one.
     fn submit(&self, request: &str) -> Result<Board, String> {
@@ -159,6 +301,31 @@ impl Computer {
 fn show(app: &AppHandle, board: &Board) {
     let _ = app.emit("computer-state", board);
 }
+/// The voice that the settings ask for, or the one of macOS until it is downloaded.
+fn style(settings: &Settings, data: &Path) -> speech::Style {
+    let chosen = &settings.computer_use;
+    let voice = if speech::installed(data) {
+        &chosen.voice
+    } else {
+        speech::SYSTEM
+    };
+    speech::Style {
+        voice: voice.into(),
+        quality: chosen.quality,
+        language: settings.active().language.clone(),
+    }
+}
+/// Speaks the end of a request when the user wants that, and then listens for the next one.
+fn answered(app: &AppHandle, board: &Board) {
+    let computer = app.state::<Computer>();
+    let state = app.state::<AppState>();
+    let settings = state.inner.locked().settings.clone();
+    if settings.computer_use.speak && !board.reply.is_empty() {
+        computer.say(&board.reply, &settings, &state.data);
+    } else {
+        computer.note(Note::Answered);
+    }
+}
 
 /// Carries out orders one after the other until Conch quits.
 fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: &mut Agent<D, B>) {
@@ -172,14 +339,29 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             Err(RecvTimeoutError::Timeout) => Order::Rest,
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        let Order::Run { request, epoch } = order else {
-            agent.rest();
-            used = false;
-            continue;
+        let settings = app.state::<AppState>().inner.locked().settings.clone();
+        let (request, epoch) = match order {
+            Order::Run { request, epoch } => (request, epoch),
+            Order::Warm { app } => {
+                used = true;
+                agent.brain.choose(&settings.computer_use);
+                let warm = std::panic::AssertUnwindSafe(|| agent.warm(app.as_deref()));
+                let _ = std::panic::catch_unwind(warm);
+                continue;
+            }
+            Order::Rest => {
+                agent.rest();
+                used = false;
+                continue;
+            }
         };
         used = true;
-        let settings = app.state::<AppState>().inner.locked().settings.clone();
-        agent.brain.choose(&settings.computer_use.model);
+        agent.brain.choose(&settings.computer_use);
+        if settings.computer_use.speak
+            && let Some(speaker) = computer.speaker.get()
+        {
+            speaker.warm();
+        }
         computer.running.store(epoch, SeqCst);
         let start = Instant::now();
         let fail = |error: &str| {
@@ -187,11 +369,12 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             if let Some(board) = computer.hear(agent::Event::Failed(error.into())) {
                 show(app, &board);
                 widget::reveal(app);
+                answered(app, &board);
             }
         };
         if escape.is_none() {
             // The main thread does the registration, so no lock may be held here or at the drop.
-            escape = Escape::take(NativeRegistry::find(app));
+            escape = Escape::take(&computer.escape, NativeRegistry::find(app));
         }
         if escape.is_none() {
             fail(
@@ -230,21 +413,56 @@ fn run<D: Desktop, B: Brain>(agent: &mut Agent<D, B>, request: &str, epoch: u64)
     }
     finished
 }
-/// Starts the thread that carries out requests, and the widget when computer use is on.
+/// Starts the threads that listen, work, and speak, and the widget when computer use is on.
 pub fn setup(app: &AppHandle) {
     let (computer, orders) = Computer::new();
     let control = computer.control.clone();
+    let (notes, inbox) = channel();
+    let _ = computer.notes.set(Mutex::new(notes.clone()));
+    let speaks = app.clone();
+    let escape = Mutex::new(None);
+    let speaking = move |yes: bool| {
+        let computer = speaks.state::<Computer>();
+        *escape.locked() = yes.then(|| listen::hold_escape(&speaks));
+        let _ = speaks.emit("computer-talking", yes);
+        computer.talking.store(yes, SeqCst);
+        let finished = computer.board.locked().state != Progress::Working;
+        // After a stop, and after the words about a question, no new request is expected.
+        if !yes && finished && !computer.hushed.load(SeqCst) {
+            computer.note(Note::Answered);
+        }
+    };
+    let voice = speech::Neural::new(app.state::<AppState>().data.clone());
+    let speaker = Speaker::start(voice, speech::Speakers, speaking);
+    let _ = computer.speaker.set(speaker);
     app.manage(computer);
+    app.manage(marks::Marks::default());
+    listen::start(app, notes, inbox);
     let handle = app.clone();
     std::thread::spawn(move || {
         let (heard, ruled, busy) = (handle.clone(), handle.clone(), handle.clone());
+        let pointed = handle.clone();
         let host = Host {
             report: Box::new(move |event| {
                 let needs_user = event.needs_user();
+                let (ended, asks) = (
+                    event == agent::Event::Idle { latest: true },
+                    matches!(event, agent::Event::Ask(_)),
+                );
                 if let Some(board) = heard.state::<Computer>().hear(event) {
                     show(&heard, &board);
                     if needs_user {
                         widget::reveal(&heard);
+                    }
+                    if ended {
+                        answered(&heard, &board);
+                    } else if asks {
+                        let state = heard.state::<AppState>();
+                        let settings = state.inner.locked().settings.clone();
+                        if settings.computer_use.speak {
+                            let words = "I need your approval.";
+                            heard.state::<Computer>().say(words, &settings, &state.data);
+                        }
                     }
                 }
             }),
@@ -258,13 +476,22 @@ pub fn setup(app: &AppHandle) {
                 let inner = state.inner.locked();
                 inner.session.phase != Phase::Idle
             }),
+            point: Box::new(move |mark| {
+                let state = pointed.state::<AppState>();
+                let allowed = state.inner.locked().settings.computer_use.point;
+                if mark.is_some() && !allowed {
+                    return Err("the user turned off pointing".into());
+                }
+                marks::show(&pointed, mark)
+            }),
         };
         let app = handle.clone();
         let desktop = Cua::new(Box::new(move |lend| widget::lend_keyboard(&app, lend)));
-        let mut agent = Agent::new(desktop, Claude::default(), control, host);
+        let mut agent = Agent::new(desktop, Brains::default(), control, host);
         work(&handle, &orders, &mut agent);
     });
     let settings = app.state::<AppState>().inner.locked().settings.clone();
+    configured(app);
     let Some(key) = settings.computer_use.key() else {
         return;
     };
@@ -287,6 +514,25 @@ pub fn setup(app: &AppHandle) {
 fn register(registry: &mut impl Registry, key: &str) -> Result<(), String> {
     registry.register(key.parse().map_err(|_| "Invalid shortcut")?)
 }
+/// The shortcut of computer use went down or up.
+pub fn key(app: &AppHandle, down: bool) {
+    app.state::<Computer>().note(Note::Key(down));
+}
+/// Follows the settings about listening. Call it after they changed.
+pub fn configured(app: &AppHandle) {
+    let settings = app.state::<AppState>().inner.locked().settings.clone();
+    let computer = app.state::<Computer>();
+    let options = settings
+        .computer_use
+        .enabled
+        .then(|| settings.computer_use.options());
+    let before = std::mem::replace(&mut *computer.device.locked(), settings.microphone.clone());
+    if before != settings.microphone {
+        // An open microphone starts again with the other device.
+        computer.note(Note::Configure(None));
+    }
+    computer.note(Note::Configure(options));
+}
 /// Opens the widget with the cursor in it, or hides it when it already has the keyboard.
 pub fn toggle(app: &AppHandle) {
     if widget::focused(app) {
@@ -295,10 +541,16 @@ pub fn toggle(app: &AppHandle) {
         widget::open(app);
     }
 }
+/// Ends everything that computer use does: the request that runs, the one that is spoken, what
+/// Conch says, and the circles on the screen.
 pub fn stop(app: &AppHandle) {
-    if let Some(board) = app.state::<Computer>().stop() {
+    let computer = app.state::<Computer>();
+    if let Some(board) = computer.stop() {
         show(app, &board);
     }
+    computer.note(Note::Cancel);
+    computer.hush();
+    marks::clear(app);
 }
 /// Hides the widget. A request that runs goes on.
 fn hide(app: &AppHandle) {
@@ -318,10 +570,13 @@ pub struct Needs {
     pub accessibility: bool,
     /// Whether the driver may see the screen.
     pub screen: bool,
+    /// Whether the assistant that the user chose can work.
     pub assistant: bool,
+    /// Why it cannot.
+    pub problem: String,
 }
 impl Needs {
-    fn read() -> Self {
+    fn read(assistant: Choice, hermes: &str) -> Self {
         let driver = driver::program().is_some();
         // A driver that fails to answer has no access to show.
         let (accessibility, screen) = if driver {
@@ -329,15 +584,25 @@ impl Needs {
         } else {
             (false, false)
         };
+        let installed = |assistant: Assistant| match assistant.executable() {
+            Some(_) => None,
+            None => Some(format!("Install {} first", assistant.name())),
+        };
+        let problem = match assistant {
+            Choice::Claude => installed(Assistant::Claude),
+            Choice::Codex => installed(Assistant::Codex),
+            Choice::Hermes => hermes::problem(hermes),
+        };
         Self {
             driver,
             accessibility,
             screen,
-            assistant: Assistant::Claude.executable().is_some(),
+            assistant: problem.is_none(),
+            problem: problem.unwrap_or_default(),
         }
     }
     /// The first thing that is missing, as an instruction.
-    fn missing(&self) -> Option<&'static str> {
+    fn missing(&self) -> Option<&str> {
         if !self.driver {
             Some("Download Cua Driver first")
         } else if !self.accessibility {
@@ -345,7 +610,7 @@ impl Needs {
         } else if !self.screen {
             Some("Allow Screen Recording for Cua Driver first")
         } else if !self.assistant {
-            Some("Install Claude Code first")
+            Some(&self.problem)
         } else {
             None
         }
@@ -360,8 +625,8 @@ async fn background<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn computer_needs() -> Result<Needs, String> {
-    background(Needs::read).await
+pub async fn computer_needs(assistant: Choice, hermes: String) -> Result<Needs, String> {
+    background(move || Needs::read(assistant, &hermes)).await
 }
 /// Downloads and installs Cua Driver.
 #[tauri::command]
@@ -400,7 +665,10 @@ pub async fn computer_enable(app: AppHandle, enabled: bool) -> Result<(), String
         if !cfg!(target_os = "macos") {
             return Err("Computer use needs a Mac".into());
         }
-        if let Some(missing) = background(Needs::read).await?.missing() {
+        let settings = app.state::<AppState>().inner.locked().settings.clone();
+        let chosen = settings.computer_use;
+        let needs = computer_needs(chosen.assistant, chosen.hermes).await?;
+        if let Some(missing) = needs.missing() {
             return Err(missing.into());
         }
         widget::create(&app)?;
@@ -424,6 +692,7 @@ pub async fn computer_enable(app: AppHandle, enabled: bool) -> Result<(), String
         // A thread that has ended has nothing to rest.
         let _ = app.state::<Computer>().order(Order::Rest);
     }
+    configured(&app);
     let message = if enabled { "Turned on" } else { "Turned off" };
     log::info("computer use", message);
     Ok(())
@@ -473,6 +742,78 @@ pub fn computer_stop(app: AppHandle) {
 #[tauri::command]
 pub fn computer_drafting(computer: State<'_, Computer>, yes: bool) {
     computer.control.drafting(yes);
+    if yes {
+        // Whoever types has stopped speaking.
+        computer.note(Note::Cancel);
+        computer.hush();
+    }
+}
+#[tauri::command]
+pub fn computer_voice(computer: State<'_, Computer>) -> Sight {
+    computer.sight.locked().clone()
+}
+/// The microphone button of the widget.
+#[tauri::command]
+pub fn computer_listen(computer: State<'_, Computer>) {
+    computer.note(Note::Button);
+}
+/// What the settings of computer use offer.
+#[derive(Serialize)]
+pub struct Choices {
+    codex_models: &'static [AssistantModel],
+    voices: &'static [speech::Voice],
+    /// Whether the neural voice is downloaded, and how many bytes it has.
+    speech: bool,
+    speech_size: u64,
+}
+#[tauri::command]
+pub fn computer_choices(state: State<'_, AppState>) -> Choices {
+    Choices {
+        codex_models: &codex::MODELS,
+        voices: &speech::VOICES,
+        speech: speech::installed(&state.data),
+        speech_size: speech::size(),
+    }
+}
+/// Downloads the neural voice.
+#[tauri::command]
+pub async fn computer_speech(app: AppHandle) -> Result<(), String> {
+    if app.state::<Computer>().fetching.swap(true, SeqCst) {
+        return Err("The voice is already being downloaded".into());
+    }
+    let handle = app.clone();
+    let result = background(move || {
+        let data = handle.state::<AppState>().data.clone();
+        speech::install(&data, |done, total| {
+            let _ = handle.emit("speech-progress", (done, total));
+        })
+    })
+    .await
+    .and_then(|result| result);
+    app.state::<Computer>().fetching.store(false, SeqCst);
+    match &result {
+        Ok(()) => log::info("computer use", "Installed the voice"),
+        Err(error) => log::error("computer use", error),
+    }
+    result
+}
+/// Speaks a sentence with the voice of a draft of the settings.
+#[tauri::command]
+pub fn computer_sample(
+    app: AppHandle,
+    voice: String,
+    quality: speech::Quality,
+) -> Result<(), String> {
+    if !speech::VOICES.iter().any(|offered| offered.id == voice) {
+        return Err("Unknown voice".into());
+    }
+    let state = app.state::<AppState>();
+    let mut settings = state.inner.locked().settings.clone();
+    (settings.computer_use.voice, settings.computer_use.quality) = (voice, quality);
+    let computer = app.state::<Computer>();
+    let words = "Maya asked to meet at seven thirty on Friday. I wrote a reply for you to check.";
+    computer.say(words, &settings, &state.data);
+    Ok(())
 }
 #[tauri::command]
 pub fn computer_answer(computer: State<'_, Computer>, question: u64, yes: bool) {
@@ -526,8 +867,7 @@ mod tests {
             fn turn(
                 &mut self,
                 message: brain::Message,
-                _: &dyn Fn() -> bool,
-                line: &mut dyn FnMut(&str) -> bool,
+                follow: &mut dyn brain::Follow,
             ) -> Result<(), String> {
                 let turns = {
                     let mut heard = self.0.locked();
@@ -535,7 +875,7 @@ mod tests {
                     heard.len()
                 };
                 assert!(turns > 1, "broken");
-                line(r#"{"do":"done","say":"ok"}"#);
+                follow.line(r#"{"do":"done","say":"ok"}"#);
                 Ok(())
             }
         }
@@ -543,6 +883,7 @@ mod tests {
             report: Box::new(|_| ()),
             rules: Box::new(Default::default),
             dictating: Box::new(|| false),
+            point: Box::new(|_| Ok(true)),
         };
         let heard = Arc::new(Mutex::new(vec![]));
         let brain = Broken(heard.clone());
@@ -567,10 +908,11 @@ mod tests {
             accessibility: false,
             screen: false,
             assistant: false,
+            problem: "Install Claude Code first".into(),
         };
         let mut named = vec![];
         for step in 0..5 {
-            named.push(needs.missing().unwrap_or("nothing"));
+            named.push(needs.missing().unwrap_or("nothing").to_string());
             match step {
                 0 => needs.driver = true,
                 1 => needs.accessibility = true,
@@ -605,5 +947,37 @@ mod tests {
         assert_eq!(settings.apps, [rule("Mail")]);
         assert!(settings.rules().blocked("Mail"));
         assert_eq!(settings.key(), None);
+    }
+    #[test]
+    fn settings_keep_only_wake_words_that_can_be_heard_and_never_none() {
+        let kept = |words: &[&str]| {
+            let mut settings = ComputerUse {
+                wake_words: words.iter().map(|word| word.to_string()).collect(),
+                codex_model: "gone".into(),
+                voice: "gone".into(),
+                ..Default::default()
+            };
+            settings.normalize();
+            assert_eq!(settings.codex_model, codex::MODELS[0].id);
+            assert_eq!(settings.voice, speech::VOICES[0].id);
+            assert_eq!(settings.options().phrases.len(), settings.wake_words.len());
+            settings.wake_words
+        };
+        assert_eq!(
+            kept(&[
+                "  Hey   Conch ",
+                "...",
+                "hey conch",
+                "Okay Friday",
+                &"a".repeat(41)
+            ]),
+            ["Hey Conch", "Okay Friday"]
+        );
+        assert_eq!(kept(&[" ", "!"]), [WAKE_WORD]);
+        let many: Vec<String> = (b'a'..=b'z')
+            .map(|c| format!("Hey {}", (c as char).to_string().repeat(3)))
+            .collect();
+        let many: Vec<&str> = many.iter().map(|word| &**word).collect();
+        assert_eq!(kept(&many).len(), WAKE_WORDS);
     }
 }

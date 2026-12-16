@@ -60,6 +60,32 @@ pub struct Row {
     /// The developer's name for the element, which is not on the screen.
     pub identifier: String,
     pub value: String,
+    /// Where it is on the screen. It can lie outside of the visible part of the window.
+    pub frame: Frame,
+}
+/// A rectangle on the screen in points, from the top left of the main display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Frame {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+impl Frame {
+    /// The part of it that lies in `other`, or nothing when its center lies outside.
+    pub fn within(&self, other: &Frame) -> Option<Frame> {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let right = (self.x + self.width).min(other.x + other.width);
+        let bottom = (self.y + self.height).min(other.y + other.height);
+        let center = (self.x + self.width / 2.0, self.y + self.height / 2.0);
+        let inside = (x..right).contains(&center.0) && (y..bottom).contains(&center.1);
+        inside.then_some(Frame {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        })
+    }
 }
 impl Row {
     /// What to call the element: its label, its identifier, or its kind.
@@ -326,6 +352,9 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
     }
     if rules.blocked(app) {
         return Refuse(format!("{app} is blocked in Conch"));
+    }
+    if kind == "point" {
+        return Allow;
     }
     if row.is_some_and(|row| row.role == "AXSecureTextField") {
         return Refuse("password fields are off limits".into());

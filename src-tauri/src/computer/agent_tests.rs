@@ -12,22 +12,24 @@ type Turns = Vec<Vec<&'static str>>;
 struct Script {
     turns: Arc<Mutex<VecDeque<Vec<&'static str>>>>,
     heard: Arc<Mutex<Vec<String>>>,
+    /// What the user answered to the questions of the assistant itself.
+    answers: Arc<Mutex<Vec<bool>>>,
 }
 impl Brain for Script {
-    fn turn(
-        &mut self,
-        message: Message,
-        alive: &dyn Fn() -> bool,
-        line: &mut dyn FnMut(&str) -> bool,
-    ) -> Result<(), String> {
+    fn turn(&mut self, message: Message, follow: &mut dyn Follow) -> Result<(), String> {
         self.heard.locked().push(message.text);
         let lines = self.turns.locked().pop_front().ok_or("the script ended")?;
         for text in lines {
-            if !alive() || !line(text) {
+            if let Some(step) = text.strip_prefix("ask ") {
+                self.answers.locked().push(follow.ask(step));
+            } else if !follow.alive() || !follow.line(text) {
                 break;
             }
         }
         Ok(())
+    }
+    fn warm(&mut self) {
+        self.heard.locked().push("warm".into());
     }
 }
 
@@ -38,6 +40,7 @@ struct Session {
     events: Receiver<Event>,
     rules: Arc<Mutex<Rules>>,
     dictating: Arc<AtomicBool>,
+    marks: Arc<Mutex<Vec<Mark>>>,
     agent: Option<Agent<Fake, Script>>,
 }
 /// A session with a mail app that has a new message open.
@@ -56,6 +59,7 @@ fn session(turns: Turns) -> Session {
     let send = Mutex::new(send);
     let rules = Arc::new(Mutex::new(Rules::default()));
     let dictating = Arc::new(AtomicBool::new(false));
+    let marks = Arc::new(Mutex::new(vec![]));
     let host = Host {
         report: Box::new(move |event| drop(send.locked().send(event))),
         rules: {
@@ -65,6 +69,17 @@ fn session(turns: Turns) -> Session {
         dictating: {
             let dictating = dictating.clone();
             Box::new(move || dictating.load(SeqCst))
+        },
+        point: {
+            let (marks, fake) = (marks.clone(), fake.clone());
+            Box::new(move |mark| {
+                match mark {
+                    Some(_) if fake.mail.locked().behind => return Ok(false),
+                    Some(mark) => marks.locked().push(mark),
+                    None => marks.locked().clear(),
+                }
+                Ok(true)
+            })
         },
     };
     let agent = Some(Agent::new(
@@ -80,6 +95,7 @@ fn session(turns: Turns) -> Session {
         events,
         rules,
         dictating,
+        marks,
         agent,
     }
 }
@@ -187,11 +203,12 @@ fn a_new_message_interrupts_and_says_what_was_done() {
 }
 
 #[test]
-fn typing_in_the_widget_or_dictating_pauses_the_task() {
-    for phase in [Phase::Typing, Phase::Dictating] {
+fn typing_or_speaking_to_the_widget_or_dictating_pauses_the_task() {
+    for phase in [Phase::Typing, Phase::Speaking, Phase::Dictating] {
         let mut session = session(vec![vec![LONG, DONE]]);
         let hold = |yes| match phase {
             Phase::Typing => session.control.drafting(yes),
+            Phase::Speaking => session.control.speaking(yes),
             _ => session.dictating.store(yes, SeqCst),
         };
         hold(true);
@@ -203,6 +220,7 @@ fn typing_in_the_widget_or_dictating_pauses_the_task() {
         assert_eq!(session.body(), "");
         match phase {
             Phase::Typing => session.control.drafting(false),
+            Phase::Speaking => session.control.speaking(false),
             _ => session.dictating.store(false, SeqCst),
         }
         task.join().unwrap();
@@ -406,7 +424,8 @@ fn rest_forgets_an_interrupted_task() {
     let mut agent = task.join().unwrap();
     agent.rest();
     agent.run("open Safari", epoch);
-    assert!(session.heard(1).starts_with("User: open Safari"));
+    let heard = session.heard(1);
+    assert!(heard.contains("\nUser: open Safari") && !heard.contains("interrupted"));
 }
 
 #[test]
@@ -522,6 +541,44 @@ fn the_chosen_window_is_the_one_it_works_in() {
     session.start("look at the drafts").join().unwrap();
     assert!(session.heard(0).contains("Window 1:\n| Mail - New Message"));
     assert!(session.heard(1).contains("Window 3:\n| Mail - Drafts"));
+}
+
+#[test]
+fn an_app_that_runs_without_a_window_gets_one() {
+    const OPEN: &str = r#"{"do":"open","app":"Mail"}"#;
+    let mut session = session(vec![vec![OPEN], vec![DONE]]);
+    {
+        let mut mail = session.fake.mail.locked();
+        (mail.open, mail.closed) = (false, true);
+    }
+    session.start("open my mail").join().unwrap();
+    assert!(session.heard(1).contains("Window 1:\n| Mail - New Message"));
+}
+
+#[test]
+fn an_app_comes_to_the_front_when_it_is_opened_or_pointed_at() {
+    const OPEN: &str = r#"{"do":"open","app":"Mail"}"#;
+    const CHOOSE: &str = r#"{"do":"window","id":1}"#;
+    const POINT: &str = r#"{"do":"point","id":1,"text":"Send"}"#;
+    for (how, then, marks) in [(OPEN, DONE, 0), (CHOOSE, POINT, 1)] {
+        let mut session = session(vec![vec![how], vec![then], vec![DONE]]);
+        session.fake.mail.locked().behind = true;
+        session.start("show me").join().unwrap();
+        assert!(!session.fake.mail.locked().behind);
+        assert_eq!(session.marks.locked().len(), marks);
+    }
+}
+
+#[test]
+fn a_request_comes_with_the_day_and_time() {
+    let mut session = session(vec![vec![DONE]]);
+    session.start("what day is it").join().unwrap();
+    let heard = session.heard(0);
+    let time = heard.lines().find_map(|line| line.strip_prefix("Now: "));
+    // Such as "Tuesday, December 15 2026, 19:08".
+    let (date, clock) = time.unwrap().rsplit_once(", ").unwrap();
+    assert!(date.split_once(", ").unwrap().0.ends_with("day"));
+    assert_eq!((clock.len(), clock.find(':')), (5, Some(2)));
 }
 
 #[test]
@@ -821,5 +878,143 @@ fn a_request_after_a_stop_starts_with_the_app_in_front() {
         assert!(heard.contains("The user interrupted"), "{heard}");
         let window = heard.split("Elements:").next().unwrap();
         assert!(window.contains(app), "{heard}");
+    }
+}
+
+#[test]
+fn speaking_keeps_the_question_and_a_yes_waits_for_the_last_word() {
+    for replaced in [false, true] {
+        let mut session = session(vec![vec![SEND, DONE], vec![DONE]]);
+        let task = session.start("send it");
+        let question = session.question();
+        session.control.speaking(true);
+        std::thread::sleep(Duration::from_millis(100));
+        let gone = |event| matches!(event, Event::Asked(_));
+        assert!(!session.events.try_iter().any(gone));
+        session.control.answer(question.number, true);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(session.sent(), 0);
+        if replaced {
+            session.control.interrupt();
+        }
+        session.control.speaking(false);
+        task.join().unwrap();
+        assert_eq!(session.sent(), usize::from(!replaced));
+    }
+}
+
+#[test]
+fn an_assistant_that_acts_elsewhere_gets_the_answer_of_the_user() {
+    for yes in [true, false] {
+        let mut session = session(vec![vec!["ask Unlock the front door", DONE]]);
+        let task = session.start("let Maya in");
+        let question = session.question();
+        assert_eq!(question.step, "Unlock the front door");
+        assert_eq!((&*question.app, &*question.window), ("", ""));
+        session.control.answer(question.number, yes);
+        task.join().unwrap();
+        assert_eq!(*session.script.answers.locked(), [yes]);
+    }
+}
+
+const POINT: &str = r#"{"do":"point","id":1,"text":" Send is here "}"#;
+fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {
+    Frame {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+#[test]
+fn pointing_marks_the_element_and_changes_nothing() {
+    let mut session = session(vec![vec![POINT, DONE]]);
+    session.start("where is send").join().unwrap();
+    let expected = Mark {
+        window: 1,
+        bounds: frame(100.0, 50.0, 800.0, 600.0),
+        frame: frame(120.0, 310.0, 100.0, 20.0),
+        label: "Send is here".into(),
+    };
+    assert_eq!(*session.marks.locked(), [expected]);
+    assert_eq!(session.fake.mail.locked().pressed, 0);
+    let asked = |event| matches!(event, Event::Ask(_));
+    assert!(!session.events.try_iter().any(asked));
+}
+#[test]
+fn a_point_of_the_picture_is_found_on_the_screen() {
+    const LOOK: &str = r#"{"do":"look","image":true}"#;
+    const PLACE: &str = r#"{"do":"point","x":200,"y":150,"text":"here"}"#;
+    let mut session = session(vec![vec![PLACE], vec![LOOK], vec![PLACE, DONE]]);
+    session.start("where is it").join().unwrap();
+    // The picture is half as large as the window, whose corner is at 100, 50.
+    let marks = session.marks.locked().clone();
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].frame, frame(478.0, 328.0, 44.0, 44.0));
+    assert!(session.heard(1).contains("look with a picture first"));
+}
+#[test]
+fn a_point_of_an_old_picture_or_out_of_sight_is_refused() {
+    const LOOK: &str = r#"{"do":"look","image":true}"#;
+    const PLACE: &str = r#"{"do":"point","x":200,"y":150,"text":"here"}"#;
+    const BELOW: &str = r#"{"do":"point","id":3,"text":"here"}"#;
+    let mut session = session(vec![vec![BELOW], vec![LOOK], vec![PLACE], vec![DONE]]);
+    let mail = session.fake.mail.clone();
+    let host = &mut session.agent.as_mut().unwrap().host;
+    let report = std::mem::replace(&mut host.report, Box::new(|_| ()));
+    host.report = Box::new(move |event| {
+        if event == Event::Phase(Phase::Thinking) {
+            mail.locked().moved += 10.0;
+        }
+        report(event);
+    });
+    session.start("where is it").join().unwrap();
+    assert_eq!(*session.marks.locked(), []);
+    assert!(session.heard(1).contains("scroll to it first"));
+    assert!(session.heard(3).contains("the window moved"));
+}
+#[test]
+fn marks_go_when_something_changes_or_another_request_begins() {
+    const PRESS: &str = r#"{"do":"press","id":3}"#;
+    let mut session = session(vec![
+        vec![POINT, POINT, DONE],
+        vec![PRESS, POINT, PRESS, DONE],
+    ]);
+    let mut agent = session.start("where is send").join().unwrap();
+    assert_eq!(session.marks.locked().len(), 2);
+    let marks = session.marks.clone();
+    let report = std::mem::replace(&mut agent.host.report, Box::new(|_| ()));
+    let first = AtomicBool::new(true);
+    agent.host.report = Box::new(move |event| {
+        if first.swap(false, SeqCst) {
+            assert_eq!(*marks.locked(), [], "{event:?}");
+        }
+        report(event);
+    });
+    agent.run("open it", session.control.interrupt());
+    assert_eq!(*session.marks.locked(), []);
+}
+
+#[test]
+fn getting_ready_opens_only_an_app_that_needs_no_yes() {
+    for (access, opened) in [
+        (None, true),
+        (Some(Access::Every), false),
+        (Some(Access::Blocked), false),
+    ] {
+        let mut session = session(vec![]);
+        session.fake.mail.locked().open = false;
+        session.rules.locked().apps = access
+            .map(|access| AppRule {
+                name: "Mail".into(),
+                access,
+            })
+            .into_iter()
+            .collect();
+        let mut agent = session.agent.take().unwrap();
+        agent.warm(Some("Mail"));
+        assert_eq!(session.fake.mail.locked().open, opened, "{access:?}");
+        assert_eq!(*session.script.heard.locked(), ["warm"]);
+        assert!(session.events.try_iter().next().is_none());
     }
 }
