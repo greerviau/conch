@@ -554,43 +554,95 @@ pub fn recognize(
         .timeout(Duration::from_secs(90))
         .build()
         .map_err(|_| "Cannot initialize recognizer IPC")?;
-    let mut form = reqwest::blocking::multipart::Form::new()
-        .part(
-            "file",
-            reqwest::blocking::multipart::Part::bytes(wav).file_name("recording.wav"),
-        )
-        .text(
-            "response_format",
-            // Only the verbose format names the language the recognizer used.
-            if detecting { "verbose_json" } else { "json" },
-        )
-        .text("temperature", "0")
-        .text("language", language.to_owned());
-    if detecting {
-        // The probabilities cost a second pass over the audio, and only the language is needed.
-        form = form.text("no_language_probabilities", "true");
-    }
-    if !hint.is_empty() {
-        form = form.text("prompt", hint.to_owned());
-    }
-    let value: Value = client
-        .post(format!("{url}/inference"))
-        .bearer_auth(token)
-        .multipart(form)
-        .send()
-        .and_then(|r| r.error_for_status())
-        .and_then(|r| r.json())
-        .map_err(|_| "Local recognition failed or timed out")?;
-    let text = value["text"]
+    let request = |hint: &str| -> Result<Value, &str> {
+        let mut form = reqwest::blocking::multipart::Form::new()
+            .part(
+                "file",
+                reqwest::blocking::multipart::Part::bytes(wav.clone()).file_name("recording.wav"),
+            )
+            .text(
+                "response_format",
+                // Only the verbose format names the language the recognizer used.
+                if detecting { "verbose_json" } else { "json" },
+            )
+            .text("temperature", "0")
+            .text("language", language.to_owned());
+        if detecting {
+            // The probabilities cost a second pass over the audio, and only the language is needed.
+            form = form.text("no_language_probabilities", "true");
+        }
+        if !hint.is_empty() {
+            form = form.text("prompt", hint.to_owned());
+        }
+        client
+            .post(format!("{url}/inference"))
+            .bearer_auth(token)
+            .multipart(form)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.json())
+            .map_err(|_| "Local recognition failed or timed out")
+    };
+    // A prompt can make Whisper complete a phrase cut off in full speech.
+    // Keep the audio intact and let the model hear it without a word list.
+    let hint = if language == "en"
+        && hint.starts_with(core::HINT_PREFIX)
+        && crate::audio::ends_loudly(&wav)
+    {
+        ""
+    } else {
+        hint
+    };
+    let value = request(hint)?;
+    let first = value["text"]
         .as_str()
-        .map(|text| crate::core::strip_hint_echo(&flatten_segments(text), hint))
         .ok_or("Recognizer returned invalid output")?;
+    let mut text = crate::core::strip_hint_echo(&flatten_segments(first), hint);
+    // A speaker credit can appear even though nobody said a name. Ask the same
+    // worker again with different context, only for that unusual transcript.
+    if let Some(rest) = without_speaker_credits(&text)
+        && !worker.locked().cancelled
+        && let Ok(second) = request(if hint.is_empty() { "." } else { "" })
+        && let Some(reading) = second["text"].as_str()
+        && same_words(&rest, reading)
+    {
+        text = flatten_segments(reading);
+    }
     let language = value["language"]
         .as_str()
         .and_then(crate::languages::code_for_name)
         .filter(|_| detecting)
         .map(String::from);
     Ok(Recognition { text, language })
+}
+/// Candidate only. Never delete a name unless the audio independently yields
+/// exactly the words around it, in order. Accept hyphenated names and initials.
+fn without_speaker_credits(text: &str) -> Option<String> {
+    if !text.contains(".:") {
+        return None;
+    }
+    static CREDIT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:\p{Lu}[\p{L}'\u{2019}-]* ){0,3}\p{Lu}[\p{L}'\u{2019}-]+, (?:\p{Lu}\p{Ll}?\.){2,4}:").unwrap()
+    });
+    match CREDIT.replace_all(text, "") {
+        std::borrow::Cow::Owned(rest) if rest.contains(char::is_alphanumeric) => Some(rest),
+        _ => None,
+    }
+}
+fn same_words(a: &str, b: &str) -> bool {
+    fn words(text: &str) -> impl Iterator<Item = String> + '_ {
+        // A new sentence break may change an initial, but never accept a
+        // change inside an identifier, a number, or a contraction.
+        text.split_whitespace()
+            .map(|word| word.trim_matches(['.', ',', '?', '!', ':', ';']))
+            .filter(|word| !word.is_empty())
+            .map(|word| {
+                let mut chars = word.chars();
+                let initial = crate::fold::fold_char(chars.next().unwrap());
+                format!("{initial}{}", chars.as_str())
+            })
+    }
+    words(a).eq(words(b))
 }
 /// The recognizer of one recording. With Auto-detect, the first chunk that has speech is
 /// recognized with detection and every later chunk of the recording reuses the language it
@@ -1161,6 +1213,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with open(os.path.join(here, "last-request.bin"), "wb") as saved:
             saved.write(request)
         reply = os.path.join(here, "reply.json")
+        unprompted = os.path.join(here, "unprompted.json")
+        if b'name="prompt"' not in request and os.path.exists(unprompted):
+            reply = unprompted
         if os.path.exists(reply):
             body = open(reply, "rb").read()
         else:
@@ -2679,5 +2734,104 @@ Server(("127.0.0.1", port), Handler).serve_forever()
             found[0].message,
             "Stopped whisper-server (model slow-6f40.bin): the recording was cancelled"
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn verify_speaker_credits_against_a_second_reading_of_the_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        fake::install(dir.path());
+        let listen = |first: &str, second: &str| {
+            fake::reply(dir.path(), &json!({"text": first}).to_string());
+            std::fs::write(
+                dir.path().join("unprompted.json"),
+                json!({"text":second}).to_string(),
+            )
+            .unwrap();
+            transcribe(
+                dir.path(),
+                &dir.path().join("model.bin"),
+                silence(2),
+                "Vocabulary: readFile.",
+                "en",
+                &new_worker(),
+                true,
+            )
+            .unwrap()
+        };
+        let labeled = "We could ask. Alex Winter, Ph.D.: When does the train leave?";
+        let speech = "We could ask when does the train leave?";
+        assert_eq!(listen(labeled, speech), speech);
+        // A real name, a different reading, or a failed second pass keeps the first.
+        for second in [
+            "We could ask Alex Winter when does the train leave?",
+            "When does the train leave?",
+            "",
+            labeled,
+        ] {
+            assert_eq!(listen(labeled, second), labeled);
+        }
+        let ordinary = "Ask Alex Winter, Ph.D. about the train.";
+        assert_eq!(listen(ordinary, "Ask about the train."), ordinary);
+        assert!(fake::last_request(dir.path()).contains("name=\"prompt\""));
+        shutdown(dir.path());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn an_unprompted_credit_needs_confirmation_without_changing_identifiers() {
+        let dir = tempfile::tempdir().unwrap();
+        fake::install(dir.path());
+        let listen = |first: &str, second: &str| {
+            std::fs::write(
+                dir.path().join("unprompted.json"),
+                json!({"text":first}).to_string(),
+            )
+            .unwrap();
+            fake::reply(dir.path(), &json!({"text": second}).to_string());
+            transcribe(
+                dir.path(),
+                &dir.path().join("model.bin"),
+                silence(2),
+                "",
+                "en",
+                &new_worker(),
+                true,
+            )
+            .unwrap()
+        };
+        let original = "Open readFile. Lee Moss, M.D.: Then go. Sky Lane, D.D.S.: Close it.";
+        assert_eq!(
+            listen(original, "Open readfile. Then go. Close it."),
+            original
+        );
+        let speech = "Open readFile. Then go. Close it.";
+        assert_eq!(listen(original, speech), speech);
+        assert_eq!(listen("Lee Moss, M.D.:", ""), "Lee Moss, M.D.:");
+        shutdown(dir.path());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn an_abrupt_cut_skips_the_hint_but_a_pause_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        fake::install(dir.path());
+        let mut samples = vec![0.05; crate::audio::RATE as usize];
+        let listen = |audio: &[f32], hint: &str| {
+            transcribe(
+                dir.path(),
+                &dir.path().join("model.bin"),
+                crate::audio::wav(audio).unwrap(),
+                hint,
+                "en",
+                &new_worker(),
+                true,
+            )
+            .unwrap();
+            fake::last_request(dir.path()).contains("name=\"prompt\"")
+        };
+        assert!(!listen(&samples, "Vocabulary: maxGroups."));
+        // Only vocabulary hints are optional at a cut.
+        assert!(listen(&samples, "hello, good morning"));
+        samples.extend(vec![0.003; crate::audio::RATE as usize / 5]);
+        assert!(listen(&samples, "Vocabulary: maxGroups."));
+        shutdown(dir.path());
     }
 }

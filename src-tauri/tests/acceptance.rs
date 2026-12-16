@@ -225,6 +225,7 @@ fn offline_workers_recognize_and_clean_without_a_model_server_install() {
         .unwrap();
         assert_eq!(text, "", "non-speech audio produced text");
     }
+    inference::shutdown(&workers);
     let snapshot = Snapshot {
         enhanced: "managed".into(),
         ..Default::default()
@@ -517,5 +518,6 @@ fn multilingual_models_return_no_text_for_silence_and_noise() {
                 }
             }
         }
+        inference::shutdown(&workers);
     }
 }

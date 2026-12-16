@@ -603,24 +603,25 @@ pub fn suggestions(text: &str, snapshot: &Snapshot) -> Vec<Suggestion> {
         .collect()
 }
 /// Opens every recognition hint; `strip_hint_echo` reads the terms after it.
-const HINT_PREFIX: &str = "Vocabulary: ";
+pub(crate) const HINT_PREFIX: &str = "Vocabulary: ";
 /// Largest hint sent to the recognizer. whisper.cpp keeps at most 224 prompt
 /// tokens, and an identifier costs about three.
 pub const RECOGNITION_HINT_BYTES: usize = 400;
 /// Longest mapping replacement worth spending hint space on.
 const HINT_TERM_BYTES: usize = 40;
-/// Builds the recognizer's initial prompt from the context snapshot. Enabled
-/// mapping replacements come first, then indexed identifiers that more files
-/// declare, then the rest in alphabetical order. Plain words and file paths
-/// are left out because the recognizer already spells them correctly.
-/// Terms that contain a comma are left out too.
+/// Enabled mapping replacements come first, then indexed identifiers by
+/// number of declarations and spelling. English limits the replacements to
+/// compound identifiers.
 pub fn recognition_hint(snapshot: &Snapshot) -> String {
     let mut terms: Vec<&str> = snapshot
         .mappings
         .iter()
         .filter(|m| m.enabled)
         .map(|m| m.replacement.trim())
+        // A list of ordinary replacements biases every chunk toward title case
+        // and sentence completions. Mappings still run on the recognized words.
         .filter(|t| !t.is_empty() && t.len() <= HINT_TERM_BYTES && !t.contains('\n'))
+        .filter(|t| snapshot.language != "en" || crate::spoken::is_compound_identifier(t))
         .collect();
     terms.extend(
         snapshot
@@ -769,10 +770,100 @@ fn echoes_hint(sentence: &str, terms: &[String]) -> bool {
     }
     matched >= 2
 }
+/// Use the words Whisper heard on both sides of a cut. A cleaner sees each
+/// part alone and can capitalize the start of an unfinished sentence.
+pub(crate) fn connect_parts(
+    parts: &mut [String],
+    mut cleaned: Option<&mut [String]>,
+    snapshot: &Snapshot,
+) {
+    if snapshot.language != "en" {
+        return;
+    }
+    let mut last_clean: Option<usize> = None;
+    for at in 0..parts.len() {
+        if let Some(ref mut output) = cleaned
+            && !output[at].is_empty()
+        {
+            if let Some(last) = last_clean {
+                let (left, right) = output.split_at_mut(at);
+                connect(
+                    &mut left[last],
+                    &mut right[0],
+                    Some((&parts[last], &parts[at])),
+                    snapshot,
+                );
+            }
+            last_clean = Some(at);
+        }
+        if at > 0 {
+            let (left, right) = parts.split_at_mut(at);
+            connect(&mut left[at - 1], &mut right[0], None, snapshot);
+        }
+    }
+}
+
+fn connect(
+    left: &mut String,
+    right: &mut str,
+    original: Option<(&str, &str)>,
+    snapshot: &Snapshot,
+) {
+    let (before, after) = original.unwrap_or((left.as_str(), right));
+    fn last(text: &str) -> Option<&str> {
+        text.trim_end_matches('.').split_whitespace().next_back()
+    }
+    let unfinished = matches!(
+        last(before),
+        Some("a" | "an" | "the" | "my" | "your" | "our" | "their" | "because" | "whether" | "if")
+    );
+    let open = left.ends_with([',', ';']) || left.ends_with(char::is_alphanumeric);
+    let added_stop =
+        before.ends_with(char::is_alphanumeric) && after.starts_with(char::is_lowercase);
+    let interrupted =
+        (unfinished || added_stop) && left.ends_with('.') && last(before) == last(left);
+    if !open && !interrupted {
+        return;
+    }
+    // Only undo a cleaner's change of the initial, or a capital on a common
+    // function word after a dangling article, possessive or conjunction.
+    let first = after.split_whitespace().next().unwrap_or_default();
+    let word = right.split_whitespace().next().unwrap_or_default();
+    if !first.eq_ignore_ascii_case(word)
+        || !first.bytes().all(|c| c.is_ascii_alphabetic())
+        || !(first.starts_with(char::is_lowercase)
+            || (unfinished && matches!(first, "We" | "It" | "They" | "You" | "The" | "He" | "She")))
+    {
+        return;
+    }
+    let lower = word.starts_with(|c: char| c.is_ascii_uppercase())
+        && word[1..] == first[1..]
+        && !mask(after, snapshot)
+            .ranges
+            .iter()
+            .any(|&(start, _)| start == 0);
+    if !open {
+        if mask(before, snapshot)
+            .ranges
+            .iter()
+            .any(|&(_, end)| end >= before.trim_end_matches('.').len())
+        {
+            return;
+        }
+        left.truncate(left.trim_end_matches('.').len());
+    }
+    if lower {
+        right[..1].make_ascii_lowercase();
+    }
+}
+
 /// Whether masking each part protects the same literals as masking the whole
 /// text. A mapping or a quotation that spans two parts is protected in the
 /// whole text and in neither part.
 pub fn parts_mask_like_whole(parts: &[String], snapshot: &Snapshot) -> bool {
+    if parts.len() < 2 {
+        return true;
+    }
     let whole = mask(&parts.join(" "), snapshot).literals;
     let split: Vec<String> = parts
         .iter()
@@ -1624,9 +1715,9 @@ mod tests {
         // out of the hint.
         let mut s = Snapshot::default();
         s.mappings.push(mapping("new york", "New York, NY", None));
-        s.mappings.push(mapping("read me", "README", None));
+        s.mappings.push(mapping("read me", "readMe", None));
         let hint = recognition_hint(&s);
-        assert_eq!(hint, "Vocabulary: README.");
+        assert_eq!(hint, "Vocabulary: readMe.");
         assert_eq!(strip_hint_echo("New York, NY.", &hint), "New York, NY.");
         // The item that is not a term is a misspelled term, never a phrase
         // longer than every term.
@@ -2015,5 +2106,96 @@ mod tests {
             actual == recorded,
             "preparation changed; compare with {path}"
         );
+    }
+    #[test]
+    fn the_english_hint_change_leaves_other_languages_and_detection_alone() {
+        for language in ["de", "auto"] {
+            let mut snapshot = Snapshot {
+                language: language.into(),
+                ..Snapshot::default()
+            };
+            snapshot
+                .mappings
+                .push(mapping("beispiel", "Beispiel", None));
+            assert_eq!(recognition_hint(&snapshot), "Vocabulary: Beispiel.");
+        }
+    }
+    #[test]
+    fn mappings_fix_spelling_without_prompting_whisper_with_ordinary_words_or_file_names() {
+        let mut s = Snapshot::default();
+        for (spoken, replacement) in [
+            ("data base", "Database"),
+            ("format it", "FORMAT"),
+            ("user manual", "Manual.md"),
+            ("eff sharp", "F#"),
+            ("pine apple", "pineapple"),
+        ] {
+            s.mappings.push(mapping(spoken, replacement, None));
+        }
+        assert_eq!(recognition_hint(&s), "");
+        assert_eq!(
+            prepare("open the user manual", &s).text,
+            "open the Manual.md"
+        );
+        s.mappings.push(mapping("see pie", "seePie", None));
+        assert_eq!(recognition_hint(&s), "Vocabulary: seePie.");
+    }
+    #[test]
+    fn joining_keeps_mapped_punctuation_and_case_on_either_side() {
+        let mut s = Snapshot::default();
+        s.mappings.push(mapping("first", "the.", None));
+        s.mappings.push(mapping("title", "Title", None));
+        let mut raw = parts(&["Choose first", "we need help.", "Read the.", "title again."]);
+        let mut clean = parts(&["Choose the.", "We need help.", "Read the.", "Title again."]);
+        connect_parts(&mut raw, Some(&mut clean), &s);
+        assert_eq!(
+            clean.join(" "),
+            "Choose the. We need help. Read the Title again."
+        );
+    }
+    #[test]
+    fn joining_preserves_names_sentence_breaks_and_other_languages() {
+        let mut s = Snapshot::default();
+        let mut raw = parts(&[
+            "We should call.",
+            "Alice works here.",
+            "Do you know?",
+            "we should ask.",
+            "I have the.",
+            "API ready.",
+        ]);
+        let original = raw.clone();
+        connect_parts(&mut raw, None, &s);
+        assert_eq!(raw, original);
+        for language in ["de", "auto"] {
+            s.language = language.into();
+            let mut raw = parts(&["See if.", "We can."]);
+            connect_parts(&mut raw, None, &s);
+            assert_eq!(raw.join(" "), "See if. We can.");
+        }
+    }
+    #[test]
+    fn a_cleaner_cannot_break_a_continuation_by_adding_a_period() {
+        let mut raw = parts(&["We can catch", "the next train."]);
+        let mut cleaned = parts(&["We can catch.", "The next train."]);
+        connect_parts(&mut raw, Some(&mut cleaned), &Snapshot::default());
+        assert_eq!(cleaned.join(" "), "We can catch the next train.");
+    }
+    #[test]
+    fn joining_leaves_quoted_and_indexed_words_and_complete_sentences_alone() {
+        let mut raw = parts(&[
+            "Compare the.",
+            "We are ready.",
+            "The key is \"if.\"",
+            "It works.",
+        ]);
+        let mut cleaned = raw.clone();
+        let snapshot = indexed(&["We"]);
+        connect_parts(&mut raw, Some(&mut cleaned), &snapshot);
+        assert_eq!(
+            raw.join(" "),
+            "Compare the We are ready. The key is \"if.\" It works."
+        );
+        assert_eq!(cleaned, raw);
     }
 }

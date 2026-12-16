@@ -107,7 +107,7 @@ fn main() {
             if let Some(range) = chunker.tail(&samples) {
                 transcriber.push_tail(samples[range].to_vec(), reuse);
             }
-            let done = transcriber.finish().unwrap();
+            let done = transcriber.finish_for(&snapshot).unwrap();
             let recognized = stopped.elapsed();
             let cleaned = inference::enhanced(CleanupRequest {
                 workers: &workers,
@@ -189,7 +189,7 @@ fn main() {
         if let Some(range) = chunker.tail(&samples) {
             transcriber.push_tail(samples[range].to_vec(), reuse);
         }
-        let done = transcriber.finish().unwrap();
+        let done = transcriber.finish_for(&snapshot).unwrap();
         let (waited, recognized) = (stopped.elapsed(), done.recognized_at - stopped);
         let chunked = done.cleaned.clone().unwrap();
         let model_time_of_tail = inference::cleanup_model_time(&worker);
