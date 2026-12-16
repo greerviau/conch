@@ -1395,6 +1395,10 @@ fn a_yes_does_not_count_after_another_text_takes_the_place_of_one() {
             "The whole price of everything in this order is $45",
             "The whole price of everything in this order is $450",
         ),
+        (
+            "Send this private message to Maya",
+            "Send this private message to Maya and Noah",
+        ),
     ] {
         let mut session = session(vec![vec![SEND, DONE], vec![DONE]]);
         *session.fake.clock.locked() = Some(1);
@@ -1411,7 +1415,7 @@ fn a_yes_does_not_count_after_another_text_takes_the_place_of_one() {
 #[test]
 fn a_yes_counts_while_a_long_text_is_still_being_written() {
     let mut session = session(vec![vec![SEND, DONE]]);
-    let text = "I read the four files and the cause is the counter";
+    let text = "I read the four files and the cause is the counter, which starts again at zero for each of them";
     *session.fake.text.locked() = text.into();
     let task = session.start("send it");
     let question = session.question();
@@ -1512,7 +1516,9 @@ fn a_text_that_moved_while_it_changed_is_still_a_change() {
         ("Table at 7:00", "Table at 8:00", false),
         ("Total $45", "Total $45", true),
         ("Read the four files", "Wrote the summary of it", true),
-        ("10:41", "10:42", true),
+        ("Maya", "Noah", false),
+        ("45", "450", false),
+        ("7:00 PM", "8:00 PM", false),
     ] {
         let view = |text: &str, y: f64| {
             let row = safety::Row {
@@ -1584,6 +1590,8 @@ fn one_of_several_equal_buttons_is_the_one_next_to_the_same_text() {
     // It is gone, and another one has its place and number.
     assert_eq!(found(&view(&["Lunch", "Rent", "Taxes"])), None);
     assert_eq!(found(&view(&["One", "Two", "Three"])), None);
+    // The one before it has the same lines after it now.
+    assert_eq!(found(&view(&["Lunch", "Rent"])), None);
 }
 #[test]
 fn a_text_is_replaced_in_its_place_however_it_is_aligned() {
@@ -1616,5 +1624,5 @@ fn a_text_is_replaced_in_its_place_however_it_is_aligned() {
     for x in [200.0, 190.0, 195.0] {
         assert!(!before.holds(&print("$450", x, 40.0), Some(0)), "{x}");
     }
-    assert!(before.holds(&print("Delivered", 400.0, 90.0), Some(0)));
+    assert!(before.holds(&print("Your parcel was delivered", 400.0, 90.0), Some(0)));
 }

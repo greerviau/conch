@@ -241,8 +241,19 @@ fn plain_name(name: &str) -> String {
 /// Whether the user's rule for `name` is for `app`: the same name, or a version of it, such as
 /// "T3 Code (Beta)" for "T3 Code". "Mail Assistant" is another app than "Mail".
 fn covers(name: &str, app: &str) -> bool {
-    const VERSIONS: [&str; 9] = [
-        "alpha", "beta", "canary", "dev", "insider", "insiders", "nightly", "preview", "-",
+    const VERSIONS: [&str; 12] = [
+        "alpha",
+        "beta",
+        "canary",
+        "dev",
+        "developer",
+        "edition",
+        "insider",
+        "insiders",
+        "nightly",
+        "preview",
+        "technology",
+        "-",
     ];
     let (name, app) = (plain_name(name), plain_name(app));
     let Some(rest) = app.strip_prefix(&name).filter(|_| !name.is_empty()) else {
@@ -250,7 +261,8 @@ fn covers(name: &str, app: &str) -> bool {
     };
     let version = |word: &str| {
         let word = word.trim_matches(['(', ')']);
-        VERSIONS.contains(&word) || word.starts_with(|c: char| c.is_ascii_digit())
+        let number = word.chars().all(|c| c.is_ascii_digit() || c == '.');
+        VERSIONS.contains(&word) || !word.is_empty() && number
     };
     rest.is_empty() || rest.starts_with(' ') && rest.split_whitespace().all(version)
 }
@@ -497,18 +509,21 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
         .filter(|risk| !matches!(*risk, "" | "none"));
     if kind == "open" {
         if let Some(url) = action["url"].as_str() {
-            let Ok(url) = tauri::Url::parse(url) else {
+            let Some(url) = tauri::Url::parse(url)
+                .ok()
+                .filter(|_| !url.contains(char::is_control))
+            else {
                 return Refuse("that is not a web address".into());
             };
-            // The rule of the app that opens it counts. An unknown one could have a strict rule.
-            let opener = scene.opener.as_deref();
-            let access = opener.map_or(rules.access.max(Access::Every), |app| rules.access(app));
+            // The rule of the app that opens it counts.
+            let Some(opener) = scene.opener.as_deref() else {
+                return Refuse("Conch cannot tell which app would open this address".into());
+            };
+            let access = rules.access(opener);
             let page = matches!(url.scheme(), "https" | "http");
             let plain = plain_link(&url, scene.request);
             return match (access, risk) {
-                (Access::Blocked, _) => Refuse(off_limits(
-                    opener.unwrap_or("The app that opens this address"),
-                )),
+                (Access::Blocked, _) => Refuse(off_limits(opener)),
                 (Access::Free, _) if page => Allow,
                 (_, Some(risk)) => Ask(risk.into()),
                 (Access::Free | Access::Sensitive, None) if plain => Allow,
@@ -602,12 +617,10 @@ fn sensitive(action: &Value, scene: &Scene, kind: &str, risk: Option<&str>) -> V
             let word = word.or_else(|| letting(&row.label).or_else(|| letting(&row.identifier)));
             // A long label on a list row is content, such as an email subject. A choice that an
             // assistant offers can be as long, and it begins with what it allows.
+            let begins = |words: &Regex| words.find(&row.label).is_some_and(|w| w.start() == 0);
             let content = matches!(row.role.as_str(), "AXRow" | "AXCell")
                 && row.label.split_whitespace().count() > 4
-                && !(agent
-                    && word
-                        .as_ref()
-                        .is_some_and(|w| row.label.to_lowercase().starts_with(w)));
+                && !(agent && (begins(&WORDS) || begins(&LETTING)));
             word.filter(|_| !content).map_or(Allow, Ask)
         }
         "menu" => {
@@ -1005,6 +1018,8 @@ mod tests {
         let press = json!({"do":"press"});
         let option = row("AXRow", "Yes, and don't ask again for this command");
         assert!(asks(press.clone(), Some(&option), app));
+        let option = row("AXRow", "Yes, allow this command every time");
+        assert!(asks(press.clone(), Some(&option), app));
         let thread = row("AXRow", "Fix the build that stops after every retry");
         assert!(!asks(press, Some(&thread), app));
     }
@@ -1017,6 +1032,9 @@ mod tests {
             (" Mail ", "Mail", true),
             ("Mail", "Mail Assistant", false),
             ("Mail", "Mailplane", false),
+            ("Mail", "Mail 2FA", false),
+            ("Firefox", "Firefox Developer Edition", true),
+            ("Safari", "Safari Technology Preview", true),
             ("Pixelmator", "Pixelmator Pro", false),
             ("T3 Code", "T3 Code (Beta)", true),
             ("Pages", "Pages 14.2", true),
@@ -1054,10 +1072,13 @@ mod tests {
         // The others decide nothing for it.
         let strict = rules(Access::Every, &[("Safari", Access::Sensitive)]);
         assert_eq!(open(home, Some("Safari"), &strict), Verdict::Allow);
+        // Nothing tells whether the one that gets it is blocked.
         assert!(matches!(
             open(home, None, &Rules::default()),
-            Verdict::Ask(_)
+            Verdict::Refuse(_)
         ));
+        let hidden = open("https://example.com/\0", Some("Safari"), &Rules::default());
+        assert!(matches!(hidden, Verdict::Refuse(_)));
         // An address of another kind can start something in its app.
         let settings = "x-apple.systempreferences:com.apple.preference.security";
         let free = rules(Access::Sensitive, &[("System Settings", Access::Free)]);

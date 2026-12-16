@@ -964,6 +964,24 @@ fn a_yes_from_before_the_question_never_counts_however_slow_the_recognizer_is() 
         assert_eq!(room.answers(), [Act::Answer(7, true)], "{mode:?}");
     }
 }
+/// A quiet answer to something else keeps its time when louder talk follows.
+#[test]
+fn a_quiet_yes_from_before_the_question_is_not_dated_to_louder_talk_after_it() {
+    let quieter = |seconds| -> Vec<f32> { speech_for(seconds).iter().map(|s| s * 0.14).collect() };
+    for mode in [WAKE, OPEN] {
+        let mut room = approving(Approval::Phrase, mode, "");
+        room.slow = true;
+        room.hear([quiet(0.5), quieter(0.9), quiet(1.2)].concat());
+        assert_eq!(room.jobs.len(), 1, "{mode:?}");
+        room.ask(Some(7));
+        // A noisy room hides the quiet words afterwards.
+        let noise: Vec<f32> = speech_for(11.0).iter().map(|s| s * 0.7).collect();
+        room.hear([quiet(0.3), noise].concat());
+        room.drain("Yes, approve it.");
+        let acts = room.answers();
+        assert!(!acts.contains(&Act::Answer(7, true)), "{mode:?}");
+    }
+}
 /// Nobody answers a question sooner than they can have read it.
 #[test]
 fn a_yes_that_begins_as_the_question_appears_is_none() {

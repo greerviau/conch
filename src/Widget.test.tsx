@@ -385,6 +385,16 @@ it("keeps an answer while the user reads, types, or hears it", async () => {
   expect(calls("computer_clear")).toHaveLength(1);
 });
 
+it("clears an answer after the button that had the keyboard went away", async () => {
+  await start(asking);
+  vi.useFakeTimers();
+  linger = 15;
+  act(() => screen.getByRole("button", { name: "Allow once" }).focus());
+  tell({ ...EMPTY, state: "done", reply: "Sent." });
+  await pass(16);
+  expect(calls("computer_clear")).toHaveLength(1);
+});
+
 it("keeps the full field text in a keyboard scroll area apart from the approval and its warnings", async () => {
   const fields = [
     "To: robin@example.test",

@@ -1308,7 +1308,7 @@ fn around(view: &View, id: u32) -> Option<[Vec<String>; 2]> {
 }
 /// The element `shown` of the view `from` in the view `to`. An app that adds or removes others
 /// gives it another number, and another element its old one. Of several with one name it is the one
-/// that has the same lines before or after it.
+/// that has the same lines around it.
 fn again<'a>(shown: &safety::Row, from: &View, to: &'a View) -> Option<&'a safety::Row> {
     let same = |row: &&safety::Row| {
         row.role == shown.role && row.label == shown.label && row.identifier == shown.identifier
@@ -1319,12 +1319,13 @@ fn again<'a>(shown: &safety::Row, from: &View, to: &'a View) -> Option<&'a safet
         return Some(all[0]);
     }
     let was = around(from, shown.id)?;
+    // The line on each side has to be the same, and on one side a few more: after an element went
+    // away, the one before it is followed by the same lines.
     let next_to_it = |row: &&&safety::Row| {
         around(to, row.id).is_some_and(|is| {
-            let pairs = was.iter().zip(&is);
-            pairs
-                .into_iter()
-                .any(|(was, is)| !was.is_empty() && was == is)
+            was[0].last() == is[0].last()
+                && was[1].first() == is[1].first()
+                && (was[0] == is[0] || was[1] == is[1])
         })
     };
     let mut found = all.iter().filter(next_to_it);
@@ -1339,8 +1340,9 @@ fn again<'a>(shown: &safety::Row, from: &View, to: &'a View) -> Option<&'a safet
 }
 /// How far apart two elements can be in the same place, in points.
 const PLACE: f64 = 3.0;
-/// The shortest text that counts as the same one when words were added to its end.
-const GROWS: usize = 40;
+/// The shortest text that counts as the same one when words were added to its end. A shorter one
+/// can be a list of people.
+const GROWS: usize = 80;
 
 /// The seconds that the durations in `text` have together, the size of their smallest unit, and
 /// `text` without them.
@@ -1378,7 +1380,8 @@ fn went_on(old: &str, new: &str, passed: f64) -> bool {
     let (Some(start), true) = (old.strip_suffix('"'), old.starts_with("AXStaticText")) else {
         return false;
     };
-    start.chars().count() >= GROWS
+    let text = start.split_once('"').map_or("", |(_, text)| text);
+    text.chars().count() >= GROWS
         && new.starts_with(start)
         // More digits would make it another number.
         && !start.ends_with(|last: char| last.is_ascii_digit())
@@ -1386,8 +1389,10 @@ fn went_on(old: &str, new: &str, passed: f64) -> bool {
 
 /// How often a window that changed is read again before a yes is lost.
 const LOOKS: usize = 3;
-/// The most words of a text that says one thing, such as a name or a price.
+/// The most words of a text that says one thing, such as a name or a price, and of one that says it
+/// without any word that stays.
 const FEW: usize = 6;
+const BARE: usize = 2;
 /// Whether `new` says the same as `old` about something else: another number, or another name.
 fn alike(old: &str, new: &str) -> bool {
     static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap());
@@ -1395,8 +1400,6 @@ fn alike(old: &str, new: &str) -> bool {
         return false;
     };
     let numbered = |text: &str| NUMBER.replace_all(text, "#").into_owned();
-    // A time alone is the time of something else, such as another message.
-    let names = old.contains(|c: char| c.is_alphabetic() || "$\u{20ac}\u{a3}\u{a5}".contains(c));
     let words = |text: &str| -> Vec<String> {
         let words = text.split(|c: char| !c.is_alphanumeric());
         let words = words.filter(|word| !word.is_empty());
@@ -1406,7 +1409,7 @@ fn alike(old: &str, new: &str) -> bool {
     let most = before.len().max(after.len());
     let shared = before.iter().filter(|word| after.contains(word)).count();
     let few = most <= FEW && shared > 0 && 2 * shared >= most;
-    kind == other && names && (numbered(old) == numbered(new) || few)
+    kind == other && (numbered(old) == numbered(new) || few || most <= BARE)
 }
 
 /// How many lines that both have come before each line of `old`, and before each line of `new`.

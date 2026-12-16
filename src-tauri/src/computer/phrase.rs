@@ -260,8 +260,17 @@ fn all(text: &str) -> Vec<Word> {
         [first, rest @ ..] if rest.iter().all(|word| word == first) => first.clone(),
         _ => said.join(" "),
     };
+    let yes = past(&said, &YES).is_some();
+    let asks = text.contains('?') && !yes || ASKING.iter().any(|words| said.contains(words));
+    if !asks && sure(&said) {
+        return vec![Word::Sure];
+    }
     if let Some(word) = single(&said).or_else(|| single(bare(&said))) {
-        return vec![word];
+        return if asks && word == Word::Yes {
+            vec![]
+        } else {
+            vec![word]
+        };
     }
     let parts = bare(&said)
         .replace(" and then ", " and ")
@@ -293,26 +302,56 @@ const SHORT: usize = 3;
 const UNCLEAR: f32 = 0.35;
 /// Whether `text` was most likely a yes that the recognizer got wrong. It allows nothing.
 pub fn unclear(text: &str) -> bool {
-    let words: Vec<_> = words(text).into_iter().map(|(_, word)| word).collect();
-    let lower: Vec<_> = words.iter().map(|word| word.to_lowercase()).collect();
-    let yes = lower.first().is_some_and(|word| YES.contains(&&**word))
-        || lower.iter().any(|word| word.starts_with("approv"));
+    let words: Vec<_> = words(text)
+        .into_iter()
+        .map(|(_, w)| w.to_lowercase())
+        .collect();
+    let Some(first) = words.first().map(|word| &**word) else {
+        return false;
+    };
+    let approves = |word: &str| word.starts_with("approv");
+    let begins = YES.contains(&first)
+        || approves(first)
+        || MISHEARD.contains(&first) && words.iter().any(|word| approves(word));
     let heard: Vec<char> = words.iter().flat_map(|word| sounds(word)).collect();
     let close = |wanted: &str| {
         let wanted: Vec<char> = wanted.split(' ').flat_map(sounds).collect();
         distance(&wanted, &heard) <= UNCLEAR * wanted.len() as f32
     };
-    yes && words.len() <= SHORT || ["yes approve it", "approve it"].into_iter().any(close)
+    let other = ["improve", "remove"].contains(&first);
+    begins && words.len() <= SHORT
+        || !other && ["yes approve it", "approve it"].into_iter().any(close)
 }
 const YES: [&str; 3] = ["yes", "yeah", "yep"];
 /// What recognizers write for a yes whose start they lost.
 const CUT: [&str; 3] = ["s", "es", "us"];
-/// What they also write for it, which counts only before an approval.
-const CUT_APPROVAL: [&str; 4] = ["as", "is", "best", "this"];
-/// The forms in which they write "approve".
-const APPROVE: [&str; 5] = ["approve", "approved", "approves", "approval", "approving"];
-/// What they write for it after a yes, where it means nothing else.
-const PROOF: [&str; 4] = ["the proof", "a proof", "the prove", "prove it"];
+/// What they also write for it. It can be a part of other talk, so it is only unclear.
+const MISHEARD: [&str; 6] = ["as", "is", "best", "this", "that's", "the"];
+/// The forms in which they write "approve", and what they write for it, after a yes.
+const APPROVE: [&str; 6] = [
+    "approve",
+    "approved",
+    "approves",
+    "approval",
+    "approving",
+    "the prove",
+];
+/// What people put around a yes. "Can you" is missing, because it makes a question of it.
+const POLITE: [&str; 11] = [
+    "please",
+    "okay",
+    "ok",
+    "just",
+    "go ahead and",
+    "right now",
+    "now",
+    "thanks",
+    "thank you",
+    "conch",
+    "you can",
+];
+/// What makes a question of what follows.
+const ASKING: [&str; 4] = ["can you ", "could you ", "would you ", "will you "];
 const DO: [&str; 13] = [
     "allow",
     "allowed",
@@ -342,8 +381,7 @@ fn past<'a>(said: &'a str, options: &[&str]) -> Option<&'a str> {
 /// "Approve it" needs no yes. Every word has to be a known one, because a comparison by sound would
 /// take "yes, don't" for "yes, do it".
 fn sure(said: &str) -> bool {
-    let approves = |rest: &str| rest.starts_with("approv");
-    let cut = past(said, &CUT).or_else(|| past(said, &CUT_APPROVAL).filter(|rest| approves(rest)));
+    let cut = past(said, &CUT);
     let (mut yes, mut rest) = (cut.is_some(), cut.unwrap_or(said));
     let (mut done, mut approved) = (false, false);
     while !rest.is_empty() {
@@ -351,19 +389,26 @@ fn sure(said: &str) -> bool {
         rest = if let Some(rest) = past(rest, &YES) {
             yes = true;
             rest
-        } else if let Some(rest) = past(rest, &APPROVE) {
+        } else if let Some(after) = past(rest, &APPROVE) {
+            // Without a yes, the other forms tell about an approval: "I approved it".
+            let bare = past(rest, &["approve"]).is_some()
+                || rest == "approved"
+                || rest.starts_with("approved ") && it(after) == after;
+            if !yes && !bare {
+                return false;
+            }
             approved = true;
-            it(rest)
-        } else if let Some(rest) = past(rest, &PROOF).filter(|_| yes) {
-            done = true;
-            it(rest)
+            it(after)
         } else if let Some(rest) = past(rest, &DO_IT) {
             done = true;
             rest
-        } else if let Some(rest) = past(rest, &["i"]).filter(|rest| approves(rest)) {
+        } else if let Some(rest) = past(rest, &["i"]).filter(|r| past(r, &["approve"]).is_some()) {
             rest
-        } else if let Some(rest) = past(rest, &BEFORE).or_else(|| past(rest, &AFTER)) {
-            rest
+        } else if let Some(after) = past(rest, &POLITE) {
+            if rest.starts_with("you ") && !yes {
+                return false;
+            }
+            after
         } else if let Some(rest) = past(rest, &DO) {
             done = true;
             it(rest)
@@ -374,9 +419,6 @@ fn sure(said: &str) -> bool {
     approved || yes && done
 }
 fn single(said: &str) -> Option<Word> {
-    if sure(said) {
-        return Some(Word::Sure);
-    }
     Some(match said {
         "stop" | "stop it" | "stop that" | "stop talking" | "stop working" | "stop everything"
         | "stop what you're doing" | "stop the task" | "be quiet" | "cancel" | "cancel that"
@@ -548,15 +590,25 @@ mod tests {
             ("Who approved it?", None),
             // What recognizers wrote for "yes, approve it" and "yes, approve" in several voices.
             ("Yes, approval.", Some(Word::Sure)),
-            ("Approval.", Some(Word::Sure)),
             ("Yes, approving.", Some(Word::Sure)),
             ("Yes, the prove-", Some(Word::Sure)),
-            ("Yes, the proof.", Some(Word::Sure)),
-            ("as approve it.", Some(Word::Sure)),
-            ("is approved.", Some(Word::Sure)),
-            ("best, approve it.", Some(Word::Sure)),
-            ("This. Approved.", Some(Word::Sure)),
-            ("This proof", None),
+            // Talk about an approval is none.
+            ("I approved it.", None),
+            ("Approved it.", None),
+            ("Can you approve this?", None),
+            ("Could you approve it", None),
+            ("You can approve it", None),
+            ("Approve it?", None),
+            // A yes can end like a question.
+            ("Yes, approve it?", Some(Word::Sure)),
+            ("Can you send it?", None),
+            ("Send it?", None),
+            ("This approval", None),
+            ("Is approved.", None),
+            ("Approval.", None),
+            ("Yes, prove it", None),
+            ("Yes, the proof.", None),
+            ("Yes, you approved it", None),
             // The user says it again when nothing seems to happen.
             ("Yes, approve it. Yes, approve it.", Some(Word::Sure)),
             ("Yes. Yes, approve it, please.", Some(Word::Sure)),
@@ -597,6 +649,13 @@ mod tests {
             "Yes, I'll prove it.",
             "Yes, a pro vit",
             "That's approval.",
+            "Approval.",
+            "as approve it.",
+            "is approved.",
+            "best, approve it.",
+            "This. Approved.",
+            "Yes, the proof.",
+            "Approve it?",
             "Yes, don't",
         ] {
             assert!(unclear(text), "{text}");
@@ -607,6 +666,9 @@ mod tests {
             "Yes, but write it to Noah.",
             "Open Mail.",
             "Remove it.",
+            "Improve it.",
+            "Show approvals.",
+            "Open the approvals.",
             "Scroll down a bit.",
             "Yes, but send it later.",
             "Make it shorter.",

@@ -372,6 +372,10 @@ export function Widget() {
       window.clearTimeout(timer);
     };
   }, [unread, board]);
+  // A button that goes away with the keyboard tells nobody.
+  useEffect(() => {
+    setReading(document.activeElement?.closest(".widget-body") != null);
+  }, [board]);
   // The window has no size of its own; it takes the height of the page.
   useLayoutEffect(() => {
     const next = root.current?.offsetHeight ?? 0;

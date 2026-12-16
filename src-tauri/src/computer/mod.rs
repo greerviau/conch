@@ -739,7 +739,14 @@ fn own_widget(app: &AppHandle, own: Own) -> Result<(), String> {
         Own::Mute => computer.note(Note::Mute),
         Own::Off => computer.note(Note::Hidden),
         Own::Close => {
-            computer.closed.store(true, SeqCst);
+            {
+                // A request that came meanwhile keeps its widget.
+                let _board = computer.board.locked();
+                if !computer.control.current(computer.running.load(SeqCst)) {
+                    return Err("another request came".into());
+                }
+                computer.closed.store(true, SeqCst);
+            }
             hide(app);
         }
     }

@@ -222,17 +222,21 @@ impl Heard {
     fn tail(&self, at: usize) -> (u64, &[f32]) {
         (self.since + at as u64, &self.audio[at..])
     }
-    /// When the first speech after `from` began.
-    fn began(&self, from: usize) -> u64 {
-        let from = from / FRAME;
+    /// When the first speech between `from` and `to` began. Louder talk later does not hide it.
+    fn began(&self, from: usize, to: usize) -> u64 {
+        let levels = &self.levels[..(to / FRAME).min(self.levels.len())];
+        let from = (from / FRAME).min(levels.len());
         let begins = |threshold: f32| {
-            let mut loud = (from..self.levels.len()).filter(|i| self.levels[*i] >= threshold);
+            let mut loud = (from..levels.len()).filter(|i| levels[*i] >= threshold);
             loud.find(|start| {
-                let next = self.levels[*start..].iter().take(2 * SPEECH);
+                let next = levels[*start..].iter().take(2 * SPEECH);
                 next.filter(|level| **level >= threshold).count() >= SPEECH
             })
         };
-        let frame = threshold(&self.levels).and_then(begins).unwrap_or(from);
+        let first = settle_threshold(&levels[from..levels.len().min(from + WINDOW)]);
+        let least = first.into_iter().chain(threshold(levels));
+        let least = least.min_by(f32::total_cmp);
+        let frame = least.and_then(begins).unwrap_or(from);
         self.since + (frame * FRAME) as u64
     }
     /// The frames of speech between `from` and `to`, in samples, and the samples of silence
@@ -265,9 +269,11 @@ impl Heard {
         None
     }
 }
+/// The frames that tell the noise of the room.
+const WINDOW: usize = 500;
 /// The level that separates speech from silence. Old audio says nothing about the noise now.
 fn threshold(levels: &[f32]) -> Option<f32> {
-    settle_threshold(&levels[levels.len().saturating_sub(500)..])
+    settle_threshold(&levels[levels.len().saturating_sub(WINDOW)..])
 }
 
 /// A recognition of a request that runs.
@@ -341,6 +347,10 @@ impl Talk {
         let length = self.heard.audio.len();
         self.gap.map_or(length, |gap| gap.min(length))
     }
+    /// When the user began to speak.
+    fn began(&self) -> u64 {
+        self.heard.began(self.idle, self.end())
+    }
     /// The frames of speech that were not recognized yet, and the silence after them.
     fn fresh(&self) -> (usize, usize) {
         let covered = self.latest.as_ref().map_or(self.open, |(_, to)| *to);
@@ -391,8 +401,9 @@ struct Air {
     start: Option<usize>,
     /// How many of `CHECKS` were made.
     checks: usize,
-    /// The number of the running recognition, and whether it covers the whole stretch.
-    pending: Option<(u64, bool)>,
+    /// The number of the running recognition, whether it covers the whole stretch, and when that
+    /// began.
+    pending: Option<(u64, bool, u64)>,
 }
 impl Air {
     fn new(since: u64) -> Self {
@@ -488,10 +499,9 @@ impl Voice {
     fn waits(&self) -> bool {
         self.options.wake || self.muted || self.answering()
     }
-    /// The question that the first speech in `heard` after `from` can answer: the one that was open
-    /// when it began. Recognizing can take until long after the next question.
-    fn question(&self, heard: &Heard, from: usize) -> Option<u64> {
-        let began = heard.began(from);
+    /// The question that speech which began at this time can answer: the one that was open then.
+    /// Recognizing can take until long after the next question.
+    fn question(&self, began: u64) -> Option<u64> {
         let mut earlier = self.questions.iter().rev();
         earlier.find(|(since, _)| since + READ <= began)?.1
     }
@@ -500,7 +510,7 @@ impl Voice {
     fn own(&self, talk: &Talk, words: &str) -> Option<Word> {
         let word = phrase::word(words)?;
         let answer = matches!(word, Word::Yes | Word::Sure | Word::No);
-        (!answer || self.question(&talk.heard, talk.idle).is_some()).then_some(word)
+        (!answer || self.question(talk.began()).is_some()).then_some(word)
     }
     /// What a spoken yes does to `question`.
     fn agree(&mut self, word: Word, question: u64) -> Option<Act> {
@@ -920,7 +930,7 @@ impl Voice {
             }
             air.checks += 1;
             self.numbers += 1;
-            air.pending = Some((self.numbers, ended));
+            air.pending = Some((self.numbers, ended, air.heard.began(start, seen)));
             return vec![Act::Recognize(Job {
                 number: self.numbers,
                 wake: true,
@@ -1134,11 +1144,11 @@ impl Voice {
     pub fn recognized(&mut self, number: u64, text: Result<Text, String>) -> Vec<Act> {
         match &mut self.mind {
             Mind::Waiting(air) => {
-                let Some((_, ended)) = air.pending.take_if(|(pending, _)| *pending == number)
+                let Some((_, ended, began)) = air.pending.take_if(|pending| pending.0 == number)
                 else {
                     return vec![];
                 };
-                self.overheard(&text.unwrap_or_default(), ended)
+                self.overheard(&text.unwrap_or_default(), ended, self.question(began))
             }
             Mind::Talking(talk) => {
                 let Some(pending) = talk.pending.take_if(|pending| pending.number == number) else {
@@ -1162,12 +1172,13 @@ impl Voice {
             Mind::Off => vec![],
         }
     }
-    fn overheard(&mut self, text: &Text, ended: bool) -> Vec<Act> {
+    /// Acts on what was said while Conch waits for a wake word. `asking` is the question that it
+    /// can answer.
+    fn overheard(&mut self, text: &Text, ended: bool, asking: Option<u64>) -> Vec<Act> {
         let Mind::Waiting(air) = &self.mind else {
             return vec![];
         };
         let start = air.start.unwrap_or_default() * FRAME;
-        let asking = self.question(&air.heard, start);
         let phrases = &self.options.phrases;
         let woken = phrase::woken(&text.words, phrases, self.options.sensitivity).is_some();
         if text.woken.is_some() || woken {
@@ -1224,7 +1235,7 @@ impl Voice {
         let Mind::Talking(talk) = &self.mind else {
             return vec![];
         };
-        let (by, asking) = (talk.by, self.question(&talk.heard, talk.idle));
+        let (by, asking) = (talk.by, self.question(talk.began()));
         let (words, woken) = self.request(talk);
         let verdict = talk.verdict(&words).flatten();
         let others = self.meant(talk, &words, woken) == Some(false);
