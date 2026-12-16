@@ -49,6 +49,8 @@ pub struct Fake {
     pub urls: Arc<Mutex<Vec<String>>>,
     /// What starts when a window is read next, such as a dictation.
     pub start: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    /// What was done with windows and the mouse.
+    pub acts: Arc<Mutex<Vec<String>>>,
     reads: u32,
 }
 
@@ -264,6 +266,39 @@ impl Desktop for Fake {
         _: &dyn Fn() -> bool,
     ) -> Result<String, String> {
         Ok("sent, not confirmed".into())
+    }
+    fn double(&mut self, token: &str) -> Result<String, String> {
+        self.acts.lock().unwrap().push(format!("double {token}"));
+        Ok("ok".into())
+    }
+    fn context(&mut self, token: &str) -> Result<String, String> {
+        self.acts.lock().unwrap().push(format!("context {token}"));
+        Ok("ok".into())
+    }
+    fn drag(&mut self, _: &Window, from: (f64, f64), to: (f64, f64)) -> Result<String, String> {
+        let drag = format!("drag {},{} to {},{}", from.0, from.1, to.0, to.1);
+        self.acts.lock().unwrap().push(drag);
+        Ok("ok".into())
+    }
+    fn place(&mut self, window: &Window, to: &Frame) -> Result<String, String> {
+        let place = format!(
+            "place {} at {:.0},{:.0} {:.0}x{:.0}",
+            window.id, to.x, to.y, to.width, to.height
+        );
+        self.acts.lock().unwrap().push(place);
+        Ok("ok".into())
+    }
+    fn screens(&mut self) -> Vec<Frame> {
+        let screen = |x, y, width, height| Frame {
+            x,
+            y,
+            width,
+            height,
+        };
+        vec![
+            screen(0.0, 25.0, 1000.0, 800.0),
+            screen(1000.0, 0.0, 500.0, 400.0),
+        ]
     }
     fn media(&mut self, action: &str) -> Result<String, String> {
         self.media.lock().unwrap().push(action.into());

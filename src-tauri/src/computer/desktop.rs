@@ -54,6 +54,16 @@ pub trait Desktop: Send {
     /// The app that opens `url`, or nothing when macOS does not tell.
     fn opener(&mut self, url: &str) -> Option<String>;
     fn press(&mut self, token: &str) -> Result<String, String>;
+    fn double(&mut self, token: &str) -> Result<String, String>;
+    /// Opens the menu that a click with the right button opens.
+    fn context(&mut self, token: &str) -> Result<String, String>;
+    /// Drags from one place on the screen to another, both in `window`.
+    fn drag(&mut self, window: &Window, from: (f64, f64), to: (f64, f64))
+    -> Result<String, String>;
+    /// Moves a window and gives it another size.
+    fn place(&mut self, window: &Window, to: &Frame) -> Result<String, String>;
+    /// The part of each screen that windows can use, the main one first.
+    fn screens(&mut self) -> Vec<Frame>;
     /// Types at the cursor of an element. Input can need preparation, such as a second attempt
     /// or the keyboard, and `go` says whether it may still be sent after that.
     fn type_text(
@@ -436,6 +446,49 @@ impl Desktop for Cua {
     fn press(&mut self, token: &str) -> Result<String, String> {
         self.act("click", json!({"element_token":token}))
     }
+    fn double(&mut self, token: &str) -> Result<String, String> {
+        self.act("double_click", json!({"element_token":token}))
+    }
+    fn context(&mut self, token: &str) -> Result<String, String> {
+        self.act("right_click", json!({"element_token":token}))
+    }
+    fn drag(
+        &mut self,
+        window: &Window,
+        from: (f64, f64),
+        to: (f64, f64),
+    ) -> Result<String, String> {
+        // The driver counts in the pixels of its last picture of the window.
+        let reader = "conch-check";
+        let picture = self.view(window, true, reader)?;
+        let bounds = &picture.bounds;
+        if picture.size.0 <= 0.0 || bounds.width <= 0.0 {
+            return Err("the window has no picture to drag in".into());
+        }
+        let scale = picture.size.0 / bounds.width;
+        let pixel = |at: (f64, f64)| ((at.0 - bounds.x) * scale, (at.1 - bounds.y) * scale);
+        let (from, to) = (pixel(from), pixel(to));
+        self.act(
+            "drag",
+            json!({
+                "pid": window.pid, "window_id": window.id, "session": reader,
+                "from_x": from.0, "from_y": from.1, "to_x": to.0, "to_y": to.1,
+            }),
+        )
+    }
+    fn place(&mut self, window: &Window, to: &Frame) -> Result<String, String> {
+        let [x, y, width, height] = [to.x, to.y, to.width, to.height].map(f64::round);
+        self.act(
+            "set_window_frame",
+            json!({
+                "pid": window.pid, "window_id": window.id,
+                "x": x, "y": y, "width": width, "height": height,
+            }),
+        )
+    }
+    fn screens(&mut self) -> Vec<Frame> {
+        native::screens()
+    }
     fn type_text(
         &mut self,
         window: &Window,
@@ -533,7 +586,9 @@ fn media(action: &str, playing: Option<bool>, press: impl Fn(i32)) -> Result<Str
 }
 #[cfg(target_os = "macos")]
 mod native {
+    use super::Frame;
     unsafe extern "C" {
+        fn conch_screens(values: *mut f64, most: i32) -> i32;
         fn conch_media_key(key: i32);
         fn conch_media_players(names: *mut std::ffi::c_char, size: usize) -> bool;
         fn conch_url_app(
@@ -541,6 +596,18 @@ mod native {
             name: *mut std::ffi::c_char,
             size: usize,
         ) -> bool;
+    }
+    pub fn screens() -> Vec<Frame> {
+        let mut values = [0.0; 4 * 8];
+        let count = unsafe { conch_screens(values.as_mut_ptr(), 8) };
+        let screens = values.chunks_exact(4).take(count.max(0) as usize);
+        let screens = screens.map(|screen| Frame {
+            x: screen[0],
+            y: screen[1],
+            width: screen[2],
+            height: screen[3],
+        });
+        screens.collect()
     }
     pub fn opener(url: &str) -> Option<String> {
         let url = std::ffi::CString::new(url).ok()?;
@@ -567,6 +634,9 @@ mod native {
 }
 #[cfg(not(target_os = "macos"))]
 mod native {
+    pub fn screens() -> Vec<super::Frame> {
+        vec![]
+    }
     pub fn media_key(_: i32) {}
     pub fn opener(_: &str) -> Option<String> {
         None
@@ -678,6 +748,31 @@ echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
             link: Some(link),
             keyboard: None,
         }
+    }
+    /// The driver counts places in the pixels of the last picture, which can be smaller or, on a
+    /// Retina display, larger than the window.
+    #[cfg(unix)]
+    #[test]
+    fn a_drag_is_sent_in_the_pixels_of_a_new_picture() {
+        let picture = r#"{"screenshot_width":150,"screenshot_height":100,"window_bounds":{"x":6,"y":2,"width":300,"height":200}}"#;
+        let body = format!(
+            r#"case "$line" in *get_window_state*) found='{picture}';; *) found='{{}}';; esac
+echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut cua = made_up(dir.path(), &body);
+        let window = Window {
+            id: 7,
+            pid: 1,
+            ..Window::default()
+        };
+        cua.drag(&window, (26.0, 42.0), (206.0, 102.0)).unwrap();
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        let sent: Value = serde_json::from_str(calls.lines().last().unwrap()).unwrap();
+        let sent = &sent["params"]["arguments"];
+        let places = ["from_x", "from_y", "to_x", "to_y"].map(|name| sent[name].as_f64());
+        assert_eq!(places, [10.0, 20.0, 100.0, 50.0].map(Some));
+        assert_eq!((&sent["pid"], &sent["window_id"]), (&json!(1), &json!(7)));
     }
     #[cfg(unix)]
     #[test]

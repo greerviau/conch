@@ -219,11 +219,17 @@ fn a_new_message_interrupts_and_says_what_was_done() {
 
 #[test]
 fn typing_or_speaking_to_the_widget_or_dictating_pauses_the_task() {
-    for phase in [Phase::Typing, Phase::Speaking, Phase::Dictating] {
+    for phase in [
+        Phase::Typing,
+        Phase::Speaking,
+        Phase::Dictating,
+        Phase::Mouse,
+    ] {
         let mut session = session(vec![vec![LONG, DONE]]);
         let hold = |yes| match phase {
             Phase::Typing => session.control.drafting(yes),
             Phase::Speaking => session.control.speaking(yes),
+            Phase::Mouse => session.control.mouse(yes),
             _ => session.dictating.store(yes, SeqCst),
         };
         hold(true);
@@ -236,6 +242,7 @@ fn typing_or_speaking_to_the_widget_or_dictating_pauses_the_task() {
         match phase {
             Phase::Typing => session.control.drafting(false),
             Phase::Speaking => session.control.speaking(false),
+            Phase::Mouse => session.control.mouse(false),
             _ => session.dictating.store(false, SeqCst),
         }
         task.join().unwrap();
@@ -510,6 +517,129 @@ fn dictating_after_the_yes_withdraws_it() {
     task.join().unwrap();
     assert_eq!(session.sent(), 0);
     assert!(session.heard(1).contains("turned to something else"));
+}
+
+/// The way to the button and back leads over the window.
+#[test]
+fn the_mouse_neither_withdraws_a_question_nor_the_yes() {
+    let mut session = session(vec![vec![SEND, DONE]]);
+    let control = session.control.clone();
+    session.when_running(move || control.mouse(true));
+    let task = session.start("send it");
+    let question = session.question();
+    session.control.mouse(true);
+    std::thread::sleep(Duration::from_millis(100));
+    session.control.answer(question.number, true);
+    let start = Instant::now();
+    while session.sent() == 0 {
+        assert!(start.elapsed() < Duration::from_secs(5), "the yes was lost");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    session.control.mouse(false);
+    task.join().unwrap();
+}
+#[test]
+fn an_action_is_off_when_the_user_takes_the_mouse() {
+    let mut session = session(vec![vec![LONG, DONE], vec![DONE]]);
+    let task = session.start("write it");
+    session.until_typed(12);
+    session.control.mouse(true);
+    session.phase(Phase::Mouse);
+    session.control.mouse(false);
+    task.join().unwrap();
+    assert!(!session.body().ends_with("eighteen"));
+    assert!(session.heard(1).contains("turned to something else"));
+}
+
+#[test]
+fn a_window_gets_its_part_of_the_screen() {
+    let mut session = session(vec![vec![
+        r#"{"do":"arrange","x":0.5,"y":0,"width":0.5,"height":1}"#,
+        r#"{"do":"arrange","window":2,"x":0,"width":0.5,"height":1}"#,
+        r#"{"do":"arrange","screen":2}"#,
+        DONE,
+    ]]);
+    session.start("put them side by side").join().unwrap();
+    // The first screen has 1000 by 800 points under a menu bar of 25, the second one 500 by 400
+    // to its right.
+    assert_eq!(
+        *session.fake.acts.locked(),
+        [
+            "place 1 at 500,25 500x800",
+            // What the action leaves out stays: the window begins at 100, 50.
+            "place 2 at 0,50 500x775",
+            "place 1 at 1050,12 400x300",
+        ]
+    );
+    // The model knows where the window is.
+    assert!(
+        session
+            .heard(0)
+            .contains("screen 1 of 2, x 0.10, y 0.03, width 0.80, height 0.75")
+    );
+}
+#[test]
+fn a_window_that_is_blocked_or_gone_is_not_moved() {
+    let mut session = session(vec![
+        vec![r#"{"do":"arrange","window":9,"x":0}"#],
+        vec![r#"{"do":"arrange","window":2,"x":0}"#],
+        vec![r#"{"do":"arrange","screen":3}"#],
+        vec![r#"{"do":"arrange","width":"wide"}"#],
+        vec![DONE],
+    ]);
+    session.rules.locked().apps = vec![AppRule {
+        name: "Safari".into(),
+        access: Access::Blocked,
+    }];
+    session.start("move it").join().unwrap();
+    assert_eq!(*session.fake.acts.locked(), [""; 0]);
+    assert!(session.heard(1).contains("no such window"));
+    assert!(session.heard(2).contains("no such window"));
+    assert!(session.heard(3).contains("no such screen"));
+    assert!(session.heard(4).contains("say where"));
+}
+#[test]
+fn an_element_is_double_clicked_gets_its_menu_and_is_dragged() {
+    let mut session = session(vec![
+        vec![
+            r#"{"do":"double","id":2}"#,
+            r#"{"do":"context","id":2}"#,
+            SEND,
+        ],
+        vec![r#"{"do":"drag","id":2,"to":0}"#, DONE],
+    ]);
+    session.start("do it").join().unwrap();
+    let acts = session.fake.acts.locked().clone();
+    // The menu ends the turn, so the next view shows it.
+    assert_eq!(session.sent(), 0);
+    assert!(
+        acts[0].starts_with("double ") && acts[0].ends_with(":2"),
+        "{acts:?}"
+    );
+    assert!(
+        acts[1].starts_with("context ") && acts[1].ends_with(":2"),
+        "{acts:?}"
+    );
+    // From the middle of one element to that of the other.
+    assert_eq!(acts[2], "drag 170,570 to 170,70");
+}
+#[test]
+fn a_drag_to_a_place_in_a_picture_asks_unless_something_safe_is_there() {
+    const LOOK: &str = r#"{"do":"look","image":true}"#;
+    let mut session = session(vec![
+        vec![LOOK],
+        // The picture is half as large as the window, whose corner is at 100, 50.
+        vec![r#"{"do":"drag","id":2,"x":300,"y":200}"#, DONE],
+    ]);
+    let task = session.start("move it there");
+    let question = session.question();
+    assert_eq!(
+        question.reason,
+        "drop it where Conch cannot read what is there"
+    );
+    session.control.answer(question.number, true);
+    task.join().unwrap();
+    assert_eq!(*session.fake.acts.locked(), ["drag 170,570 to 700,450"]);
 }
 
 #[test]

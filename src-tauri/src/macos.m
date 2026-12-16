@@ -150,6 +150,9 @@ void conch_widget_setup(void *window) {
     panel.opaque = NO;
     panel.backgroundColor = NSColor.clearColor;
     panel.hasShadow = YES;
+    // Giving the keyboard back takes the window off the screen and puts it there again. The
+    // animation that macOS shows for that would make it blink, and sometimes it stays away.
+    panel.animationBehavior = NSWindowAnimationBehaviorNone;
     // The page draws the shape, because its close button lies on the corner.
     [conch_web_view(panel.contentView) setValue:@NO forKey:@"drawsBackground"];
 }
@@ -610,6 +613,31 @@ void conch_marks_draw(double x, double y, double width, double height, const cha
     conch_fade(panel, true);
     [conch_marks addObject:panel];
 }
+// The part of each screen that windows can use, from the top left of the main display.
+int conch_screens(double *values, int most) {
+    @autoreleasepool {
+        double top = NSMaxY(NSScreen.screens.firstObject.frame);
+        int count = 0;
+        for (NSScreen *screen in NSScreen.screens) {
+            if (count == most) break;
+            NSRect area = screen.visibleFrame;
+            double found[] = {NSMinX(area), top - NSMaxY(area), NSWidth(area), NSHeight(area)};
+            memcpy(values + 4 * count++, found, sizeof(found));
+        }
+        return count;
+    }
+}
+// Where the pointer is, from the top left of the main display, and how many seconds ago a button
+// or the wheel of the mouse was used. What Cua Driver sends to a window is neither.
+void conch_mouse(double *values) {
+    NSPoint at = NSEvent.mouseLocation;
+    const CGEventType types[] = {kCGEventLeftMouseDown, kCGEventRightMouseDown, kCGEventScrollWheel};
+    double used = DBL_MAX;
+    for (int i = 0; i < 3; i++) used = MIN(used, CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, types[i]));
+    values[0] = at.x;
+    values[1] = NSMaxY(NSScreen.screens.firstObject.frame) - at.y;
+    values[2] = used;
+}
 // The number of the front window at a place, without those of Conch, or 0.
 // Cua Driver draws its pointer in a window that covers the whole screen and lets clicks through.
 static bool conch_is_driver(NSDictionary *window) {
@@ -626,6 +654,23 @@ int64_t conch_window_at(double x, double y) {
             if ([window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
             if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
             if (CGRectContainsPoint(bounds, CGPointMake(x, y)) && !conch_is_driver(window)) return [window[(id)kCGWindowNumber] longLongValue];
+        }
+        return 0;
+    }
+}
+// The process of the window at a place, with those of Conch that take clicks, or 0.
+int conch_process_at(double x, double y) {
+    @autoreleasepool {
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        for (NSDictionary *window in windows) {
+            CGRect bounds;
+            pid_t pid = [window[(id)kCGWindowOwnerPID] intValue];
+            int layer = [window[(id)kCGWindowLayer] intValue];
+            // The drawings of Conch have no name, and clicks go through them.
+            if (pid == getpid() ? ![window[(id)kCGWindowName] length] : layer != 0) continue;
+            if ([window[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
+            if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
+            if (CGRectContainsPoint(bounds, CGPointMake(x, y)) && !conch_is_driver(window)) return pid;
         }
         return 0;
     }

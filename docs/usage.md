@@ -224,7 +224,7 @@ The raw transcript remains available until another result replaces it or Conch c
 
 ## Computer use
 
-On a Mac, Conch can also work in your apps. You speak or type a request, and an assistant reads the window in front, clicks, types, points at things on the screen, and answers. It is off until you turn it on, and dictation never needs it.
+On a Mac, Conch can also work in your apps. You speak or type a request, and an assistant reads the window in front, clicks, types, moves windows, points at things on the screen, and answers. It is off until you turn it on, and dictation never needs it.
 
 ### Setup
 
@@ -257,7 +257,7 @@ The widget opens at the bottom right. Position under Controls offers nine places
 Conch uses the microphone and the language of your dictation settings, and the recognition model of the active profile.
 The app in front stays in front all the time.
 
-A request can be "reply to Robin that 7:30 works", "pause the video", or "where do I change the font?". The widget says where Conch works, and then shows the answer. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
+A request can be "reply to Robin that 7:30 works", "pause the video", "put this next to my notes", or "where do I change the font?". The widget says where Conch works, and then shows the answer. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
 
 Controls groups the other choices under Listening, Wake words, Answers, and Widget.
 
@@ -328,6 +328,7 @@ Conch speaks the first 1,200 characters of an answer.
 ### Interrupt a task
 
 Speak or start typing to pause a task. Send the new request to redirect the task, or delete the text to let the task go on.
+Use the mouse in the app that Conch works in, and the task pauses too. It goes on when the mouse has rested there for two seconds. The mouse in another app holds up nothing.
 After a pause, Conch drops the action that was about to run and looks at the window again.
 Press Esc in any app, or click the stop button, to end a task, a spoken answer, or a request that you are speaking. What Conch did before the stop stays. Other apps do not receive Esc at those times. A task does not start when another app has taken Esc as its shortcut.
 A task waits while you dictate, and Conch listens to nothing else then.
@@ -337,7 +338,8 @@ A task waits while you dictate, and Conch listens to nothing else then.
 Conch asks before an action that sends, deletes, pays, or confirms, and before it presses Return outside a search field or a text editor. It also asks before it opens an address that could carry data. A web search, the start page of any site, and an address that you said open without a question. So does a page of a well-known site, such as Netflix or YouTube, unless the address can do more than show a page, such as download a file. It finds sensitive actions by the words on the button in English and some words in German, French, Spanish, Italian, Portuguese, and Dutch, by asking the assistant to mark them, and by asking about every button it cannot read. A button whose effect its label does not tell can still be pressed without a question, so restrict the apps where that matters.
 The question shows the action, the app and window, the filled-in fields, and why Conch asks. Scroll inside the fields to read long text. Allow once allows that one action. Do not allow, or a spoken no, ends the task.
 Approve with, under Permissions, decides whether a spoken yes counts. Click only is the default, because anyone in the room can say yes. The second choice needs a yes with what to do, such as "yes, approve it" or "yes, send it", and the third takes a plain "yes". "Approve it" needs no yes, and "yes, approval", which recognizers often write for it, counts too. Talk about an approval, such as "I approved it" or "can you approve this?", never does, and neither does a yes with any other word in it, such as "yes, don't". When Conch could not make it out, the widget shows what it heard and goes on asking. With the last two, the microphone turns on while Conch asks, and it counts only what is said after the question appears. "Mute", "stop listening", and "close" turn that microphone off. Nothing counts while Conch is muted or after you closed the widget. If you start to type or dictate before you answer, or the window changes in a way that matters, the action is not done. A running clock, the position of a player, and new lines in a chat do not matter. Another title, a changed field, a new dialog, or a changed button does. The question says so when Conch could read only a part of the window.
-Conch acts only on what an app lists for accessibility. It cannot click a spot that it sees only in a picture.
+Dragging something onto a button that sends or onto the Trash asks too, and so does dropping it where Conch cannot read what is there. Moving, resizing, and minimizing a window, and opening a menu with the right button, ask only in apps where every action does.
+Conch acts only on what an app lists for accessibility. It cannot click a spot that it sees only in a picture, but it can drop something there.
 A hidden widget comes back when Conch has a question or an answer.
 
 Ask before, under Permissions, sets what Conch asks about:

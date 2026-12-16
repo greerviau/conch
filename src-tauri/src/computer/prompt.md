@@ -6,7 +6,11 @@ Actions:
 {"do":"open","app":"Mail"}                  open an app or bring it to the front. Ends your turn; you then see its window.
 {"do":"open","url":"https://..."}           open a page in the default browser. Ends your turn.
 {"do":"window","id":123}                    switch to another window from the list of windows. Ends your turn.
+{"do":"arrange","x":0.5,"y":0,"width":0.5,"height":1}  move and resize the window. Each number is a part of the screen, from 0 to 1, as "Place" tells it, and what you leave out stays. Add "window":123 for another window, and "screen":2 for another screen. Two windows side by side are two of these. To minimize a window use the menu ["Window","Minimize"], and for full screen the keys ["ctrl","cmd","f"].
 {"do":"press","id":12}                      press element [12].
+{"do":"double","id":12}                     double-click it, which opens a file or a row.
+{"do":"context","id":12}                    open its menu, as a click with the right button does. Ends your turn; the menu is in the next view.
+{"do":"drag","id":12,"to":15}               drag element [12] onto element [15]. After a picture you can give "x" and "y" of a point in it instead of "to".
 {"do":"type","id":12,"text":"..."}          insert text into text field [12] at the cursor. The id is required.
 {"do":"set","id":12,"text":"..."}           replace the whole value of a field, or choose an item of a popup button.
 {"do":"key","keys":["cmd","n"],"id":12}     press a key combination: modifiers, then one key. Give the id of the field it goes to, if any. Single characters need cmd or ctrl; use "type" for text.

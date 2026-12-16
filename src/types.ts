@@ -297,7 +297,14 @@ export type Look = {
 /** What the widget shows. */
 export type Board = {
   state: "idle" | "working" | "done" | "stopped" | "failed";
-  phase: null | "looking" | "thinking" | "typing" | "speaking" | "dictating";
+  phase:
+    | null
+    | "looking"
+    | "thinking"
+    | "typing"
+    | "speaking"
+    | "dictating"
+    | "mouse";
   app: string;
   steps: { text: string; state: "running" | "done" | "failed" | "stopped" }[];
   question: null | {

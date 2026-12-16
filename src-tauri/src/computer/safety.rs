@@ -481,6 +481,8 @@ pub fn keys(action: &Value) -> Result<Vec<String>, String> {
 pub struct Scene<'a> {
     /// The element the action names, `None` when it names none.
     pub row: Option<&'a Row>,
+    /// The element where a drag ends.
+    pub onto: Option<&'a Row>,
     pub app: &'a str,
     pub title: &'a str,
     /// What the user asked for.
@@ -553,7 +555,8 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
     if kind == "point" {
         return Allow;
     }
-    if row.is_some_and(|row| row.role == "AXSecureTextField") {
+    let secure = |row: Option<&Row>| row.is_some_and(|row| row.role == "AXSecureTextField");
+    if secure(row) || secure(scene.onto) {
         return Refuse("password fields are off limits".into());
     }
     if kind == "scroll" {
@@ -561,7 +564,9 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
     }
     // What cannot be carried out is refused before the user is asked about it.
     match (kind, row) {
-        ("press" | "set", None) => return Refuse("no such element".into()),
+        ("press" | "double" | "context" | "drag" | "set", None) => {
+            return Refuse("no such element".into());
+        }
         ("type", row) if !row.is_some_and(|row| text_field(&row.role)) => {
             return Refuse("typing needs the id of a text field".into());
         }
@@ -595,7 +600,27 @@ fn sensitive(action: &Value, scene: &Scene, kind: &str, risk: Option<&str>) -> V
         return Ask(risk.into());
     }
     match kind {
-        "press" => {
+        // Choosing from the menu is an action of its own.
+        "context" | "arrange" => Allow,
+        "drag" => {
+            let risky = |row: &Row| {
+                let word = row.find(&WORDS).map(str::to_lowercase);
+                word.or_else(|| row.find(&TRASH).map(|_| "delete".into()))
+            };
+            let ends = row.into_iter().chain(scene.onto);
+            if let Some(word) = ends.filter_map(risky).next() {
+                return Ask(word);
+            }
+            const ALONG: [&str; 4] = ["AXSlider", "AXSplitter", "AXScrollBar", "AXValueIndicator"];
+            let along = row.is_some_and(|row| ALONG.contains(&&*row.role));
+            let named = scene.onto.is_some_and(|row| !row.label.is_empty());
+            if along || named {
+                Allow
+            } else {
+                Ask("drop it where Conch cannot read what is there".into())
+            }
+        }
+        "press" | "double" => {
             let Some(row) = row.filter(|row| !text_field(&row.role)) else {
                 return Allow;
             };
@@ -705,6 +730,7 @@ mod tests {
     fn judge(action: Value, row: Option<&Row>, app: &str, rules: &Rules) -> Verdict {
         let scene = Scene {
             row,
+            onto: None,
             app,
             title: "",
             request: "open my GitHub notifications and tides.example.org/today",
@@ -844,6 +870,75 @@ mod tests {
         assert_eq!(plain(enter, Some(&page), "TextEdit"), Verdict::Allow);
         let new = json!({"do":"key","keys":["cmd","n"]});
         assert_eq!(plain(new, None, "Mail"), Verdict::Allow);
+    }
+    #[test]
+    fn a_double_click_is_judged_like_a_press_and_a_menu_or_a_move_is_harmless() {
+        let send = row("AXButton", "Send");
+        assert!(asks(json!({"do":"double"}), Some(&send), "Mail"));
+        let mail = row("AXRow", "Maya Ortiz: Lunch on Friday?");
+        for kind in ["double", "context"] {
+            assert_eq!(
+                plain(json!({"do":kind}), Some(&mail), "Mail"),
+                Verdict::Allow
+            );
+            assert!(matches!(
+                plain(json!({"do":kind}), None, "Mail"),
+                Verdict::Refuse(_)
+            ));
+        }
+        assert_eq!(
+            plain(json!({"do":"context"}), Some(&send), "Mail"),
+            Verdict::Allow
+        );
+        assert_eq!(
+            plain(json!({"do":"arrange","x":0}), None, "Mail"),
+            Verdict::Allow
+        );
+        assert!(asks(json!({"do":"arrange","x":0}), None, "Terminal"));
+        assert!(asks(json!({"do":"context"}), Some(&mail), "Terminal"));
+    }
+    #[test]
+    fn a_drag_is_judged_by_both_ends() {
+        let drag = |from: &Row, onto: Option<&Row>| {
+            let scene = Scene {
+                row: Some(from),
+                onto,
+                app: "Finder",
+                title: "",
+                request: "",
+                players: None,
+                opener: None,
+            };
+            review(&json!({"do":"drag"}), &scene, &Rules::default())
+        };
+        let file = row("AXCell", "report.pdf");
+        assert_eq!(
+            drag(&file, Some(&row("AXRow", "Documents"))),
+            Verdict::Allow
+        );
+        assert_eq!(
+            drag(&file, Some(&row("AXRow", "Trash"))),
+            Verdict::Ask("delete".into())
+        );
+        assert!(matches!(
+            drag(&file, Some(&row("AXButton", "Send"))),
+            Verdict::Ask(_)
+        ));
+        assert!(matches!(
+            drag(&file, Some(&row("AXGroup", ""))),
+            Verdict::Ask(_)
+        ));
+        assert!(matches!(drag(&file, None), Verdict::Ask(_)));
+        assert!(matches!(
+            drag(&row("AXSlider", "Slide to pay"), None),
+            Verdict::Ask(_)
+        ));
+        // A slider goes along its own line, which needs no element.
+        for role in ["AXSlider", "AXSplitter", "AXScrollBar"] {
+            assert_eq!(drag(&row(role, ""), None), Verdict::Allow);
+        }
+        let secret = row("AXSecureTextField", "Password");
+        assert!(matches!(drag(&file, Some(&secret)), Verdict::Refuse(_)));
     }
     #[test]
     fn an_address_typed_into_a_browser_asks_like_one_that_is_opened() {
@@ -1052,6 +1147,7 @@ mod tests {
         let open = |url: &str, opener: Option<&str>, rules: &Rules| {
             let scene = Scene {
                 row: None,
+                onto: None,
                 app: "Mail",
                 title: "",
                 request: "",
@@ -1217,6 +1313,7 @@ mod tests {
         let pause = |players: &[&str], rules: &Rules| {
             let scene = Scene {
                 row: None,
+                onto: None,
                 app: "Mail",
                 title: "",
                 request: "pause it",

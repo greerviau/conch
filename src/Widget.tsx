@@ -45,6 +45,7 @@ function status({ state, phase, app, question }: Board, sight: Sight) {
       if (phase === "typing") return "Paused while you type";
       if (phase === "speaking") return "Paused while you speak";
       if (phase === "dictating") return "Paused while you dictate";
+      if (phase === "mouse") return "Paused while you work";
       return app ? `Working in ${app}` : "Working";
   }
 }
@@ -66,7 +67,7 @@ function line(board: Board, sight: Sight) {
       return status(board, sight);
   }
 }
-const PAUSES = ["typing", "speaking", "dictating"];
+const PAUSES = ["typing", "speaking", "dictating", "mouse"];
 /** Whether Conch does something now, which the user waits for. */
 function busy({ state, phase, question }: Board, sight: Sight) {
   if (sight.state === "finishing") return true;

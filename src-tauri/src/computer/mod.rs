@@ -12,6 +12,7 @@ pub mod driver;
 pub mod ears;
 #[cfg(test)]
 mod fake;
+pub mod hand;
 pub mod hermes;
 pub mod judge;
 pub mod keys;
@@ -646,6 +647,12 @@ pub fn setup(app: &AppHandle) {
     app.manage(computer);
     app.manage(marks::Marks::default());
     listen::start(app, notes, inbox);
+    let (held, watched) = (control.clone(), app.clone());
+    std::thread::spawn(move || {
+        hand::watch(&held, || {
+            watched.state::<Computer>().board.locked().state == Progress::Working
+        });
+    });
     let handle = app.clone();
     std::thread::spawn(move || {
         let (heard, ruled, busy) = (handle.clone(), handle.clone(), handle.clone());

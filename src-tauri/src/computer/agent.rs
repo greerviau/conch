@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,7 +36,9 @@ pub enum Said {
 }
 /// What can happen before the user has finished. Each still needs to be one that Conch would
 /// not ask about.
-const EARLY: [&str; 6] = ["open", "window", "press", "scroll", "look", "wait"];
+const EARLY: [&str; 7] = [
+    "open", "window", "arrange", "press", "scroll", "look", "wait",
+];
 const LATER: &str = "the user has not finished speaking, so wait for the whole request";
 
 /// What the user wants right now. The widget changes it while the agent works.
@@ -56,6 +58,13 @@ pub struct Control {
     /// recognized, and what Conch prepares for them.
     withdrawn: AtomicU64,
     asked: Mutex<Asked>,
+    /// Whether the user moves the mouse in the app that the agent works in.
+    mouse: AtomicBool,
+    /// Whether the user said yes to the action that runs. Their way back from the button leads
+    /// over the window, so the mouse does not hold up that one.
+    approved: AtomicBool,
+    /// The process of the app that the agent works in, or 0.
+    place: AtomicI64,
 }
 /// The question on the widget. It takes one answer, so a later click cannot overrule a no.
 #[derive(Default)]
@@ -87,6 +96,13 @@ impl Control {
     }
     pub fn speaking(&self, yes: bool) {
         self.speaking.store(yes, SeqCst);
+    }
+    pub fn mouse(&self, yes: bool) {
+        self.mouse.store(yes, SeqCst);
+    }
+    /// The process of the app that the agent works in, or 0.
+    pub fn place(&self) -> i64 {
+        self.place.load(SeqCst)
     }
     pub fn early(&self, yes: bool) {
         self.early.store(yes, SeqCst);
@@ -149,6 +165,8 @@ pub enum Phase {
     Speaking,
     /// The user is dictating, which comes first.
     Dictating,
+    /// The user moves the mouse in the app that the agent works in.
+    Mouse,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -280,11 +298,14 @@ fn held(control: &Control, host: &Host) -> Option<Phase> {
         Some(Phase::Typing)
     } else if control.speaking.load(SeqCst) && !control.early.load(SeqCst) {
         Some(Phase::Speaking)
+    } else if (host.dictating)() {
+        Some(Phase::Dictating)
     } else {
-        (host.dictating)().then_some(Phase::Dictating)
+        let mouse = control.mouse.load(SeqCst) && !control.approved.load(SeqCst);
+        mouse.then_some(Phase::Mouse)
     }
 }
-/// Waits while the user is typing in the widget or dictating. Returns whether it had to wait, or
+/// Waits while the user is typing in the widget, dictating, or using the mouse. Returns whether it had to wait, or
 /// nothing when the task no longer runs.
 fn clear(control: &Control, host: &Host, epoch: u64) -> Option<bool> {
     let mut shown = None;
@@ -617,6 +638,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             return Ok((View::default(), seen));
         };
         self.target = Some(target.clone());
+        self.control.place.store(target.pid, SeqCst);
         let (view, body) = match self.desktop.view(&target, image, "conch") {
             Ok(view) => {
                 let body = quoted(&view.tree);
@@ -631,8 +653,9 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             }
         };
         let name = quoted(&format!("{} - {}", target.app, target.title));
+        let place = share(&target.bounds, &self.desktop.screens()).unwrap_or_default();
         let seen = format!(
-            "Window {}:\n{name}\nElements:\n{body}\n\nOther windows:\n{others}",
+            "Window {}:\n{name}\n{place}Elements:\n{body}\n\nOther windows:\n{others}",
             target.id
         );
         Ok((view, seen))
@@ -740,6 +763,7 @@ impl<D: Desktop> Hands<'_, D> {
         ready(self.control, self.host, self.epoch, rules)
     }
     fn run(&mut self, line: &str, results: &mut Vec<String>) -> Next {
+        self.control.approved.store(false, SeqCst);
         let Ok(action) = serde_json::from_str::<Value>(line) else {
             results.push("FAILED: a line was not a JSON action".into());
             return Next::Look { image: false };
@@ -798,7 +822,7 @@ impl<D: Desktop> Hands<'_, D> {
             return self.widget(&text("action"), results);
         }
         let rules = (self.host.rules)();
-        let elsewhere = matches!(kind.as_str(), "open" | "window" | "media");
+        let elsewhere = matches!(kind.as_str(), "open" | "window" | "media" | "arrange");
         if self.stale
             && !elsewhere
             && let Err(error) = self.refresh(&rules)
@@ -830,18 +854,46 @@ impl<D: Desktop> Hands<'_, D> {
                 }
             }
         };
+        let onto = if kind == "drag" {
+            match self.end(&action) {
+                Ok(end) => Some(end),
+                Err(problem) => {
+                    result("NOT DONE", &problem);
+                    return Next::Look { image: false };
+                }
+            }
+        } else {
+            None
+        };
         if early && kind == "press" && !row.as_ref().is_some_and(safety::easy_to_undo) {
             result("NOT DONE", LATER);
             return Next::Done;
         }
-        let step = describe(&action, row.as_ref().map(safety::Row::name));
+        let onto_row = onto.as_ref().and_then(|(_, row)| row.clone());
+        let step = describe(
+            &action,
+            row.as_ref().map(safety::Row::name),
+            onto_row.as_ref().map(safety::Row::name),
+        );
+        let moves = if kind == "arrange" {
+            match self.arrangement(&action, &rules) {
+                Ok(moves) => Some(moves),
+                Err(problem) => {
+                    result("NOT DONE", &problem);
+                    return Next::Look { image: false };
+                }
+            }
+        } else {
+            None
+        };
         if kind != "point" && !elsewhere {
             // The marks show how things are, and this can change them.
             let _ = (self.host.point)(None);
         }
-        let (app, title) = self
-            .target
+        let (app, title) = moves
             .as_ref()
+            .map(|(window, _)| window)
+            .or(self.target.as_ref())
             .map(|window| (window.app.clone(), window.title.clone()))
             .unwrap_or_default();
         self.players = if kind == "media" {
@@ -855,6 +907,7 @@ impl<D: Desktop> Hands<'_, D> {
             .and_then(|url| self.desktop.opener(url));
         let scene = Scene {
             row: row.as_ref(),
+            onto: onto_row.as_ref(),
             app: &app,
             title: &title,
             request: self.request,
@@ -898,7 +951,13 @@ impl<D: Desktop> Hands<'_, D> {
             (self.stale, self.acted) = (true, true);
         }
         self.tell(Event::App(if elsewhere { String::new() } else { app }));
-        let outcome = self.act(&kind, &action, row.as_ref().map(|row| row.id), &rules);
+        let outcome = match (moves, onto, &row) {
+            (Some((window, to)), ..) => self
+                .ready(&rules)
+                .and_then(|()| self.desktop.place(&window, &to)),
+            (_, Some((to, _)), Some(from)) => self.drag(middle(&from.frame), to, &rules),
+            _ => self.act(&kind, &action, row.as_ref().map(|row| row.id), &rules),
+        };
         match outcome {
             Err(error) if !self.alive() => {
                 result("STOPPED", &error);
@@ -914,11 +973,96 @@ impl<D: Desktop> Hands<'_, D> {
                 result("DONE", &detail);
                 self.step(&step, StepState::Done);
                 match kind.as_str() {
-                    "open" | "window" | "scroll" => Next::Look { image: false },
+                    "open" | "window" | "scroll" | "context" => Next::Look { image: false },
                     _ => Next::Continue,
                 }
             }
         }
+    }
+
+    /// The window that an `arrange` is for, and where it has to go. What the action leaves out
+    /// stays as it is.
+    fn arrangement(&mut self, action: &Value, rules: &Rules) -> Result<(Window, Frame), String> {
+        let id = match action["window"].as_i64() {
+            Some(id) => id,
+            None => self.target.as_ref().ok_or("no window is open")?.id,
+        };
+        let window = self.desktop.windows()?.into_iter();
+        let window = window
+            .filter(|window| !rules.blocked(&window.app))
+            .find(|window| window.id == id)
+            .ok_or("no such window")?;
+        let screens = self.desktop.screens();
+        let now = on(&window.bounds, &screens).ok_or("no such screen")?;
+        let screen = match action["screen"].as_u64() {
+            None => now,
+            Some(number) => (number as usize)
+                .checked_sub(1)
+                .filter(|index| *index < screens.len())
+                .ok_or("no such screen")?,
+        };
+        let parts = ["x", "y", "width", "height"];
+        let wrong = |name: &&str| !action[*name].is_null() && action[*name].as_f64().is_none();
+        let silent = parts.iter().all(|name| action[*name].is_null());
+        if parts.iter().any(wrong) || silent && action["screen"].is_null() {
+            return Err("say where, as parts of the screen from 0 to 1".into());
+        }
+        let was = part(&window.bounds, &screens[now]);
+        let [x, y, width, height] = parts.map(|name| action[name].as_f64());
+        let to = &screens[screen];
+        let x = x.unwrap_or(was.x).clamp(0.0, 1.0 - SMALLEST);
+        let y = y.unwrap_or(was.y).clamp(0.0, 1.0 - SMALLEST);
+        let width = width.unwrap_or(was.width).clamp(SMALLEST, 1.0 - x);
+        let height = height.unwrap_or(was.height).clamp(SMALLEST, 1.0 - y);
+        let frame = Frame {
+            x: to.x + x * to.width,
+            y: to.y + y * to.height,
+            width: width * to.width,
+            height: height * to.height,
+        };
+        Ok((window, frame))
+    }
+    /// Where a drag ends, and the element that is there.
+    fn end(&self, action: &Value) -> Result<((f64, f64), Option<safety::Row>), String> {
+        if let Some(id) = action["to"].as_u64() {
+            let shown = self.shown.rows.iter().find(|row| u64::from(row.id) == id);
+            let now = shown.and_then(|shown| again(shown, self.shown, &self.view));
+            let now = now.ok_or("the latest view has no such element to drag to")?;
+            let seen = now.frame.within(&self.view.bounds);
+            let seen = seen.ok_or("the place to drag to is out of sight, so scroll to it first")?;
+            return Ok((middle(&seen), Some(now.clone())));
+        }
+        let to = self.spot(action)?;
+        // The smallest one that covers the place is what the user sees there.
+        let covers = |row: &&safety::Row| {
+            let (x, y) = (to.0 - row.frame.x, to.1 - row.frame.y);
+            (0.0..row.frame.width).contains(&x) && (0.0..row.frame.height).contains(&y)
+        };
+        let size = |row: &&safety::Row| row.frame.width * row.frame.height;
+        let rows = self.view.rows.iter().filter(covers);
+        let row = rows.min_by(|a, b| size(a).total_cmp(&size(b)));
+        Ok((to, row.cloned()))
+    }
+    fn drag(&mut self, from: (f64, f64), to: (f64, f64), rules: &Rules) -> Result<String, String> {
+        let window = self.target.clone().ok_or("no window is open")?;
+        self.ready(rules)?;
+        self.desktop.drag(&window, from, to)
+    }
+    /// A place on the screen that the action names by `x` and `y` in the picture of the window.
+    fn spot(&self, action: &Value) -> Result<(f64, f64), String> {
+        let (view, shown) = (&self.view, self.shown);
+        let (Some(x), Some(y)) = (action["x"].as_f64(), action["y"].as_f64()) else {
+            return Err("it needs the id of an element, or x and y in a picture".into());
+        };
+        if shown.image.is_none() || shown.size.0 <= 0.0 {
+            return Err("look with a picture first".into());
+        }
+        if shown.bounds != view.bounds {
+            return Err("the window moved after the picture".into());
+        }
+        // The picture can be smaller than the window.
+        let scale = view.bounds.width / shown.size.0;
+        Ok((view.bounds.x + x * scale, view.bounds.y + y * scale))
     }
 
     /// Does what the user wants of Conch itself.
@@ -1008,8 +1152,9 @@ impl<D: Desktop> Hands<'_, D> {
                 break Some(yes);
             }
             // Typing or dictating means that the user is busy with something newer than this.
-            // Speech can be about the question itself.
-            if held(self.control, self.host).is_some_and(|phase| phase != Phase::Speaking) {
+            // Speech and the mouse can be about the question itself.
+            let busy = held(self.control, self.host);
+            if busy.is_some_and(|phase| !matches!(phase, Phase::Speaking | Phase::Mouse)) {
                 break None;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -1022,6 +1167,7 @@ impl<D: Desktop> Hands<'_, D> {
         if answer.is_none() {
             return Err("the user turned to something else before answering".into());
         }
+        self.control.approved.store(true, SeqCst);
         // What the user says can replace the request, so their words come first.
         while self.alive() && self.control.speaking.load(SeqCst) {
             std::thread::sleep(Duration::from_millis(20));
@@ -1085,6 +1231,7 @@ impl<D: Desktop> Hands<'_, D> {
             self.ready(rules)?;
             // Some windows refuse, and the app works behind the others too.
             let _ = self.desktop.raise(&window);
+            self.control.place.store(window.pid, SeqCst);
             *self.target = Some(window);
             return Ok("ok".into());
         }
@@ -1106,6 +1253,13 @@ impl<D: Desktop> Hands<'_, D> {
         self.ready(rules)?;
         match kind {
             "press" => self.desktop.press(element()?),
+            "double" => self.desktop.double(element()?),
+            "context" => {
+                // A menu brings its window to the front, which the driver refuses to do.
+                let _ = self.desktop.raise(&window);
+                self.ready(rules)?;
+                self.desktop.context(element()?)
+            }
             "set" => self.desktop.set(element()?, text),
             "key" => {
                 let again = || ready(control, host, epoch, rules).is_ok();
@@ -1139,26 +1293,16 @@ impl<D: Desktop> Hands<'_, D> {
     }
 
     fn point(&mut self, window: &Window, action: &Value, rules: &Rules) -> Result<String, String> {
-        let (view, shown) = (&self.view, self.shown);
+        let view = &self.view;
         let frame = if let Some(id) = action["id"].as_u64() {
             let row = view.rows.iter().find(|row| u64::from(row.id) == id);
             row.ok_or("no such element")?.frame
         } else {
-            let (Some(x), Some(y)) = (action["x"].as_f64(), action["y"].as_f64()) else {
-                return Err("it needs the id of an element, or x and y in a picture".into());
-            };
-            if shown.image.is_none() || shown.size.0 <= 0.0 {
-                return Err("look with a picture first".into());
-            }
-            if shown.bounds != view.bounds {
-                return Err("the window moved after the picture".into());
-            }
-            // The picture can be smaller than the window.
-            let scale = view.bounds.width / shown.size.0;
+            let (x, y) = self.spot(action)?;
             let half = 22.0;
             Frame {
-                x: view.bounds.x + x * scale - half,
-                y: view.bounds.y + y * scale - half,
+                x: x - half,
+                y: y - half,
                 width: 2.0 * half,
                 height: 2.0 * half,
             }
@@ -1239,6 +1383,45 @@ impl<D: Desktop> Hands<'_, D> {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// The smallest part of a screen that a window gets, in each direction.
+const SMALLEST: f64 = 0.1;
+fn middle(frame: &Frame) -> (f64, f64) {
+    (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0)
+}
+/// The screen that the middle of a window is on, or the first one when it is on none.
+fn on(window: &Frame, screens: &[Frame]) -> Option<usize> {
+    let (x, y) = middle(window);
+    let holds = |screen: &Frame| {
+        (screen.x..screen.x + screen.width).contains(&x)
+            && (screen.y..screen.y + screen.height).contains(&y)
+    };
+    let found = screens.iter().position(holds);
+    found.or((!screens.is_empty()).then_some(0))
+}
+/// Where `window` is on `screen`, in parts of it.
+fn part(window: &Frame, screen: &Frame) -> Frame {
+    Frame {
+        x: (window.x - screen.x) / screen.width,
+        y: (window.y - screen.y) / screen.height,
+        width: window.width / screen.width,
+        height: window.height / screen.height,
+    }
+}
+/// Where a window is, for the model.
+fn share(window: &Frame, screens: &[Frame]) -> Option<String> {
+    let number = on(window, screens)?;
+    let at = part(window, &screens[number]);
+    Some(format!(
+        "Place: screen {} of {}, x {:.2}, y {:.2}, width {:.2}, height {:.2}\n",
+        number + 1,
+        screens.len(),
+        at.x,
+        at.y,
+        at.width,
+        at.height
+    ))
 }
 
 /// How many elements before and after the position of a player can belong to it.
@@ -1630,13 +1813,17 @@ fn list(action: &Value, name: &str) -> Vec<String> {
 }
 
 /// The action in words, whole: an approval must show everything it would do.
-fn describe(action: &Value, name: Option<&str>) -> String {
+fn describe(action: &Value, name: Option<&str>, onto: Option<&str>) -> String {
     let name = name.unwrap_or_default();
     let word = |key: &str| action[key].as_str().unwrap_or_default();
     match action["do"].as_str().unwrap_or_default() {
         "open" => format!("Open {}{}", word("app"), word("url")),
         "window" => "Switch window".into(),
         "press" => format!("Press {name}"),
+        "double" => format!("Double-click {name}"),
+        "context" => format!("Open the menu of {name}"),
+        "drag" => format!("Drag {name} to {}", onto.unwrap_or("another place")),
+        "arrange" => "Arrange the window".into(),
         "type" => format!("Type \"{}\" in {name}", word("text")),
         "set" => format!("Set {name} to \"{}\"", word("text")),
         "key" => format!(

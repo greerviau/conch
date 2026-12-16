@@ -543,6 +543,7 @@ it("is one line when it is small, which says what goes on", async () => {
     ["typing", "Paused while you type"],
     ["speaking", "Paused while you speak"],
     ["dictating", "Paused while you dictate"],
+    ["mouse", "Paused while you work"],
   ] as const) {
     tell({ ...working, phase });
     expect(status()).toBe(text);
