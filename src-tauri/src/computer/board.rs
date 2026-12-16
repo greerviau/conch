@@ -65,6 +65,14 @@ impl Board {
         }
         ended
     }
+    /// Whether the request needs the user to follow it or to decide.
+    pub fn needs(&self) -> bool {
+        self.state == State::Working || self.question.is_some()
+    }
+    /// Whether it has ended with words for the user.
+    pub fn unread(&self) -> bool {
+        matches!(self.state, State::Done | State::Failed) && !self.reply.is_empty()
+    }
     pub fn stop(&mut self) {
         self.settle(State::Stopped);
         for step in &mut self.steps {

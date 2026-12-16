@@ -600,6 +600,11 @@ impl Room for Conch {
         let computer = self.app.state::<Computer>();
         *computer.sight.locked() = sight.clone();
         let _ = self.app.emit("computer-voice", sight);
+        let (works, unread) = {
+            let board = computer.board.locked();
+            (board.needs(), board.unread())
+        };
+        super::stir(&self.app, works, sight.hearing(), unread);
         if sight.state == State::Listening {
             self.begin(&sight.early);
         }

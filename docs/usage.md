@@ -254,12 +254,21 @@ Green waves show in the field while the microphone is on for you, and they follo
 A red stop button takes the microphone's place while the microphone is on, a task runs, or Conch speaks. It ends all of that at once.
 The widget stays open, and the next press of the shortcut or a wake word listens again. An answer clears after 30 seconds, but not while you speak, type, or point at the widget. Clear answers under Controls changes the time, and Never keeps the answer.
 The widget opens at the bottom right. Position under Controls offers nine places, and you can drag the widget anywhere.
-Conch uses the microphone and the language of your dictation settings, and the recognition model of the active profile. The words appear in the widget while you speak.
+Conch uses the microphone and the language of your dictation settings, and the recognition model of the active profile.
 The app in front stays in front while you speak or type in the widget.
 
-A request can be "reply to Robin that 7:30 works", "pause the video", or "where do I change the font?". The widget lists what Conch does while it does it, and then shows the answer. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
+A request can be "reply to Robin that 7:30 works", "pause the video", or "where do I change the font?". The widget says where Conch works, and then shows the answer. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
 
 Controls groups the other choices under Listening, Wake words, Answers, and Widget.
+
+### The size of the widget
+
+Size under Controls chooses between two:
+
+- Small, the default, is one line that says what goes on. It grows for an answer and for a question, and becomes one line again. Point at it for the close button, and drag it by the shell.
+- Full also lists each step and shows your words while you speak, in gray.
+
+Hide in full screen, on by default, takes the widget off the screen while an app or a video fills it. The shortcut and the wake word still work there and bring the small widget, which leaves again after the answer. A question always shows.
 
 ### Keep mic open
 

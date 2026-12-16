@@ -3,8 +3,9 @@ import type { Ref } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Bars } from "./Bars";
+import { shortcutLabel } from "./Setup";
 import { Check, Close, Mic, MicOff, Spinner, Stop } from "./icons";
-import type { Board, Sight } from "./types";
+import type { Board, Look, Sight } from "./types";
 
 /** The steps shown at once. Earlier ones scroll away. */
 const STEPS = 4;
@@ -47,17 +48,81 @@ function status({ state, phase, app, question }: Board, sight: Sight) {
       return app ? `Working in ${app}` : "Working";
   }
 }
+/** What the line of the small widget says until the user types. */
+function line(board: Board, sight: Sight) {
+  if (sight.state === "listening" || sight.state === "finishing")
+    return status(board, sight);
+  if (board.question) return "Type to interrupt";
+  switch (board.state) {
+    case "idle":
+      if (sight.state === "live") return "Listening";
+      if (sight.state === "muted") return "Muted";
+      if (sight.state === "waiting") return `Say "${sight.wake}"`;
+      return "Ask Conch";
+    case "done":
+    case "failed":
+      return "Ask a follow-up";
+    default:
+      return status(board, sight);
+  }
+}
+const PAUSES = ["typing", "speaking", "dictating"];
+/** Whether Conch does something now, which the user waits for. */
+function busy({ state, phase, question }: Board, sight: Sight) {
+  if (sight.state === "finishing") return true;
+  if (sight.state === "listening" || question) return false;
+  return state === "working" && !PAUSES.includes(phase ?? "");
+}
+/** Three dots that roll like the bars of the recording indicator. */
+const Dots = () => (
+  <span className="dots wave" aria-hidden="true">
+    <span />
+    <span />
+    <span />
+  </span>
+);
+/** The signs of macOS for the keys of a shortcut, in the order of its menus. */
+const SIGNS: [RegExp, string][] = [
+  [/^(Control|Ctrl)$/, "⌃"],
+  [/^(Alt|Option)$/, "⌥"],
+  [/^Shift$/, "⇧"],
+  [/^(CommandOrControl|CmdOrCtrl|Command|Cmd|Super|Meta)$/, "⌘"],
+];
+function Keys({ shortcut }: { shortcut: string }) {
+  const parts = shortcut.split("+");
+  const held = SIGNS.filter(([name]) => parts.some((part) => name.test(part)));
+  const key = shortcutLabel(parts.at(-1) ?? "", true);
+  return (
+    <span
+      className="keys"
+      role="img"
+      aria-label={shortcutLabel(shortcut, true)}
+    >
+      {[...held.map(([, sign]) => sign), key].map((sign) => (
+        <kbd key={sign}>{sign}</kbd>
+      ))}
+    </span>
+  );
+}
 /** How to begin. */
-function hint({ state, wake }: Sight) {
+function hint({ state, wake }: Sight, shortcut: string) {
   switch (state) {
     case "live":
       return "The mic is open.";
     case "muted":
-      return 'Muted. Say "unmute" or press the shortcut.';
+      return (
+        <>
+          Muted. Say "unmute" or press <Keys shortcut={shortcut} />.
+        </>
+      );
     case "waiting":
       return `Say "${wake}" and your request, or type it.`;
     default:
-      return "Press the shortcut to talk.";
+      return (
+        <>
+          Press <Keys shortcut={shortcut} /> to talk.
+        </>
+      );
   }
 }
 const MARKS = {
@@ -95,6 +160,8 @@ function Waves({ on }: { on: boolean }) {
 
 /** The widget as it looks for one state of the request. */
 function WidgetView({
+  small,
+  shortcut,
   board,
   sight,
   talking,
@@ -108,6 +175,9 @@ function WidgetView({
   onAnswer,
   onListen,
 }: {
+  /** Whether the widget is one line, which grows only for what needs the user. */
+  small: boolean;
+  shortcut: string;
   board: Board;
   sight: Sight;
   /** Whether Conch speaks an answer. */
@@ -128,145 +198,172 @@ function WidgetView({
   const { state, question, reply } = board;
   const working = state === "working";
   const hearing = sight.state === "listening" || sight.state === "finishing";
-  const busy = working || talking || hearing;
-  const muted = sight.state === "muted" && !busy;
-  const stops = busy || (sight.open && !muted);
+  const active = working || talking || hearing;
+  const muted = sight.state === "muted" && !active;
+  const stops = active || (sight.open && !muted);
   const shown = stops ? "stop" : muted ? "muted" : "microphone";
   const label = {
-    stop: busy ? "Stop" : "Stop listening",
+    stop: active ? "Stop" : "Stop listening",
     muted: "Unmute",
     microphone: "Speak",
   }[shown];
   // A finished request shows its answer. What it did matters only when it did not finish.
-  const steps = state === "done" ? [] : board.steps.slice(-STEPS);
+  const steps = state === "done" || small ? [] : board.steps.slice(-STEPS);
+  const shell = <span className="shell" data-tauri-drag-region />;
+  const hide = !working && (
+    <button
+      className="icon"
+      aria-label="Hide widget"
+      title="Hide"
+      onClick={onHide}
+    >
+      <Close />
+    </button>
+  );
+  const answer = reply && !question && !hearing;
+  const body = !small || question || answer || problem || sight.notice;
   return (
-    <section className="widget" aria-label="Conch computer use">
-      <header data-tauri-drag-region>
-        <span className="shell" data-tauri-drag-region />
-        <h1 data-tauri-drag-region>
-          <span role="status" data-tauri-drag-region>
-            {status(board, sight)}
-          </span>
-        </h1>
-        {!working && (
-          <button
-            className="icon"
-            aria-label="Hide widget"
-            title="Hide"
-            onClick={onHide}
-          >
-            <Close />
-          </button>
-        )}
-      </header>
-      <div
-        className="widget-body"
-        role="region"
-        aria-label="Request details"
-        tabIndex={reply && !question && !hearing ? 0 : undefined}
-      >
-        {hearing && (
-          <p className="reply" aria-live="off">
-            {sight.words || "..."}
-          </p>
-        )}
-        {(state === "idle" || sight.state === "muted") &&
-          !hearing &&
-          !sight.notice && <p className="note">{hint(sight)}</p>}
-        {sight.notice && !hearing && (
-          <p className="note" aria-live="polite">
-            {sight.notice}
-          </p>
-        )}
-        {question ? (
-          <div className="ask" role="group" aria-label="Approval">
-            <h2>{question.step}?</h2>
-            {(question.app || question.window) && (
-              <p className="note">
-                {[question.app, question.window].filter(Boolean).join(" / ")}
-              </p>
-            )}
-            {question.fields.length > 0 && (
-              <div
-                className="fields"
-                role="region"
-                aria-label="Window fields"
-                tabIndex={0}
-                key={question.number}
-              >
-                {question.fields.map((field, i) => (
-                  <p key={i}>{field}</p>
-                ))}
+    <section
+      className={small ? "widget small" : "widget"}
+      aria-label="Conch computer use"
+    >
+      {small ? (
+        hide
+      ) : (
+        <header data-tauri-drag-region>
+          {shell}
+          <h1 data-tauri-drag-region>
+            <span role="status" data-tauri-drag-region>
+              {status(board, sight)}
+            </span>
+          </h1>
+          {hide}
+        </header>
+      )}
+      {body && (
+        <div
+          className="widget-body"
+          role="region"
+          aria-label="Request details"
+          tabIndex={answer ? 0 : undefined}
+        >
+          {hearing && !small && (
+            <p className="reply heard" aria-live="off">
+              {sight.words || "..."}
+            </p>
+          )}
+          {!small &&
+            (state === "idle" || sight.state === "muted") &&
+            !hearing &&
+            !sight.notice && <p className="note">{hint(sight, shortcut)}</p>}
+          {sight.notice && !hearing && (
+            <p className="note" aria-live="polite">
+              {sight.notice}
+            </p>
+          )}
+          {question ? (
+            <div className="ask" role="group" aria-label="Approval">
+              <h2>{question.step}?</h2>
+              {(question.app || question.window) && (
+                <p className="note">
+                  {[question.app, question.window].filter(Boolean).join(" / ")}
+                </p>
+              )}
+              {question.fields.length > 0 && (
+                <div
+                  className="fields"
+                  role="region"
+                  aria-label="Window fields"
+                  tabIndex={0}
+                  key={question.number}
+                >
+                  {question.fields.map((field, i) => (
+                    <p key={i}>{field}</p>
+                  ))}
+                </div>
+              )}
+              {question.reason && (
+                <p className="note">
+                  Conch asks because it would {question.reason}.
+                </p>
+              )}
+              {question.partial && (
+                <p className="warning">
+                  Conch could read only part of this window. Check the rest
+                  there.
+                </p>
+              )}
+              <div className="actions">
+                <button
+                  className="primary"
+                  onClick={() => onAnswer(question.number, true)}
+                >
+                  Allow once
+                </button>
+                <button onClick={() => onAnswer(question.number, false)}>
+                  Do not allow
+                </button>
               </div>
-            )}
-            {question.reason && (
-              <p className="note">
-                Conch asks because it would {question.reason}.
-              </p>
-            )}
-            {question.partial && (
-              <p className="warning">
-                Conch could read only part of this window. Check the rest there.
-              </p>
-            )}
-            <div className="actions">
-              <button
-                className="primary"
-                onClick={() => onAnswer(question.number, true)}
-              >
-                Allow once
-              </button>
-              <button onClick={() => onAnswer(question.number, false)}>
-                Do not allow
-              </button>
+              {sight.yes && !sight.notice && (
+                <p className="note">Or say "{sight.yes}".</p>
+              )}
             </div>
-            {sight.yes && !sight.notice && (
-              <p className="note">Or say "{sight.yes}".</p>
-            )}
-          </div>
-        ) : (
-          steps.length > 0 && (
-            <ol>
-              {steps.map((step, i) => (
-                <li key={i} className={step.state}>
-                  {MARKS[step.state]}
-                  <span>
-                    <span className="sr-only">{SPOKEN[step.state]}</span>
-                    {step.text}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          )
-        )}
-        {reply && !question && !hearing && (
-          <p className="reply" aria-live="polite">
-            {reply}
-          </p>
-        )}
-        {problem && (
-          <p className="error" role="alert">
-            {problem}
-          </p>
-        )}
-      </div>
+          ) : (
+            steps.length > 0 && (
+              <ol>
+                {steps.map((step, i) => (
+                  <li key={i} className={step.state}>
+                    {MARKS[step.state]}
+                    <span>
+                      <span className="sr-only">{SPOKEN[step.state]}</span>
+                      {step.text}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            )
+          )}
+          {answer && (
+            <p
+              className={small && state === "failed" ? "error" : "reply"}
+              aria-live="polite"
+            >
+              {reply}
+            </p>
+          )}
+          {problem && (
+            <p className="error" role="alert">
+              {problem}
+            </p>
+          )}
+        </div>
+      )}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           onSubmit();
         }}
       >
+        {small && shell}
+        {small && !draft && (
+          <span className="hint">
+            <span role="status">{line(board, sight)}</span>
+            {busy(board, sight) && <Dots />}
+          </span>
+        )}
         <input
           ref={entry}
           type="text"
           aria-label="Request"
           autoComplete="off"
           placeholder={
-            working
-              ? "Type to interrupt"
-              : state === "idle"
-                ? "Type a request"
-                : "Ask a follow-up"
+            small
+              ? undefined
+              : working
+                ? "Type to interrupt"
+                : state === "idle"
+                  ? "Type a request"
+                  : "Ask a follow-up"
           }
           value={draft}
           onChange={(e) => onDraft(e.target.value)}
@@ -299,12 +396,13 @@ function WidgetView({
 export function Widget() {
   const [board, setBoard] = useState(EMPTY);
   const [sight, setSight] = useState(SILENT);
+  const [look, setLook] = useState<Look>({ small: true, shortcut: "" });
   const [talking, setTalking] = useState(false);
   const [draft, setDraft] = useState("");
   const [problem, setProblem] = useState("");
   const root = useRef<HTMLElement>(null);
   const entry = useRef<HTMLInputElement>(null);
-  const height = useRef(0);
+  const size = useRef("");
   const [over, setOver] = useState(false);
   /** Whether the keyboard is in the answer, which then scrolls with the keys. */
   const [reading, setReading] = useState(false);
@@ -338,6 +436,11 @@ export function Widget() {
     const talked = listen<boolean>("computer-talking", (e) =>
       setTalking(e.payload),
     );
+    let looked = false;
+    const changes = listen<Look>("computer-look", (e) => {
+      looked = true;
+      setLook(e.payload);
+    });
     const focused = listen("computer-focus", () => entry.current?.focus());
     // An event that came first is newer than this answer.
     invoke<Board>("computer_state")
@@ -346,7 +449,11 @@ export function Widget() {
     invoke<Sight>("computer_voice")
       .then((sight) => !listened && sight && setSight(sight))
       .catch(() => undefined);
+    invoke<Look>("computer_look")
+      .then((look) => !looked && look && setLook(look))
+      .catch(() => undefined);
     return () => {
+      void changes.then((stop) => stop());
       void heard.then((stop) => stop());
       void seen.then((stop) => stop());
       void talked.then((stop) => stop());
@@ -388,12 +495,14 @@ export function Widget() {
   useEffect(() => {
     setReading(document.activeElement?.closest(".widget-body") != null);
   }, [board]);
-  // The window has no size of its own; it takes the height of the page.
+  // The window has no size of its own. It takes the height of the page and the width of the look.
   useLayoutEffect(() => {
-    const next = root.current?.offsetHeight ?? 0;
-    if (next === height.current) return;
-    height.current = next;
-    void invoke("computer_fit", { height: next }).catch(() => undefined);
+    const { small } = look;
+    const height = root.current?.offsetHeight ?? 0;
+    const next = `${small} ${height}`;
+    if (next === size.current) return;
+    size.current = next;
+    void invoke("computer_fit", { small, height }).catch(() => undefined);
   });
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -407,12 +516,15 @@ export function Widget() {
   return (
     <main
       ref={root}
+      className={look.small ? "small-widget" : undefined}
       onPointerEnter={() => setOver(true)}
       onPointerLeave={() => setOver(false)}
       onFocus={(e) => setReading(e.target.closest(".widget-body") !== null)}
       onBlur={() => setReading(false)}
     >
       <WidgetView
+        small={look.small}
+        shortcut={look.shortcut}
         board={board}
         sight={sight}
         talking={talking}

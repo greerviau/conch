@@ -39,6 +39,10 @@ const SENSITIVITY: [ComputerUse["sensitivity"], string][] = [
   ["balanced", "Balanced"],
   ["high", "High"],
 ];
+const SIZES: [ComputerUse["size"], string][] = [
+  ["small", "Small"],
+  ["full", "Full"],
+];
 const QUALITY: [ComputerUse["quality"], string][] = [
   ["fast", "Fast"],
   ["balanced", "Balanced"],
@@ -176,6 +180,27 @@ export function Controls({
         )}
       </Group>
       <Group title="Widget">
+        <Row title="Size">
+          <div className="segmented" role="group" aria-label="Size">
+            {SIZES.map(([size, name]) => (
+              <button
+                key={size}
+                className={size === draft.size ? "on" : ""}
+                aria-pressed={size === draft.size}
+                onClick={() => onChange({ size })}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+        </Row>
+        <Row title="Hide in full screen">
+          <Toggle
+            label="Hide in full screen"
+            checked={draft.tuck}
+            onChange={(tuck) => onChange({ tuck })}
+          />
+        </Row>
         <Row title="Position">
           <Places
             value={draft.position}

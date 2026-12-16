@@ -168,6 +168,12 @@ pub struct Sight {
     /// What to say to allow the action that Conch asks about, when that works.
     pub yes: String,
 }
+impl Sight {
+    /// Whether a request is being spoken.
+    pub fn hearing(&self) -> bool {
+        matches!(self.state, State::Listening | State::Finishing)
+    }
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {

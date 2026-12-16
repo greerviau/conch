@@ -67,6 +67,8 @@ const saved: ComputerUse = {
   voice: "F1",
   quality: "balanced",
   position: "bottom-right",
+  size: "small",
+  tuck: true,
   linger: 30,
   approval: "click",
   access: "sensitive",
@@ -416,6 +418,7 @@ it("turns each way to listen and to answer on and off", async () => {
     ["Listen for a wake word", { wake: true }],
     ["Point at things", { point: false }],
     ["Speak answers", { speak: true }],
+    ["Hide in full screen", { tuck: false }],
   ] as const) {
     fireEvent.click(screen.getByRole("checkbox", { name }));
     expect(changed).toHaveBeenLastCalledWith(patch);
@@ -500,6 +503,16 @@ it("opens the widget at one of nine places", async () => {
   fireEvent.click(place("Top center"));
   expect(changed).toHaveBeenLastCalledWith({ position: "top" });
   expect(place("Bottom right").checked).toBe(false);
+});
+it("shows the widget small or full", async () => {
+  await open();
+  fireEvent.click(button("Controls"));
+  const pressed = (name: string) =>
+    button(name).getAttribute("aria-pressed") === "true";
+  expect([pressed("Small"), pressed("Full")]).toEqual([true, false]);
+  fireEvent.click(button("Full"));
+  expect(changed).toHaveBeenLastCalledWith({ size: "full" });
+  expect([pressed("Small"), pressed("Full")]).toEqual([false, true]);
 });
 it("wakes with typed phrases or with files, and shows only the chosen kind", async () => {
   await open({ wake_models: [{ file: "1.onnx", name: "Hey Conch" }] });

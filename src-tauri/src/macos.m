@@ -42,10 +42,12 @@ void conch_bundle_path(int pid, char *buffer, int size) {
 }
 // Fades a window in or out. One that comes back while it fades out stays. It takes no clicks
 // while it goes, and its owner decides about them when it comes.
+static char conch_fade_out;
 static void conch_fade(NSWindow *window, bool visible) {
     static char conch_fade_turn;
     NSNumber *turn = @([objc_getAssociatedObject(window, &conch_fade_turn) integerValue] + 1);
     objc_setAssociatedObject(window, &conch_fade_turn, turn, OBJC_ASSOCIATION_RETAIN);
+    objc_setAssociatedObject(window, &conch_fade_out, visible ? nil : @YES, OBJC_ASSOCIATION_RETAIN);
     if (visible) {
         if (!window.isVisible) window.alphaValue = 0;
         [window orderFrontRegardless];
@@ -148,13 +150,54 @@ void conch_widget_setup(void *window) {
     panel.opaque = NO;
     panel.backgroundColor = NSColor.clearColor;
     panel.hasShadow = YES;
-    NSView *content = panel.contentView;
-    content.wantsLayer = YES;
-    content.layer.cornerRadius = 16;
-    content.layer.masksToBounds = YES;
+    // The page draws the shape, because its close button lies on the corner.
+    [conch_web_view(panel.contentView) setValue:@NO forKey:@"drawsBackground"];
 }
-// The side of the screen where the widget opened: 1 at the top, 0 in the middle, -1 at the bottom.
-static int conch_widget_row = -1;
+bool conch_widget_shown(void *window) {
+    NSWindow *panel = (__bridge NSWindow *)window;
+    return panel.isVisible && !objc_getAssociatedObject(panel, &conch_fade_out);
+}
+// Whether a window covers its whole screen. Both count from the top left. `notch` is the height
+// beside the camera, where a window in full screen has no place, and `menu` tells whether the
+// screen shows the menu bar.
+bool conch_covers(const double window[4], const double screen[4], double notch, bool menu) {
+    const double slack = 1;
+    bool wide = fabs(window[0] - screen[0]) < slack && fabs(window[2] - screen[2]) < slack;
+    bool low = fabs(window[1] + window[3] - screen[1] - screen[3]) < slack;
+    double gap = window[1] - screen[1];
+    return wide && low && (fabs(gap) < slack || (!menu && notch > 0 && fabs(gap - notch) < slack));
+}
+// Whether the app in front fills the screen that its window is on.
+bool conch_full_screen(void) {
+    @autoreleasepool {
+        pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        double top = NSMaxY(NSScreen.screens.firstObject.frame);
+        for (NSScreen *screen in NSScreen.screens) {
+            NSRect frame = screen.frame;
+            CGRect area = CGRectMake(NSMinX(frame), top - NSMaxY(frame), NSWidth(frame), NSHeight(frame));
+            bool menu = false;
+            for (NSDictionary *window in windows) {
+                CGRect bounds;
+                if ([window[(id)kCGWindowLayer] intValue] != CGWindowLevelForKey(kCGMainMenuWindowLevelKey)) continue;
+                if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
+                menu = menu || CGRectIntersectsRect(bounds, area);
+            }
+            for (NSDictionary *window in windows) {
+                CGRect bounds;
+                if ([window[(id)kCGWindowLayer] intValue] != 0 || [window[(id)kCGWindowOwnerPID] intValue] != front) continue;
+                if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
+                double values[] = {CGRectGetMinX(bounds), CGRectGetMinY(bounds), CGRectGetWidth(bounds), CGRectGetHeight(bounds)};
+                double all[] = {CGRectGetMinX(area), CGRectGetMinY(area), CGRectGetWidth(area), CGRectGetHeight(area)};
+                if (conch_covers(values, all, screen.safeAreaInsets.top, menu)) return true;
+            }
+        }
+        return false;
+    }
+}
+// The side of the screen where the widget opened: 1 at the top or right, 0 in the middle, -1 at
+// the bottom or left.
+static int conch_widget_row = -1, conch_widget_column = 1;
 // Where a widget of `size` opens in `area`, with the column from left to right and the row from
 // bottom to top, each from -1 to 1. Positions count from the bottom left.
 void conch_widget_origin(const double area[4], const double size[2], int column, int row, double origin[2]) {
@@ -164,9 +207,9 @@ void conch_widget_origin(const double area[4], const double size[2], int column,
         origin[i] = area[i] + room + place[i] * (room - 24);
     }
 }
-// The lower edge of the widget after a change of its height.
-double conch_widget_grown(double y, double before, double after, int row) {
-    return y + (before - after) * (row + 1) / 2;
+// The lower or left edge of the widget after a change of its height or width.
+double conch_widget_grown(double edge, double before, double after, int side) {
+    return edge + (before - after) * (side + 1) / 2;
 }
 void conch_widget_show(void *window, bool typing, int column, int row) {
     NSWindow *panel = (__bridge NSWindow *)window;
@@ -180,6 +223,7 @@ void conch_widget_show(void *window, bool typing, int column, int row) {
         conch_widget_origin((double[]){NSMinX(area), NSMinY(area), NSWidth(area), NSHeight(area)}, (double[]){NSWidth(frame), NSHeight(frame)}, column, row, origin);
         frame.origin = NSMakePoint(origin[0], origin[1]);
         conch_widget_row = row;
+        conch_widget_column = column;
         conch_widget_place(panel, frame, screen);
     }
     panel.ignoresMouseEvents = NO;
@@ -203,14 +247,20 @@ void conch_widget_hide(void *window) {
     conch_widget_yield(window);
     conch_fade(panel, false);
 }
-void conch_widget_fit(void *window, double height) {
+void conch_widget_fit(void *window, double width, double height) {
     NSWindow *panel = (__bridge NSWindow *)window;
     NSRect frame = panel.frame;
-    if (NSHeight(frame) == height) return;
+    if (NSHeight(frame) == height && NSWidth(frame) == width) return;
+    frame.origin.x = conch_widget_grown(NSMinX(frame), NSWidth(frame), width, conch_widget_column);
+    frame.size.width = width;
     frame.origin.y = conch_widget_grown(NSMinY(frame), NSHeight(frame), height, conch_widget_row);
     frame.size.height = height;
     conch_widget_place(panel, frame, panel.screen ?: NSScreen.mainScreen);
+    // The shadow follows the shape that the page has drawn, which takes a moment.
     [panel invalidateShadow];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        [panel invalidateShadow];
+    });
 }
 
 // Presses a key such as Play on the keyboard, which macOS gives to the app that plays.

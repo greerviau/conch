@@ -26,16 +26,20 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 let board: Board = EMPTY;
 let linger = 0;
+let small = false;
 beforeEach(() => {
   board = EMPTY;
   linger = 0;
+  small = false;
   ipc.mockReset();
   ipc.mockImplementation(async (name: string) =>
     name === "computer_state"
       ? board
       : name === "computer_linger"
         ? linger
-        : undefined,
+        : name === "computer_look"
+          ? { small, shortcut: "CommandOrControl+Shift+KeyK" }
+          : undefined,
   );
 });
 afterEach(() => {
@@ -69,6 +73,8 @@ const tell = (next: Board) =>
 const see = (next: Partial<Sight>) =>
   act(() => heard.get("computer-voice")!({ payload: { ...SILENT, ...next } }));
 const status = () => screen.getByRole("status").textContent;
+/** How to begin, as the full widget says it. */
+const hint = () => document.querySelector(".note")?.textContent;
 const entry = () => screen.getByLabelText("Request") as HTMLInputElement;
 const type = (value: string) =>
   fireEvent.change(entry(), { target: { value } });
@@ -220,12 +226,16 @@ it("gives the window the height of the page once for each height", async () => {
   type("a");
   height = 200;
   tell(working);
-  expect(calls("computer_fit")).toEqual([{ height: 120 }, { height: 200 }]);
+  expect(calls("computer_fit")).toEqual([
+    { small: true, height: 120 },
+    { small: false, height: 120 },
+    { small: false, height: 200 },
+  ]);
   measured.mockRestore();
 });
 it("shows the words while the user speaks, and why nothing came of them", async () => {
   await start(EMPTY);
-  expect(screen.getByText(/^Press the shortcut to talk/)).toBeTruthy();
+  expect(hint()).toBe("Press ⇧⌘K to talk.");
   fireEvent.click(screen.getByRole("button", { name: "Speak" }));
   expect(calls("computer_listen")).toHaveLength(1);
   see({ state: "listening", words: "Open Mail and" });
@@ -274,7 +284,7 @@ it("has one button, which is the microphone or stops what goes on", async () => 
 it("turns a muted microphone on again with its button", async () => {
   await start(EMPTY);
   see({ open: true, state: "muted" });
-  expect(screen.getByText(/^Muted\./)).toBeTruthy();
+  expect(hint()).toBe('Muted. Say "unmute" or press ⇧⌘K.');
   fireEvent.click(screen.getByRole("button", { name: "Unmute" }));
   expect(calls("computer_listen")).toHaveLength(1);
   expect(calls("computer_mic_off")).toHaveLength(0);
@@ -481,4 +491,93 @@ it("lets the keyboard scroll a long spoken answer", async () => {
   expect(content.tabIndex).toBe(0);
   expect(content.textContent).toBe(reply);
   expect(content.contains(entry())).toBe(false);
+});
+
+/** The small widget: one line that says what goes on where the user types. */
+async function startSmall(state: Board) {
+  small = true;
+  await start(state);
+}
+const dots = () => document.querySelector(".dots");
+it("is one line when it is small, which says what goes on", async () => {
+  await startSmall(EMPTY);
+  expect(screen.queryByRole("heading")).toBeNull();
+  expect(status()).toBe("Ask Conch");
+  see({ state: "waiting", wake: "Hey Conch" });
+  expect(status()).toBe('Say "Hey Conch"');
+  see({ open: true, state: "muted" });
+  expect(status()).toBe("Muted");
+  see({ open: true, on: true, state: "live" });
+  expect(status()).toBe("Listening");
+  expect(dots()).toBeNull();
+  see({ on: true, state: "finishing", words: "Open Mail." });
+  expect(status()).toBe("One moment");
+  expect(dots()).toBeTruthy();
+  see({});
+  tell(working);
+  expect(status()).toBe("Working in Mail");
+  expect(dots()).toBeTruthy();
+  for (const [phase, text] of [
+    ["typing", "Paused while you type"],
+    ["speaking", "Paused while you speak"],
+    ["dictating", "Paused while you dictate"],
+  ] as const) {
+    tell({ ...working, phase });
+    expect(status()).toBe(text);
+    expect(dots()).toBeNull();
+  }
+  tell({ ...working, state: "stopped", phase: null });
+  expect(status()).toBe("Stopped");
+  tell({ ...EMPTY, state: "done" });
+  expect(status()).toBe("Ask a follow-up");
+  expect(screen.queryByRole("region", { name: "Request details" })).toBeNull();
+});
+it("shows neither the words nor the steps when it is small", async () => {
+  await startSmall(working);
+  expect(screen.queryByText("Press Reply")).toBeNull();
+  see({ on: true, state: "listening", words: "Open Mail and" });
+  expect(screen.queryByText("Open Mail and")).toBeNull();
+  expect(status()).toBe("Listening");
+});
+it("gives the line to what the user types", async () => {
+  await startSmall(working);
+  type("no, to Robin");
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(dots()).toBeNull();
+  type("");
+  expect(status()).toBe("Working in Mail");
+});
+it("grows for a question, an answer, and a failure", async () => {
+  await startSmall(asking);
+  expect(screen.getByRole("heading", { name: "Press Send?" })).toBeTruthy();
+  expect(status()).toBe("Type to interrupt");
+  expect(dots()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+  expect(calls("computer_answer")).toEqual([{ question: 7, yes: true }]);
+  tell({ ...EMPTY, state: "done", reply: "Tuesday at 3." });
+  expect(screen.getByText("Tuesday at 3.")).toBeTruthy();
+  tell({ ...EMPTY, state: "failed", reply: "Maps did not open." });
+  expect(screen.getByText("Maps did not open.").className).toBe("error");
+  expect(status()).toBe("Ask a follow-up");
+  see({ notice: "Conch heard no words. Try again." });
+  expect(screen.getByText("Conch heard no words. Try again.")).toBeTruthy();
+});
+it("asks for the width of its size, and follows a change of it", async () => {
+  await startSmall(EMPTY);
+  expect(calls("computer_fit").at(-1)).toMatchObject({ small: true });
+  act(() =>
+    heard.get("computer-look")!({
+      payload: { small: false, shortcut: "F5" },
+    }),
+  );
+  expect(screen.getByRole("heading", { name: "Ask Conch" })).toBeTruthy();
+  expect(calls("computer_fit").at(-1)).toMatchObject({ small: false });
+});
+it("sets the words of the user apart from an answer", async () => {
+  await start(EMPTY);
+  see({ state: "listening", words: "Open Mail and" });
+  expect(screen.getByText("Open Mail and").className).toContain("heard");
+  see({});
+  tell({ ...EMPTY, state: "done", reply: "Opened Mail." });
+  expect(screen.getByText("Opened Mail.").className).not.toContain("heard");
 });

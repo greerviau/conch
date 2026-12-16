@@ -127,6 +127,9 @@ pub struct ComputerUse {
     pub quality: speech::Quality,
     /// Where the widget opens.
     pub position: widget::Position,
+    pub size: widget::Size,
+    /// Whether the widget leaves the screen while an app fills it.
+    pub tuck: bool,
     /// How many seconds an answer stays in the widget, or 0 when it stays until the next one.
     pub linger: u32,
     /// What counts as a yes when Conch asks for one.
@@ -160,6 +163,8 @@ impl Default for ComputerUse {
             voice: speech::VOICES[0].id.into(),
             quality: speech::Quality::default(),
             position: widget::Position::default(),
+            size: widget::Size::default(),
+            tuck: true,
             linger: 30,
             approval: voice::Approval::default(),
             access: safety::Access::default(),
@@ -439,6 +444,14 @@ impl Computer {
 
 fn show(app: &AppHandle, board: &Board) {
     let _ = app.emit("computer-state", board);
+    let computer = app.state::<Computer>();
+    let hearing = computer.sight.locked().hearing();
+    stir(app, board.needs(), hearing, board.unread());
+}
+/// Tells the widget what goes on, for which it stays on a full screen.
+fn stir(app: &AppHandle, works: bool, hearing: bool, unread: bool) {
+    let talking = app.state::<Computer>().talking();
+    widget::news(app, works || hearing || talking, unread);
 }
 /// The voice that the settings ask for, or the one of macOS until it is downloaded.
 fn style(settings: &Settings, data: &Path) -> speech::Style {
@@ -623,6 +636,9 @@ pub fn setup(app: &AppHandle) {
         *escape.locked() = yes.then(|| listen::hold_escape(&speaks));
         let _ = speaks.emit("computer-talking", yes);
         computer.talking.store(yes, SeqCst);
+        let board = computer.board.locked().clone();
+        let hearing = computer.sight.locked().hearing();
+        stir(&speaks, board.needs(), hearing, board.unread());
     };
     let voice = speech::Neural::new(app.state::<AppState>().data.clone());
     let speaker = Speaker::start(voice, speech::Speakers, speaking);
@@ -710,7 +726,7 @@ pub fn key(app: &AppHandle, down: bool) {
 /// Follows the settings about listening. Call it after they changed.
 pub fn configured(app: &AppHandle) {
     let settings = app.state::<AppState>().inner.locked().settings.clone();
-    widget::position(settings.computer_use.position);
+    widget::configure(app, &settings.computer_use);
     let computer = app.state::<Computer>();
     let options = settings
         .computer_use
@@ -926,7 +942,9 @@ pub fn computer_shortcut(app: AppHandle, shortcut: String) -> Result<(), String>
         &app,
         |settings| settings.computer_use.shortcut = shortcut,
         |settings| settings.computer_use.key(),
-    )
+    )?;
+    configured(&app);
+    Ok(())
 }
 #[tauri::command]
 pub fn computer_open(app: AppHandle) -> Result<(), String> {
@@ -941,8 +959,12 @@ pub fn computer_hide(app: AppHandle) {
     hide(&app);
 }
 #[tauri::command]
-pub fn computer_fit(app: AppHandle, height: f64) {
-    widget::fit(&app, height);
+pub fn computer_fit(app: AppHandle, small: bool, height: f64) {
+    widget::fit(&app, small, height);
+}
+#[tauri::command]
+pub fn computer_look() -> widget::Look {
+    widget::look()
 }
 #[tauri::command]
 pub fn computer_state(computer: State<'_, Computer>) -> Board {

@@ -239,6 +239,10 @@ export type ComputerUse = {
   quality: "fast" | "balanced" | "best";
   /** Where the widget opens on the screen. */
   position: Position;
+  /** The widget as one line, or with its steps and the words it hears. */
+  size: "small" | "full";
+  /** Whether the widget leaves the screen while an app fills it. */
+  tuck: boolean;
   /** How many seconds an answer stays in the widget, or 0 when it stays. */
   linger: number;
   /** What counts as a yes when Conch asks: only a click, also a whole phrase, or also a yes. */
@@ -283,6 +287,12 @@ export type Sight = {
   wake: string;
   /** What to say to allow the action that Conch asks about, when that works. */
   yes: string;
+};
+/** How the widget looks: one line, or the whole request. */
+export type Look = {
+  small: boolean;
+  /** The shortcut that opens the widget. */
+  shortcut: string;
 };
 /** What the widget shows. */
 export type Board = {
