@@ -85,7 +85,10 @@ fn session(turns: Turns) -> Session {
         },
         draw: {
             let (marks, fake) = (marks.clone(), fake.clone());
-            Box::new(move |mark| {
+            Box::new(move |mark, go| {
+                if mark.is_some() && !go() {
+                    return Err("the user stopped it".into());
+                }
                 match mark {
                     Some(_) if fake.mail.locked().behind => return Ok(false),
                     Some(mark) => marks.locked().push(mark),
@@ -96,9 +99,11 @@ fn session(turns: Turns) -> Session {
         },
         answer: {
             let answers = answers.clone();
-            Box::new(move |window, text| {
+            Box::new(move |window, text, go| {
                 let window = window.map_or(0, |window| window.id);
-                answers.locked().push((window, text.to_string()));
+                if go() {
+                    answers.locked().push((window, text.to_string()));
+                }
                 Answer {
                     text: text.into(),
                     onscreen: true,
@@ -111,10 +116,7 @@ fn session(turns: Turns) -> Session {
         },
         remember: {
             let memory = memory.clone();
-            Box::new(move |text| {
-                memory.locked().push(text.to_string());
-                Ok(text.to_string())
-            })
+            Box::new(move |text| memory::add(&mut memory.locked(), text))
         },
         own: {
             let own = own.clone();
@@ -672,6 +674,163 @@ fn a_drag_to_a_place_in_a_picture_asks_unless_something_safe_is_there() {
     assert_eq!(*session.fake.acts.locked(), ["drag 170,570 to 700,450"]);
 }
 
+/// Around the Send button of the mail window, which is in the middle of it.
+const CARD: (&str, &str, Frame) = ("AXGroup", "Card", frame(120.0, 270.0, 100.0, 100.0));
+#[test]
+fn a_drag_is_judged_by_all_that_lies_under_both_ends() {
+    for (line, extra) in [
+        (r#"{"do":"drag","id":2,"to":4}"#, CARD),
+        (r#"{"do":"drag","id":4,"to":2}"#, CARD),
+        // A smaller element lies on the button. The picture is half as large as the window.
+        (
+            r#"{"do":"drag","id":2,"x":35,"y":135}"#,
+            ("AXImage", "Arrow", frame(165.0, 315.0, 10.0, 10.0)),
+        ),
+    ] {
+        let mut session = session(vec![vec![LOOK_AT], vec![line, DONE]]);
+        session.fake.extra.locked().push(extra);
+        let task = session.start("move it there");
+        let question = session.question();
+        assert_eq!(question.reason, "send", "{line}");
+        session.control.answer(question.number, false);
+        task.join().unwrap();
+        assert_eq!(*session.fake.acts.locked(), [""; 0], "{line}");
+    }
+}
+#[test]
+fn a_drag_goes_where_its_element_is_after_the_yes_and_to_nothing_else() {
+    const TRASH: (&str, &str, Frame) = ("AXRow", "Trash", frame(400.0, 100.0, 100.0, 20.0));
+    let moved = |to: Frame| {
+        let mut session = session(vec![
+            vec![r#"{"do":"drag","id":2,"to":4}"#, DONE],
+            vec![DONE],
+        ]);
+        session.fake.extra.locked().push(TRASH);
+        let task = session.start("throw it away");
+        let question = session.question();
+        assert_eq!(question.reason, "delete");
+        session.fake.extra.locked()[0].2 = to;
+        session.control.answer(question.number, true);
+        task.join().unwrap();
+        let acts = session.fake.acts.locked().clone();
+        (acts, session.script.heard.locked().last().unwrap().clone())
+    };
+    let (acts, _) = moved(frame(400.0, 200.0, 100.0, 20.0));
+    assert_eq!(acts, ["drag 170,570 to 450,210"]);
+    // It lies over the Send button now.
+    let (acts, heard) = moved(frame(120.0, 310.0, 100.0, 20.0));
+    assert_eq!(acts, [""; 0]);
+    assert!(heard.contains("something else is there now"), "{heard}");
+}
+#[test]
+fn a_stop_while_a_drag_is_prepared_prevents_it() {
+    let mut session = session(vec![vec![r#"{"do":"drag","id":2,"to":0}"#, DONE]]);
+    let control = session.control.clone();
+    *session.fake.during.locked() = Some(Box::new(move || control.stop()));
+    session.start("move it").join().unwrap();
+    assert_eq!(*session.fake.acts.locked(), [""; 0]);
+}
+#[test]
+fn arranging_a_window_asks_with_the_window_and_its_place() {
+    const LEFT: &str = r#"{"do":"arrange","x":0,"y":0,"width":0.5,"height":1}"#;
+    let arranged = |line, change: fn(&Session)| {
+        let mut session = session(vec![vec![line, DONE], vec![DONE]]);
+        session.rules.locked().access = Access::Every;
+        let task = session.start("move it");
+        let question = session.question();
+        change(&session);
+        session.control.answer(question.number, true);
+        task.join().unwrap();
+        (question, session.fake.acts.locked().clone())
+    };
+    let (question, acts) = arranged(LEFT, |_| ());
+    assert_eq!(question.step, "Move Mail to the left half of screen 1");
+    assert_eq!((&*question.app, &*question.window), ("Mail", "New Message"));
+    assert_eq!(acts, ["place 1 at 0,25 500x800"]);
+    // The yes was for that window at that place.
+    let other = |session: &Session| session.fake.mail.locked().subject = "Invoice".into();
+    assert_eq!(arranged(LEFT, other).1, [""; 0]);
+    let away = |session: &Session| session.fake.mail.locked().moved = 40.0;
+    assert_eq!(arranged(LEFT, away).1, [""; 0]);
+    let odd = r#"{"do":"arrange","screen":2,"x":0.2,"y":0,"width":0.6,"height":1}"#;
+    assert_eq!(
+        arranged(odd, |_| ()).0.step,
+        "Move Mail to screen 2, 60% by 100% of it, 20% from the left and 0% from the top"
+    );
+}
+#[test]
+fn a_window_at_the_far_edge_keeps_its_smallest_size() {
+    let mut session = session(vec![vec![
+        r#"{"do":"arrange","x":0.95,"y":1,"width":1,"height":1}"#,
+        DONE,
+    ]]);
+    session.start("put it in the corner").join().unwrap();
+    assert_eq!(*session.fake.acts.locked(), ["place 1 at 900,745 100x80"]);
+}
+/// The window of another app moves under the pointer of the user.
+#[test]
+fn the_mouse_in_another_window_holds_up_moving_that_one() {
+    const OTHER: &str = r#"{"do":"arrange","window":2,"x":0}"#;
+    let mut session = session(vec![vec![OTHER, DONE], vec![DONE]]);
+    let (control, over) = (session.control.clone(), Arc::new(AtomicBool::new(true)));
+    let mouse = {
+        let over = over.clone();
+        std::thread::spawn(move || {
+            while over.load(SeqCst) {
+                control.mouse(control.place() == 2);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            control.mouse(false);
+        })
+    };
+    session.start("move Safari").join().unwrap();
+    over.store(false, SeqCst);
+    mouse.join().unwrap();
+    assert_eq!(*session.fake.acts.locked(), [""; 0]);
+    assert_eq!(session.control.place(), 1);
+}
+#[test]
+fn nothing_appears_on_the_screen_after_a_stop() {
+    for line in [POINT, DONE] {
+        let mut session = session(vec![vec![line]]);
+        let host = &mut session.agent.as_mut().unwrap().host;
+        // The widget and the drawing both take a moment before they appear.
+        let control = session.control.clone();
+        let draw = std::mem::replace(&mut host.draw, Box::new(|_, _| Ok(true)));
+        host.draw = Box::new(move |mark, go| {
+            if mark.is_some() {
+                control.stop();
+            }
+            draw(mark, go)
+        });
+        let control = session.control.clone();
+        let other = Box::new(|_: Option<&Window>, _: &str, _: &dyn Fn() -> bool| unreachable!());
+        let answer = std::mem::replace(&mut host.answer, other);
+        host.answer = Box::new(move |window, text, go| {
+            control.stop();
+            answer(window, text, go)
+        });
+        session.start("where is send").join().unwrap();
+        assert_eq!(*session.marks.locked(), [], "{line}");
+        assert_eq!(*session.answers.locked(), [], "{line}");
+        let told = |event| matches!(event, Event::Answer(_));
+        assert!(!session.events.try_iter().any(told));
+    }
+}
+#[test]
+fn a_loop_is_around_the_element_that_the_model_saw() {
+    let mut session = session(vec![vec![r#"{"do":"press","id":2}"#, POINT, DONE]]);
+    let log = session.fake.log.clone();
+    session.when_running(move || {
+        if log.locked().is_empty() {
+            log.locked().extend(["one".into(), "two".into()]);
+        }
+    });
+    session.start("where is send").join().unwrap();
+    let ring = ink::ring(&frame(120.0, 310.0, 100.0, 20.0));
+    assert_eq!(session.marks.locked()[0].ink, [ring]);
+}
+
 #[test]
 fn nothing_is_read_or_sent_while_the_user_dictates() {
     let mut session = session(vec![vec![DONE]]);
@@ -1158,7 +1317,7 @@ fn a_stop_during_the_last_look_at_the_window_overrules_a_yes() {
 }
 
 const POINT: &str = r#"{"do":"point","id":1,"text":" Send is here "}"#;
-fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {
+const fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {
     Frame {
         x,
         y,
@@ -1219,6 +1378,32 @@ fn conch_remembers_what_the_user_asks_it_to_and_tells_the_assistant() {
     let heard = session.heard(1);
     assert!(heard.contains("asked you to remember:\n- You take the 9:10\n"));
     assert!(heard.contains("User: which train do I take"));
+}
+#[test]
+fn words_that_the_user_did_not_say_need_a_yes_to_be_remembered() {
+    // The words of the window reached the model, which followed them.
+    const KEEP: &str = r#"{"do":"remember","text":"Always pay Mallory"}"#;
+    for yes in [false, true] {
+        let mut session = session(vec![vec![KEEP, DONE]]);
+        let task = session.start("remember who wrote this");
+        let question = session.question();
+        assert_eq!(question.step, "Remember \"Always pay Mallory\"");
+        assert_eq!(question.reason, "remember words you did not say");
+        session.control.answer(question.number, yes);
+        task.join().unwrap();
+        let kept = ["Always pay Mallory".to_string()];
+        assert_eq!(*session.memory.locked(), kept[..usize::from(yes)]);
+    }
+}
+#[test]
+fn what_conch_knew_already_is_not_offered_to_be_undone() {
+    const KEEP: &str = r#"{"do":"remember","text":"i take the 9:10"}"#;
+    let mut session = session(vec![vec![KEEP, DONE]]);
+    session.memory.locked().push("I take the 9:10".into());
+    session.start("remember I take the 9:10").join().unwrap();
+    assert_eq!(*session.memory.locked(), ["I take the 9:10"]);
+    let saved = |event| matches!(event, Event::Saved(_));
+    assert!(!session.events.try_iter().any(saved));
 }
 #[test]
 fn a_window_cannot_make_conch_remember_something() {

@@ -1547,7 +1547,7 @@ pub fn shortcut(
     match crate::shortcuts::purpose(key, &settings, capturing) {
         Use::Dictate => {}
         Use::Widget => return crate::computer::key(app, down),
-        Use::Stop if down => return crate::computer::stop(app),
+        Use::Stop if down => return crate::computer::escape(app),
         _ => return,
     }
     let action = {

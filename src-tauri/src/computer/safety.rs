@@ -483,6 +483,8 @@ pub struct Scene<'a> {
     pub row: Option<&'a Row>,
     /// The element where a drag ends.
     pub onto: Option<&'a Row>,
+    /// Everything that lies under the two ends of a drag, also behind something smaller.
+    pub under: &'a [Row],
     pub app: &'a str,
     pub title: &'a str,
     /// What the user asked for.
@@ -491,6 +493,10 @@ pub struct Scene<'a> {
     pub players: Option<Vec<String>>,
     /// The app that opens the address of an action. Nothing when that is unknown.
     pub opener: Option<String>,
+}
+/// Every element that an action reaches.
+fn touched<'a>(scene: &Scene<'a>) -> impl Iterator<Item = &'a Row> {
+    scene.row.into_iter().chain(scene.onto).chain(scene.under)
 }
 /// What a media key may do. macOS gives it to the app that plays, so the rules of those count.
 /// Nothing when none is known to play and one has a stricter rule, because the key could reach it.
@@ -555,8 +561,7 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
     if matches!(kind, "point" | "draw") {
         return Allow;
     }
-    let secure = |row: Option<&Row>| row.is_some_and(|row| row.role == "AXSecureTextField");
-    if secure(row) || secure(scene.onto) {
+    if touched(scene).any(|row| row.role == "AXSecureTextField") {
         return Refuse("password fields are off limits".into());
     }
     if kind == "scroll" {
@@ -607,8 +612,7 @@ fn sensitive(action: &Value, scene: &Scene, kind: &str, risk: Option<&str>) -> V
                 let word = row.find(&WORDS).map(str::to_lowercase);
                 word.or_else(|| row.find(&TRASH).map(|_| "delete".into()))
             };
-            let ends = row.into_iter().chain(scene.onto);
-            if let Some(word) = ends.filter_map(risky).next() {
+            if let Some(word) = touched(scene).filter_map(risky).next() {
                 return Ask(word);
             }
             const ALONG: [&str; 4] = ["AXSlider", "AXSplitter", "AXScrollBar", "AXValueIndicator"];
@@ -731,6 +735,7 @@ mod tests {
         let scene = Scene {
             row,
             onto: None,
+            under: &[],
             app,
             title: "",
             request: "open my GitHub notifications and tides.example.org/today",
@@ -903,6 +908,7 @@ mod tests {
             let scene = Scene {
                 row: Some(from),
                 onto,
+                under: &[],
                 app: "Finder",
                 title: "",
                 request: "",
@@ -1148,6 +1154,7 @@ mod tests {
             let scene = Scene {
                 row: None,
                 onto: None,
+                under: &[],
                 app: "Mail",
                 title: "",
                 request: "",
@@ -1314,6 +1321,7 @@ mod tests {
             let scene = Scene {
                 row: None,
                 onto: None,
+                under: &[],
                 app: "Mail",
                 title: "",
                 request: "pause it",

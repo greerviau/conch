@@ -538,7 +538,7 @@ export function Widget() {
       if (e.key !== "Escape" || e.isComposing) return;
       e.preventDefault();
       if (stops) void run("computer_stop");
-      else release();
+      release();
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);

@@ -723,18 +723,18 @@ pub fn setup(app: &AppHandle) {
                 inner.settings.computer_use.rules()
             }),
             dictating: Box::new(move || dictating(&busy)),
-            draw: Box::new(move |mark| {
+            draw: Box::new(move |mark, go| {
                 let state = drawn.state::<AppState>();
                 let allowed = state.inner.locked().settings.computer_use.draw;
                 if mark.is_some() && !allowed {
                     return Err("the user turned off drawing".into());
                 }
-                marks::show(&drawn, mark)
+                marks::show(&drawn, mark, go)
             }),
-            answer: Box::new(move |window, text| {
+            answer: Box::new(move |window, text, go| {
                 let state = answered.state::<AppState>();
                 let answers = state.inner.locked().settings.computer_use.answers;
-                marks::answer(&answered, window, text, answers == Answers::Screen)
+                marks::answer(&answered, window, text, answers == Answers::Screen, go)
             }),
             own: Box::new(move |own| own_widget(&owned, own)),
             memory: Box::new(move || {
@@ -816,6 +816,11 @@ pub fn stop(app: &AppHandle) {
     computer.note(Note::Cancel);
     computer.hush();
     marks::clear(app);
+}
+/// Escape also gives the keyboard back to the app that had it before the widget.
+pub fn escape(app: &AppHandle) {
+    stop(app);
+    widget::release(app);
 }
 /// Hides the widget and turns off a microphone that stays open. A request that runs goes on.
 fn hide(app: &AppHandle) {
@@ -1298,14 +1303,14 @@ mod tests {
             report: Box::new(|_| ()),
             rules: Box::new(Default::default),
             dictating: Box::new(|| false),
-            draw: Box::new(|_| Ok(true)),
-            answer: Box::new(|_, text| agent::Answer {
+            draw: Box::new(|_, _| Ok(true)),
+            answer: Box::new(|_, text, _| agent::Answer {
                 text: text.into(),
                 onscreen: false,
             }),
             own: Box::new(|_| Ok(())),
             memory: Box::new(Vec::new),
-            remember: Box::new(|text| Ok(text.into())),
+            remember: Box::new(|text| Ok(Some(text.into()))),
         };
         let heard = Arc::new(Mutex::new(vec![]));
         let brain = Broken(heard.clone());

@@ -27,6 +27,9 @@ pub struct Mail {
     /// Opens a second mail window, behind the first.
     pub second: bool,
 }
+/// An element: role, label, and place.
+pub type Extra = (&'static str, &'static str, Frame);
+type Event = Box<dyn FnOnce() + Send>;
 #[derive(Clone, Default)]
 pub struct Fake {
     pub mail: Arc<Mutex<Mail>>,
@@ -51,6 +54,10 @@ pub struct Fake {
     pub start: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     /// What was done with windows and the mouse.
     pub acts: Arc<Mutex<Vec<String>>>,
+    /// More elements of the mail window.
+    pub extra: Arc<Mutex<Vec<Extra>>>,
+    /// What happens between the decision to drag and the drag.
+    pub during: Arc<Mutex<Option<Event>>>,
     reads: u32,
 }
 
@@ -190,6 +197,18 @@ impl Desktop for Fake {
                 ..Row::default()
             });
         }
+        for (role, label, frame) in self.extra.lock().unwrap().iter() {
+            let id = view.rows.len() as u32;
+            view.tree
+                .push_str(&format!("- [{id}] {role} \"{label}\"\n"));
+            view.rows.push(Row {
+                id,
+                role: (*role).into(),
+                label: (*label).into(),
+                frame: *frame,
+                ..Row::default()
+            });
+        }
         Ok(view)
     }
     fn open_app(&mut self, name: &str) -> Result<i64, String> {
@@ -275,7 +294,21 @@ impl Desktop for Fake {
         self.acts.lock().unwrap().push(format!("context {token}"));
         Ok("ok".into())
     }
-    fn drag(&mut self, _: &Window, from: (f64, f64), to: (f64, f64)) -> Result<String, String> {
+    fn drag(
+        &mut self,
+        _: &Window,
+        from: (f64, f64),
+        to: (f64, f64),
+        go: &dyn Fn() -> bool,
+    ) -> Result<String, String> {
+        // The real one takes a picture first, and much can happen meanwhile.
+        let during = self.during.lock().unwrap().take();
+        if let Some(during) = during {
+            during();
+        }
+        if !go() {
+            return Err("the user stopped it or turned to something else".into());
+        }
         let drag = format!("drag {},{} to {},{}", from.0, from.1, to.0, to.1);
         self.acts.lock().unwrap().push(drag);
         Ok("ok".into())

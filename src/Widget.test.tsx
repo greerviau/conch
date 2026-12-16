@@ -193,12 +193,14 @@ it("stops with Escape or the button while it works, and otherwise leaves the fie
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   expect(calls("computer_stop")).toHaveLength(2);
   expect(calls("computer_hide")).toHaveLength(0);
+  // Escape gives the keyboard back, whatever else it does.
+  expect(calls("computer_release")).toHaveLength(1);
   tell({ ...working, state: "stopped" });
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   act(() => entry().focus());
   fireEvent.keyDown(window, { key: "Escape" });
   expect(document.activeElement).toBe(document.body);
-  expect(calls("computer_release")).toHaveLength(1);
+  expect(calls("computer_release")).toHaveLength(2);
   expect(calls("computer_hide")).toHaveLength(0);
   fireEvent.click(screen.getByRole("button", { name: "Hide widget" }));
   expect(calls("computer_stop")).toHaveLength(2);

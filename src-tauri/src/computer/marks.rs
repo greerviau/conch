@@ -108,6 +108,18 @@ impl Shown {
         self.drawn = self.sheets.len();
         (std::mem::take(&mut self.gone), new)
     }
+    /// Makes room for something new: an answer takes the place of the last one. Returns false
+    /// when the request that shows it no longer runs. A stop removes everything under the same
+    /// lock after it ended the request, so nothing of it can appear after that.
+    fn takes(&mut self, answer: bool, go: &dyn Fn() -> bool) -> bool {
+        if !go() {
+            return false;
+        }
+        if answer {
+            self.remove(|sheet| sheet.card.as_ref().is_some_and(|card| card.answer));
+        }
+        true
+    }
     fn kept(&self) -> Vec<Frame> {
         self.sheets.iter().flat_map(Sheet::kept).collect()
     }
@@ -194,8 +206,9 @@ fn add(app: &AppHandle, shown: &mut Shown, sheet: Sheet) {
     }
 }
 
-/// Draws `mark`, or removes everything. Returns whether no other window covers the place.
-pub fn show(app: &AppHandle, mark: Option<Mark>) -> Result<bool, String> {
+/// Draws `mark` while the request runs, which `go` tells, or removes everything. Returns whether
+/// no other window covers the place.
+pub fn show(app: &AppHandle, mark: Option<Mark>, go: &dyn Fn() -> bool) -> Result<bool, String> {
     let Some(mark) = mark else {
         clear(app);
         return Ok(true);
@@ -210,6 +223,9 @@ pub fn show(app: &AppHandle, mark: Option<Mark>) -> Result<bool, String> {
     let widget = widget::place(app);
     let state = app.state::<Marks>();
     let mut shown = state.0.locked();
+    if !shown.takes(false, go) {
+        return Err("the user stopped it".into());
+    }
     if shown.sheets.len() >= MOST {
         return Err(format!("there are {MOST} drawings already"));
     }
@@ -246,8 +262,15 @@ pub fn show(app: &AppHandle, mark: Option<Mark>) -> Result<bool, String> {
     Ok(true)
 }
 /// Shows the last words of a request over `window`. Without words, what the notes say is the
-/// answer. A long one is in the widget, and so is any when the user wants that.
-pub fn answer(app: &AppHandle, window: Option<&Window>, text: &str, wanted: bool) -> Answer {
+/// answer. A long one is in the widget, and so is any when the user wants that. `go` tells
+/// whether the request still runs.
+pub fn answer(
+    app: &AppHandle,
+    window: Option<&Window>,
+    text: &str,
+    wanted: bool,
+    go: &dyn Fn() -> bool,
+) -> Answer {
     let text = text.trim();
     let state = app.state::<Marks>();
     if text.is_empty() {
@@ -259,6 +282,12 @@ pub fn answer(app: &AppHandle, window: Option<&Window>, text: &str, wanted: bool
     }
     let widget = widget::place(app);
     let mut shown = state.0.locked();
+    if !shown.takes(true, go) {
+        return Answer {
+            text: text.into(),
+            onscreen: false,
+        };
+    }
     let place = || {
         if !wanted || text.chars().count() > LONGEST {
             return None;
@@ -278,6 +307,9 @@ pub fn answer(app: &AppHandle, window: Option<&Window>, text: &str, wanted: bool
         })
     };
     let Some(frame) = place() else {
+        drop(shown);
+        // The last answer can have gone.
+        draw(app);
         return Answer {
             text: text.into(),
             onscreen: false,
@@ -525,6 +557,23 @@ mod tests {
         assert!(answer.gives_way(after(6)));
         assert!(!sheet("Done.", true).gives_way(after(1)));
         assert!(sheet("Done.", true).gives_way(after(3)));
+    }
+    #[test]
+    fn a_new_answer_takes_the_place_of_the_last_one() {
+        let mut shown = Shown::default();
+        shown.add(sheet("A note", false));
+        shown.add(sheet("The first answer", true));
+        assert!(shown.takes(false, &|| true));
+        assert_eq!(texts(&shown.sheets), ["A note", "The first answer"]);
+        assert!(shown.takes(true, &|| true));
+        assert_eq!(texts(&shown.sheets), ["A note"]);
+    }
+    #[test]
+    fn nothing_new_appears_for_a_request_that_was_stopped() {
+        let mut shown = Shown::default();
+        shown.add(sheet("The first answer", true));
+        assert!(!shown.takes(true, &|| false));
+        assert_eq!(texts(&shown.sheets), ["The first answer"]);
     }
     #[test]
     fn the_notes_together_are_an_answer() {

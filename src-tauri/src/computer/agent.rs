@@ -3,6 +3,7 @@
 use super::{
     brain::{Brain, Follow, Message},
     desktop::{Desktop, View, Window},
+    hand,
     ink::{self, Stroke},
     memory,
     safety::{self, Frame, Rules, Scene, Verdict},
@@ -235,10 +236,13 @@ pub struct Mark {
     pub text: Vec<Frame>,
 }
 
-/// Remembers something, and returns it as it is kept.
-type Keep = dyn Fn(&str) -> Result<String, String> + Send + Sync;
-/// Shows the last words of a request over the window that they are about.
-type Tell = dyn Fn(Option<&Window>, &str) -> Answer + Send + Sync;
+/// Remembers something, and returns it as it is kept, or nothing when Conch knew it already.
+type Keep = dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync;
+/// Draws a mark, or removes all of them. The last one tells whether the request still runs, for
+/// a look right before something appears.
+type Draw = dyn Fn(Option<Mark>, &dyn Fn() -> bool) -> Result<bool, String> + Send + Sync;
+/// Shows the last words of a request over the window that they are about, while it still runs.
+type Tell = dyn Fn(Option<&Window>, &str, &dyn Fn() -> bool) -> Answer + Send + Sync;
 /// What the agent needs from the rest of Conch.
 pub struct Host {
     pub report: Box<dyn Fn(Event) + Send + Sync>,
@@ -248,7 +252,7 @@ pub struct Host {
     pub dictating: Box<dyn Fn() -> bool + Send + Sync>,
     /// Draws a mark on the screen, or removes all of them. Returns whether it could: another
     /// window can cover the place.
-    pub draw: Box<dyn Fn(Option<Mark>) -> Result<bool, String> + Send + Sync>,
+    pub draw: Box<Draw>,
     /// Shows the last words of a request on the screen, over the window they are about. Without
     /// words, what the notes say is the answer.
     pub answer: Box<Tell>,
@@ -458,7 +462,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         }
         // Words for someone else leave the drawings alone.
         if said != Said::Overheard {
-            let _ = (self.host.draw)(None);
+            let _ = (self.host.draw)(None, &|| true);
         }
         let mut note = String::new();
         let begun = std::mem::take(&mut self.begun);
@@ -735,7 +739,7 @@ impl<D: Desktop> Follow for Reader<'_, D> {
             return false;
         }
         let reason = "act outside of this Mac or of Conch";
-        let answer = self.hands.confirm(step, reason, None);
+        let answer = self.hands.confirm(step, reason, Aim::Elsewhere);
         let yes = answer == Ok(true);
         let state = if yes {
             StepState::Done
@@ -843,7 +847,11 @@ impl<D: Desktop> Hands<'_, D> {
                 return Next::Continue;
             }
             "done" => {
-                let answer = (self.host.answer)(self.target.as_ref(), &text("say"));
+                let answer =
+                    (self.host.answer)(self.target.as_ref(), &text("say"), &|| self.alive());
+                if !self.alive() {
+                    return Next::Stopped;
+                }
                 self.tell(Event::Answer(answer));
                 return Next::Done;
             }
@@ -876,14 +884,23 @@ impl<D: Desktop> Hands<'_, D> {
         }
         if kind == "remember" {
             // The words can come from a window, which must not decide what Conch remembers.
-            let kept = if memory::wanted(self.request) {
-                (self.host.remember)(&text("text"))
-            } else {
-                Err("the user did not ask you to remember something".into())
-            };
-            return match kept {
-                Ok(text) => {
-                    self.tell(Event::Saved(text));
+            if !memory::wanted(self.request) {
+                result("NOT DONE", "the user did not ask you to remember something");
+                return Next::Look { image: false };
+            }
+            let words = text("text");
+            if !memory::said(&words, self.request) {
+                let step = format!("Remember \"{words}\"");
+                let reason = "remember words you did not say";
+                if let Some(next) = self.settle(&step, reason, Aim::Elsewhere, &mut result) {
+                    return next;
+                }
+            }
+            return match (self.host.remember)(&words) {
+                Ok(new) => {
+                    if let Some(text) = new {
+                        self.tell(Event::Saved(text));
+                    }
                     result("OK", "Conch remembers it");
                     Next::Continue
                 }
@@ -926,9 +943,9 @@ impl<D: Desktop> Hands<'_, D> {
                 }
             }
         };
-        let onto = if kind == "drag" {
-            match self.end(&action) {
-                Ok(end) => Some(end),
+        let ends = if kind == "drag" {
+            match self.ends(&action) {
+                Ok(ends) => Some(ends),
                 Err(problem) => {
                     result("NOT DONE", &problem);
                     return Next::Look { image: false };
@@ -941,12 +958,6 @@ impl<D: Desktop> Hands<'_, D> {
             result("NOT DONE", LATER);
             return Next::Done;
         }
-        let onto_row = onto.as_ref().and_then(|(_, row)| row.clone());
-        let step = describe(
-            &action,
-            row.as_ref().map(safety::Row::name),
-            onto_row.as_ref().map(safety::Row::name),
-        );
         let moves = if kind == "arrange" {
             match self.arrangement(&action, &rules) {
                 Ok(moves) => Some(moves),
@@ -958,14 +969,23 @@ impl<D: Desktop> Hands<'_, D> {
         } else {
             None
         };
+        let onto = ends.as_ref().and_then(|ends| ends.onto.as_ref());
+        let step = match &moves {
+            Some(moves) => moves.name(),
+            None => describe(
+                &action,
+                row.as_ref().map(safety::Row::name),
+                onto.map(safety::Row::name),
+            ),
+        };
         let draws = matches!(kind.as_str(), "point" | "draw");
         if !draws && !elsewhere {
             // The marks show how things are, and this can change them.
-            let _ = (self.host.draw)(None);
+            let _ = (self.host.draw)(None, &|| true);
         }
         let (app, title) = moves
             .as_ref()
-            .map(|(window, _)| window)
+            .map(|moves| &moves.window)
             .or(self.target.as_ref())
             .map(|window| (window.app.clone(), window.title.clone()))
             .unwrap_or_default();
@@ -980,7 +1000,8 @@ impl<D: Desktop> Hands<'_, D> {
             .and_then(|url| self.desktop.opener(url));
         let scene = Scene {
             row: row.as_ref(),
-            onto: onto_row.as_ref(),
+            onto,
+            under: ends.as_ref().map_or(&[], |ends| &ends.under),
             app: &app,
             title: &title,
             request: self.request,
@@ -1002,33 +1023,24 @@ impl<D: Desktop> Hands<'_, D> {
                 result("NOT DONE", LATER);
                 return Next::Done;
             }
-            Verdict::Ask(reason) => match self.confirm(
-                &step,
-                &reason,
-                (!elsewhere).then(|| row.as_ref().map(|row| row.id)),
-            ) {
-                Ok(true) => {}
-                Ok(false) if !self.refused() => return Next::Stopped,
-                Ok(false) => {
-                    result("NOT DONE", "the user said no");
-                    return self.denied(&step);
+            Verdict::Ask(reason) => {
+                let aim = match &moves {
+                    Some(moves) => Aim::Window(&moves.window),
+                    None if elsewhere => Aim::Elsewhere,
+                    None => Aim::Target(row.as_ref().map(|row| row.id)),
+                };
+                if let Some(next) = self.settle(&step, &reason, aim, &mut result) {
+                    return next;
                 }
-                Err(problem) => {
-                    self.fail(&step);
-                    result("NOT DONE", &problem);
-                    return Next::Look { image: false };
-                }
-            },
+            }
         }
         if !draws {
             (self.stale, self.acted) = (true, true);
         }
         self.tell(Event::App(if elsewhere { String::new() } else { app }));
-        let outcome = match (moves, onto, &row) {
-            (Some((window, to)), ..) => self
-                .ready(&rules)
-                .and_then(|()| self.desktop.place(&window, &to)),
-            (_, Some((to, _)), Some(from)) => self.drag(middle(&from.frame), to, &rules),
+        let outcome = match (moves, ends) {
+            (Some(moves), _) => self.arrange(&moves, &rules),
+            (_, Some(ends)) => self.drag(&action, &ends, &rules),
             _ => self.act(&kind, &action, row.as_ref().map(|row| row.id), &rules),
         };
         match outcome {
@@ -1053,9 +1065,44 @@ impl<D: Desktop> Hands<'_, D> {
         }
     }
 
+    /// Asks for a yes. Returns what comes next unless the user gave it.
+    fn settle(
+        &mut self,
+        step: &str,
+        reason: &str,
+        aim: Aim,
+        result: &mut dyn FnMut(&str, &str),
+    ) -> Option<Next> {
+        match self.confirm(step, reason, aim) {
+            Ok(true) => None,
+            Ok(false) if !self.refused() => Some(Next::Stopped),
+            Ok(false) => {
+                result("NOT DONE", "the user said no");
+                Some(self.denied(step))
+            }
+            Err(problem) => {
+                self.fail(step);
+                result("NOT DONE", &problem);
+                Some(Next::Look { image: false })
+            }
+        }
+    }
+    /// Puts the window where `moves` says, unless the user uses the mouse in it.
+    fn arrange(&mut self, moves: &Moves, rules: &Rules) -> Result<String, String> {
+        let pid = moves.window.pid;
+        let before = self.control.place.swap(pid, SeqCst);
+        if before != pid {
+            // The mouse was only looked at in the other app.
+            std::thread::sleep(hand::NOTICE);
+        }
+        let done = self.ready(rules);
+        let done = done.and_then(|()| self.desktop.place(&moves.window, &moves.to));
+        self.control.place.store(before, SeqCst);
+        done
+    }
     /// The window that an `arrange` is for, and where it has to go. What the action leaves out
     /// stays as it is.
-    fn arrangement(&mut self, action: &Value, rules: &Rules) -> Result<(Window, Frame), String> {
+    fn arrangement(&mut self, action: &Value, rules: &Rules) -> Result<Moves, String> {
         let id = match action["window"].as_i64() {
             Some(id) => id,
             None => self.target.as_ref().ok_or("no window is open")?.id,
@@ -1085,41 +1132,85 @@ impl<D: Desktop> Hands<'_, D> {
         let to = &screens[screen];
         let x = x.unwrap_or(was.x).clamp(0.0, 1.0 - SMALLEST);
         let y = y.unwrap_or(was.y).clamp(0.0, 1.0 - SMALLEST);
-        let width = width.unwrap_or(was.width).clamp(SMALLEST, 1.0 - x);
-        let height = height.unwrap_or(was.height).clamp(SMALLEST, 1.0 - y);
+        let width = width
+            .unwrap_or(was.width)
+            .clamp(SMALLEST, (1.0 - x).max(SMALLEST));
+        let height = height
+            .unwrap_or(was.height)
+            .clamp(SMALLEST, (1.0 - y).max(SMALLEST));
         let frame = Frame {
             x: to.x + x * to.width,
             y: to.y + y * to.height,
             width: width * to.width,
             height: height * to.height,
         };
-        Ok((window, frame))
+        Ok(Moves {
+            window,
+            to: frame,
+            part: Frame {
+                x,
+                y,
+                width,
+                height,
+            },
+            screen: screen + 1,
+        })
     }
-    /// Where a drag ends, and the element that is there.
-    fn end(&self, action: &Value) -> Result<((f64, f64), Option<safety::Row>), String> {
-        if let Some(id) = action["to"].as_u64() {
+    /// Where a drag begins and ends in the latest view, and what is there.
+    fn ends(&self, action: &Value) -> Result<Ends, String> {
+        let place = |id: &Value| {
+            let id = id.as_u64().ok_or("it needs the id of an element")?;
             let shown = self.shown.rows.iter().find(|row| u64::from(row.id) == id);
             let now = shown.and_then(|shown| again(shown, self.shown, &self.view));
-            let now = now.ok_or("the latest view has no such element to drag to")?;
+            let now = now.ok_or("the latest view has no such element, or another one")?;
             let seen = now.frame.within(&self.view.bounds);
-            let seen = seen.ok_or("the place to drag to is out of sight, so scroll to it first")?;
-            return Ok((middle(&seen), Some(now.clone())));
-        }
-        let to = self.spot(action)?;
-        // The smallest one that covers the place is what the user sees there.
-        let covers = |row: &&safety::Row| {
-            let (x, y) = (to.0 - row.frame.x, to.1 - row.frame.y);
-            (0.0..row.frame.width).contains(&x) && (0.0..row.frame.height).contains(&y)
+            let seen = seen.ok_or("one end of it is out of sight, so scroll to it first")?;
+            Ok::<_, String>((middle(&seen), now.clone()))
         };
-        let size = |row: &&safety::Row| row.frame.width * row.frame.height;
-        let rows = self.view.rows.iter().filter(covers);
-        let row = rows.min_by(|a, b| size(a).total_cmp(&size(b)));
-        Ok((to, row.cloned()))
+        let (from, _) = place(&action["id"])?;
+        // The mouse reaches whatever lies at a place, also what is behind something smaller. The
+        // title of a whole window or page says nothing about a place in it.
+        let at = |at: (f64, f64)| {
+            let covers = move |row: &&safety::Row| {
+                let (x, y) = (at.0 - row.frame.x, at.1 - row.frame.y);
+                let whole = matches!(row.role.as_str(), "AXWindow" | "AXWebArea");
+                let inside = (0.0..row.frame.width).contains(&x);
+                !whole && inside && (0.0..row.frame.height).contains(&y)
+            };
+            self.view.rows.iter().filter(covers)
+        };
+        let (to, onto) = if action["to"].is_null() {
+            let to = self.spot(action)?;
+            // The smallest one is what the user sees there.
+            let size = |row: &&safety::Row| row.frame.width * row.frame.height;
+            let row = at(to).min_by(|a, b| size(a).total_cmp(&size(b)));
+            (to, row.cloned())
+        } else {
+            let (to, row) = place(&action["to"])?;
+            (to, Some(row))
+        };
+        Ok(Ends {
+            from,
+            to,
+            onto,
+            under: at(from).chain(at(to)).cloned().collect(),
+        })
     }
-    fn drag(&mut self, from: (f64, f64), to: (f64, f64), rules: &Rules) -> Result<String, String> {
+    /// Drags between the ends as they are now. They can have moved since `judged`, but what lies
+    /// there must be the same.
+    fn drag(&mut self, action: &Value, judged: &Ends, rules: &Rules) -> Result<String, String> {
+        self.refresh(rules)?;
+        // The drag changes what was just read.
+        self.stale = true;
+        let ends = self.ends(action)?;
+        if !ends.alike(judged) {
+            return Err("something else is there now, so look again".into());
+        }
         let window = self.target.clone().ok_or("no window is open")?;
         self.ready(rules)?;
-        self.desktop.drag(&window, from, to)
+        let (control, host, epoch) = (self.control, self.host, self.epoch);
+        let go = || ready(control, host, epoch, rules).is_ok();
+        self.desktop.drag(&window, ends.from, ends.to, &go)
     }
     /// A place on the screen that the action names by `x` and `y` in the picture of the window.
     fn spot(&self, action: &Value) -> Result<(f64, f64), String> {
@@ -1194,18 +1285,18 @@ impl<D: Desktop> Hands<'_, D> {
         Ok(window)
     }
 
-    /// Asks for a yes and waits for it without a time limit. `aim` is there for an action in the
-    /// target and has its element, if any. Such an action is judged in `self.view`, so the target
-    /// must still mean the same when the question appears and when the yes comes.
-    fn confirm(
-        &mut self,
-        step: &str,
-        reason: &str,
-        aim: Option<Option<u32>>,
-    ) -> Result<bool, String> {
-        let judged = self.target.as_ref().filter(|_| aim.is_some());
+    /// Asks for a yes and waits for it without a time limit. What the action is about must still
+    /// be the same when the question appears and when the yes comes.
+    fn confirm(&mut self, step: &str, reason: &str, aim: Aim) -> Result<bool, String> {
+        let (element, moves) = match aim {
+            Aim::Elsewhere => (None, None),
+            Aim::Window(window) => (None, Some(window)),
+            Aim::Target(element) => (element, None),
+        };
+        let judged = self.target.as_ref();
+        let judged = judged.filter(|_| matches!(aim, Aim::Target(_)));
         let judged = judged.map(|window| Print::of(window, &self.view));
-        if !self.holds(judged.as_ref(), aim.flatten())? {
+        if !self.holds(judged.as_ref(), element)? {
             return Err("the window changed just now".into());
         }
         let number = self.control.ask();
@@ -1213,11 +1304,16 @@ impl<D: Desktop> Hands<'_, D> {
             number,
             step: step.into(),
             reason: reason.into(),
-            app: judged.as_ref().map(|it| it.app.clone()).unwrap_or_default(),
-            window: judged
-                .as_ref()
-                .map(|it| it.title.clone())
-                .unwrap_or_default(),
+            app: match (&judged, moves) {
+                (Some(it), _) => it.app.clone(),
+                (_, Some(window)) => window.app.clone(),
+                _ => String::new(),
+            },
+            window: match (&judged, moves) {
+                (Some(it), _) => it.title.clone(),
+                (_, Some(window)) => window.title.clone(),
+                _ => String::new(),
+            },
             // Only an action that does something with the fields needs a look at them.
             fields: judged
                 .as_ref()
@@ -1257,7 +1353,11 @@ impl<D: Desktop> Hands<'_, D> {
         }
         // The comparison comes last, so nothing slow lies between it and the action.
         self.step(step, StepState::Running);
-        if !self.holds(judged.as_ref(), aim.flatten())? {
+        let same = match moves {
+            Some(window) => self.stays(window)?,
+            None => self.holds(judged.as_ref(), element)?,
+        };
+        if !same {
             log::info(
                 "computer use",
                 "A yes did not count, because the window had changed",
@@ -1271,6 +1371,15 @@ impl<D: Desktop> Hands<'_, D> {
         Ok(self.alive())
     }
 
+    /// Whether a window is still the same one in the same place.
+    fn stays(&mut self, was: &Window) -> Result<bool, String> {
+        let windows = self.desktop.windows()?;
+        let now = windows.iter().find(|window| window.id == was.id);
+        Ok(now.is_some_and(|now| {
+            (now.pid, &now.app, now.bounds) == (was.pid, &was.app, was.bounds)
+                && still(&now.title) == still(&was.title)
+        }))
+    }
     /// Whether the target still means what it did in `judged`.
     fn holds(&mut self, judged: Option<&Print>, element: Option<u32>) -> Result<bool, String> {
         let Some(judged) = judged else {
@@ -1331,7 +1440,7 @@ impl<D: Desktop> Hands<'_, D> {
         let window = self.target.clone().ok_or("no window is open")?;
         let (control, host, epoch) = (self.control, self.host, self.epoch);
         if kind == "point" {
-            return self.point(&window, action, rules);
+            return self.point(&window, action, row, rules);
         }
         if kind == "draw" {
             return self.draw(&window, action, rules);
@@ -1379,10 +1488,16 @@ impl<D: Desktop> Hands<'_, D> {
     }
 
     /// Draws a loop around an element or a place in the picture.
-    fn point(&mut self, window: &Window, action: &Value, rules: &Rules) -> Result<String, String> {
+    fn point(
+        &mut self,
+        window: &Window,
+        action: &Value,
+        row: Option<u32>,
+        rules: &Rules,
+    ) -> Result<String, String> {
         let view = &self.view;
-        let frame = if let Some(id) = action["id"].as_u64() {
-            let row = view.rows.iter().find(|row| u64::from(row.id) == id);
+        let frame = if let Some(id) = row {
+            let row = view.rows.iter().find(|row| row.id == id);
             row.ok_or("no such element")?.frame
         } else {
             let (x, y) = self.spot(action)?;
@@ -1458,10 +1573,10 @@ impl<D: Desktop> Hands<'_, D> {
                 .map(|r| r.frame)
                 .collect(),
         };
-        if !(self.host.draw)(Some(mark.clone()))? {
+        if !(self.host.draw)(Some(mark.clone()), &|| self.alive())? {
             self.ready(rules)?;
             self.desktop.raise(window)?;
-            if !(self.host.draw)(Some(mark))? {
+            if !(self.host.draw)(Some(mark), &|| self.alive())? {
                 return Err("another window covers it".into());
             }
         }
@@ -1523,6 +1638,72 @@ impl<D: Desktop> Hands<'_, D> {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+}
+
+/// What the user decides about when Conch asks.
+enum Aim<'a> {
+    /// Something outside of any window.
+    Elsewhere,
+    /// The target, as `self.view` shows it, with the element that the action uses, if any.
+    Target(Option<u32>),
+    /// A window as a whole.
+    Window(&'a Window),
+}
+/// Where a window has to go.
+struct Moves {
+    window: Window,
+    to: Frame,
+    /// The same in parts of the screen.
+    part: Frame,
+    /// The number of the screen, from 1.
+    screen: usize,
+}
+impl Moves {
+    fn name(&self) -> String {
+        let (app, screen) = (&self.window.app, self.screen);
+        let percent = |part: f64| (part * 100.0).round();
+        let Frame {
+            x,
+            y,
+            width,
+            height,
+        } = self.part;
+        let [x, y, width, height] = [x, y, width, height].map(percent);
+        let half = match [x, y, width, height].map(|part| part as u8) {
+            [0, 0, 100, 100] => return format!("Make {app} fill screen {screen}"),
+            [0, 0, 50, 100] => "left",
+            [50, 0, 50, 100] => "right",
+            [0, 0, 100, 50] => "top",
+            [0, 50, 100, 50] => "bottom",
+            _ => {
+                return format!(
+                    "Move {app} to screen {screen}, {width}% by {height}% of it, {x}% from the left and {y}% from the top"
+                );
+            }
+        };
+        format!("Move {app} to the {half} half of screen {screen}")
+    }
+}
+/// The two ends of a drag.
+struct Ends {
+    from: (f64, f64),
+    to: (f64, f64),
+    /// The element at the second one.
+    onto: Option<safety::Row>,
+    /// Everything that lies under either of them.
+    under: Vec<safety::Row>,
+}
+impl Ends {
+    /// Whether the same things lie there. Their numbers and places can be other ones.
+    fn alike(&self, other: &Self) -> bool {
+        let name =
+            |row: &safety::Row| (row.role.clone(), row.label.clone(), row.identifier.clone());
+        let all = |ends: &Self| {
+            let rows = ends.onto.iter().chain(&ends.under);
+            rows.map(name).collect::<Vec<_>>()
+        };
+        all(self) == all(other)
     }
 }
 
@@ -1973,7 +2154,6 @@ fn describe(action: &Value, name: Option<&str>, onto: Option<&str>) -> String {
         "double" => format!("Double-click {name}"),
         "context" => format!("Open the menu of {name}"),
         "drag" => format!("Drag {name} to {}", onto.unwrap_or("another place")),
-        "arrange" => "Arrange the window".into(),
         "type" => format!("Type \"{}\" in {name}", word("text")),
         "set" => format!("Set {name} to \"{}\"", word("text")),
         "key" => format!(

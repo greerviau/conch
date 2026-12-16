@@ -38,6 +38,8 @@ pub fn pointer() -> (f64, f64) {
 }
 /// How often Conch looks at the mouse while a task runs.
 const GLANCE: Duration = Duration::from_millis(40);
+/// How long to wait until a move in an app that the task has just turned to is noticed.
+pub const NOTICE: Duration = GLANCE.saturating_mul(4);
 /// Tells `control` whether the user uses the mouse where its task works, until Conch quits.
 /// `working` is whether a task runs.
 pub fn watch(control: &Control, working: impl Fn() -> bool) {

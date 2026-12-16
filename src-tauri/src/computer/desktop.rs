@@ -57,9 +57,15 @@ pub trait Desktop: Send {
     fn double(&mut self, token: &str) -> Result<String, String>;
     /// Opens the menu that a click with the right button opens.
     fn context(&mut self, token: &str) -> Result<String, String>;
-    /// Drags from one place on the screen to another, both in `window`.
-    fn drag(&mut self, window: &Window, from: (f64, f64), to: (f64, f64))
-    -> Result<String, String>;
+    /// Drags from one place on the screen to another, both in `window`. `go` is as in
+    /// `type_text`.
+    fn drag(
+        &mut self,
+        window: &Window,
+        from: (f64, f64),
+        to: (f64, f64),
+        go: &dyn Fn() -> bool,
+    ) -> Result<String, String>;
     /// Moves a window and gives it another size.
     fn place(&mut self, window: &Window, to: &Frame) -> Result<String, String>;
     /// The part of each screen that windows can use, the main one first.
@@ -457,6 +463,7 @@ impl Desktop for Cua {
         window: &Window,
         from: (f64, f64),
         to: (f64, f64),
+        go: &dyn Fn() -> bool,
     ) -> Result<String, String> {
         // The driver counts in the pixels of its last picture of the window.
         let reader = "conch-check";
@@ -468,6 +475,10 @@ impl Desktop for Cua {
         let scale = picture.size.0 / bounds.width;
         let pixel = |at: (f64, f64)| ((at.0 - bounds.x) * scale, (at.1 - bounds.y) * scale);
         let (from, to) = (pixel(from), pixel(to));
+        // The picture takes a moment.
+        if !go() {
+            return Err("the user stopped it or turned to something else".into());
+        }
         self.act(
             "drag",
             json!({
@@ -771,13 +782,21 @@ echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
             pid: 1,
             ..Window::default()
         };
-        cua.drag(&window, (26.0, 42.0), (206.0, 102.0)).unwrap();
+        cua.drag(&window, (26.0, 42.0), (206.0, 102.0), &|| true)
+            .unwrap();
         let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
         let sent: Value = serde_json::from_str(calls.lines().last().unwrap()).unwrap();
         let sent = &sent["params"]["arguments"];
         let places = ["from_x", "from_y", "to_x", "to_y"].map(|name| sent[name].as_f64());
         assert_eq!(places, [10.0, 20.0, 100.0, 50.0].map(Some));
         assert_eq!((&sent["pid"], &sent["window_id"]), (&json!(1), &json!(7)));
+        // A stop can come while the picture is taken.
+        assert!(
+            cua.drag(&window, (26.0, 42.0), (206.0, 102.0), &|| false)
+                .is_err()
+        );
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(calls.matches("\"drag\"").count(), 1);
     }
     #[cfg(unix)]
     #[test]
