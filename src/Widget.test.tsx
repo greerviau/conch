@@ -671,10 +671,16 @@ it("moves with the pointer from all of it but its controls and text", async () =
     button: 0,
   });
   expect(moves()).toBe(2);
-  // A click that ended a move leaves the keyboard alone.
-  act(() => entry().blur());
+  // A move gives the keyboard back, also when the button goes up outside, and the click that
+  // ends it goes nowhere, even back where it began.
   fireEvent.mouseDown(empty, { button: 0, screenX: 40, screenY: 20 });
-  fireEvent.click(empty, { detail: 1, screenX: 240, screenY: 20 });
+  const given = calls("computer_release").length;
+  act(() => {
+    window.dispatchEvent(new CustomEvent("conch-dragged"));
+  });
+  expect(calls("computer_release")).toHaveLength(given + 1);
+  expect(document.activeElement).toBe(document.body);
+  fireEvent.click(empty, { detail: 1, screenX: 40, screenY: 20 });
   expect(document.activeElement).toBe(document.body);
   cleanup();
   ipc.mockClear();

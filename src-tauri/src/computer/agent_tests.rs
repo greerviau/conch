@@ -13,15 +13,12 @@ type Turns = Vec<Vec<&'static str>>;
 struct Script {
     turns: Arc<Mutex<VecDeque<Vec<&'static str>>>>,
     heard: Arc<Mutex<Vec<String>>>,
-    /// The pictures that came with the messages.
-    images: Arc<Mutex<Vec<Option<String>>>>,
     /// What the user answered to the questions of the assistant itself.
     answers: Arc<Mutex<Vec<bool>>>,
 }
 impl Brain for Script {
     fn turn(&mut self, message: Message, follow: &mut dyn Follow) -> Result<(), String> {
         self.heard.locked().push(message.text);
-        self.images.locked().push(message.image);
         let lines = self.turns.locked().pop_front().ok_or("the script ended")?;
         for text in lines {
             if let Some(step) = text.strip_prefix("ask ") {

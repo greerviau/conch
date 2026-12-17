@@ -428,8 +428,8 @@ export function Widget() {
   /** Whether the pointer is over the widget. macOS tells, because WebKit hears nothing of the
    * pointer while Conch is not the app in front, and keeps where it was. */
   const [near, setNear] = useState(false);
-  /** Where a press began on the screen. */
-  const pressed = useRef("");
+  /** Whether the last press moved the widget, which macOS tells after the button went up. */
+  const dragged = useRef(false);
   /** Whether the keyboard is in the answer, which then scrolls with the keys. */
   const [reading, setReading] = useState(false);
   const hearing = sight.state === "listening" || sight.state === "finishing";
@@ -476,6 +476,12 @@ export function Widget() {
     );
     const pointer = (e: Event) => setNear((e as CustomEvent<boolean>).detail);
     window.addEventListener("conch-near", pointer);
+    // The button can go up outside, where the page sees no click that gives the keyboard back.
+    const moved = () => {
+      dragged.current = true;
+      release();
+    };
+    window.addEventListener("conch-dragged", moved);
     let looked = false;
     const changes = listen<Look>("computer-look", (e) => {
       looked = true;
@@ -497,6 +503,7 @@ export function Widget() {
       void seen.then((stop) => stop());
       void talked.then((stop) => stop());
       window.removeEventListener("conch-near", pointer);
+      window.removeEventListener("conch-dragged", moved);
     };
   }, []);
   // A draft pauses the request, so nothing happens while the user types a correction. Hiding
@@ -563,7 +570,7 @@ export function Widget() {
         if (e.button !== 0 || target.closest("button, input, .widget-body"))
           return;
         e.preventDefault();
-        pressed.current = `${e.screenX} ${e.screenY}`;
+        dragged.current = false;
         void invoke("computer_drag").catch(() => undefined);
       }}
       onFocus={(e) => setReading(e.target.closest(".widget-body") !== null)}
@@ -572,9 +579,9 @@ export function Widget() {
         // Every click gives the widget the keyboard. Only typing and copying need it, and a
         // button that was pressed with the keyboard, which counts as no click.
         const copies = !getSelection()?.isCollapsed;
-        const moved = pressed.current !== `${e.screenX} ${e.screenY}`;
         // The empty field lies under the line that says what goes on.
-        if (e.detail && !moved && (e.target as Element).closest(".hint")) {
+        const field = (e.target as Element).closest(".hint");
+        if (e.detail && field && !dragged.current) {
           entry.current?.focus();
           return;
         }

@@ -152,11 +152,18 @@ static void conch_widget_place(NSWindow *panel, NSRect frame, NSScreen *screen) 
 @property(nonatomic) BOOL near;
 @end
 @implementation ConchHover
+- (void)run:(NSString *)script {
+    ((void (*)(id, SEL, NSString *, id))objc_msgSend)(self.page, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), script, nil);
+}
 - (void)tell:(BOOL)near {
     if (near == self.near) return;
     self.near = near;
-    NSString *script = [NSString stringWithFormat:@"window.dispatchEvent(new CustomEvent('conch-near', {detail: %@}))", near ? @"true" : @"false"];
-    ((void (*)(id, SEL, NSString *, id))objc_msgSend)(self.page, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), script, nil);
+    [self run:[NSString stringWithFormat:@"window.dispatchEvent(new CustomEvent('conch-near', {detail: %@}))", near ? @"true" : @"false"]];
+}
+// Only a move of the pointer counts, not a widget that appears under it.
+- (void)forget {
+    self.near = YES;
+    [self tell:NO];
 }
 - (void)mouseEntered:(NSEvent *)event {
     [self tell:YES];
@@ -269,9 +276,7 @@ void conch_widget_show(void *window, bool typing, int column, int row) {
         conch_widget_row = row;
         conch_widget_column = column;
         conch_widget_place(panel, frame, screen);
-        // Only a move of the pointer counts, not a widget that appears under it.
-        conch_hover.near = YES;
-        [conch_hover tell:NO];
+        [conch_hover forget];
     }
     panel.ignoresMouseEvents = NO;
     conch_fade(panel, true);
@@ -292,6 +297,8 @@ void conch_widget_hide(void *window) {
     if (!panel.isVisible) return;
     // What the user types while it fades is for the app in front.
     conch_widget_yield(window);
+    // It can come back before it faded out, without a place of its own.
+    [conch_hover forget];
     conch_fade(panel, false);
 }
 // Moves the widget with the pointer while the left button stays down. The drag of the window
@@ -303,10 +310,13 @@ void conch_widget_drag(void *window) {
     if (!(NSEvent.pressedMouseButtons & 1)) return;
     NSPoint from = NSEvent.mouseLocation, origin = panel.frame.origin;
     __weak NSWindow *weak = panel;
+    __block bool went = false;
     dragging = [NSTimer timerWithTimeInterval:1.0 / 120 repeats:YES block:^(NSTimer *timer) {
         NSWindow *moved = weak;
         if (!moved || !moved.isVisible || !(NSEvent.pressedMouseButtons & 1)) {
             [timer invalidate];
+            // The button can go up outside, where the page sees no click.
+            if (went) [conch_hover run:@"window.dispatchEvent(new CustomEvent('conch-dragged'))"];
             return;
         }
         NSPoint at = NSEvent.mouseLocation;
@@ -317,7 +327,9 @@ void conch_widget_drag(void *window) {
             if (NSMouseInRect(at, each.frame, NO)) screen = each;
         }
         // It stays on the screen, as it does when it grows.
+        NSPoint before = moved.frame.origin;
         conch_widget_place(moved, frame, screen);
+        went = went || !NSEqualPoints(before, moved.frame.origin);
     }];
     // The common modes go on while AppKit tracks the press.
     [NSRunLoop.mainRunLoop addTimer:dragging forMode:NSRunLoopCommonModes];
