@@ -780,10 +780,10 @@ fn the_judge_decides_when_a_request_is_finished() {
             .ends_with(&sent("Write a note that says hello."))
     );
 }
-/// Music or typing in the room: 60 ms of sound every 400 ms.
+/// Music or typing in the room: 40 ms of sound every 400 ms, too short to count as speech.
 fn beats(seconds: f32) -> Vec<f32> {
     let length = (seconds * RATE as f32) as usize;
-    let beat = |i: usize| i % (RATE * 2 / 5) < RATE * 6 / 100;
+    let beat = |i: usize| i % (RATE * 2 / 5) < RATE * 4 / 100;
     let level = |i: usize| if beat(i) { 0.04 } else { 0.001 };
     (0..length)
         .map(|i| level(i) * (i as f32 * 0.2).sin())
@@ -811,17 +811,80 @@ fn a_sound_that_goes_on_after_the_request_does_not_keep_it_open() {
             "Open Calculator and work out",
             words,
         ];
+        let first = room.jobs.len();
         let speech = speech_for(2.0).into_iter().zip(beats(2.0));
-        room.hear(speech.map(|(voice, room)| voice + room).collect());
-        let mut waited = 0;
-        while !submits(&room.acts()) {
-            room.hear(beats(0.1));
-            waited += 1;
-            assert!(waited < 30, "{verdict:?}: still open after 3 s");
+        let speech: Vec<f32> = speech.map(|(voice, room)| voice + room).collect();
+        let (mut ticks, mut whole) = (0, None);
+        loop {
+            let part = (ticks * RATE / 10).min(speech.len())..((ticks + 1) * RATE / 10);
+            let audio = speech
+                .get(part.start..part.end.min(speech.len()))
+                .unwrap_or_default();
+            room.hear(if audio.is_empty() {
+                beats(0.1)
+            } else {
+                audio.to_vec()
+            });
+            ticks += 1;
+            // The recognition that heard all of the words.
+            if room.jobs.len() >= first + 4 {
+                whole.get_or_insert(ticks);
+            }
+            if submits(&room.acts()) {
+                break;
+            }
+            assert!(ticks < 60, "{verdict:?}: still open");
         }
-        // The words stopped growing, which takes as long as a silence would.
-        assert!(waited >= 9, "{verdict:?}: {waited}");
+        // Once the words stopped growing, it takes as long as a silence would, and no longer.
+        let waited = ticks - whole.unwrap();
+        assert!((9..=10).contains(&waited), "{verdict:?}: {waited}");
     }
+}
+#[test]
+fn what_the_user_says_while_a_slow_recognition_runs_still_belongs_to_the_request() {
+    let mut room = room(HAND, &[]);
+    room.slow = true;
+    room.key(true);
+    room.key(false);
+    room.hear(
+        speech_for(1.0)
+            .into_iter()
+            .zip(beats(1.0))
+            .map(|(a, b)| a + b)
+            .collect(),
+    );
+    room.answer("Open Calculator.");
+    room.hear(beats(1.2));
+    room.answer("Open Calculator.");
+    // The user corrects it while the recognizer still works on what came before.
+    room.hear(speech_for(1.0));
+    room.answer("Open Calculator.");
+    room.answer("Open Calculator. No, open Notes.");
+    room.hear(quiet(1.2));
+    room.drain("Open Calculator. No, open Notes.");
+    let acts = room.acts();
+    assert!(
+        acts.contains(&submit("Open Calculator. No, open Notes.", false)),
+        "{acts:?}"
+    );
+}
+#[test]
+fn a_wake_word_alone_over_music_waits_for_the_request() {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut room = room(WAKE, &["Hey Jarvis"]);
+        room.hear(
+            speech_for(1.0)
+                .into_iter()
+                .zip(beats(1.0))
+                .map(|(a, b)| a + b)
+                .collect(),
+        );
+        room.hear(beats(3.0));
+        done.send(submits(&room.acts())).unwrap();
+    });
+    let sent = finished.recv_timeout(Duration::from_secs(20));
+    assert_eq!(sent, Ok(false));
 }
 #[test]
 fn a_slow_judge_is_waited_for_and_its_old_answers_do_not_count() {

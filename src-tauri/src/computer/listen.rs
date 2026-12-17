@@ -325,9 +325,15 @@ pub fn named_app<'a>(words: &str, apps: &'a [String]) -> Option<&'a str> {
     // One word counts only with a digit in it, because a word of every day can begin a name too:
     // "go to my activity and" is no request for Activity Monitor. A name with a digit is no such
     // word, so any word can follow it: "go to T3, type hello".
+    let said = |name: &[String]| rest.iter().zip(name).take_while(|(a, b)| a == b).count();
+    // Another name that begins the same way can be the one meant: "go to T3 Studio".
+    let alike = apps.iter().filter(|app| said(&spoken(app)) > 0).count();
+    if alike > 1 {
+        return None;
+    }
     let mut begun = apps.iter().filter(|app| {
         let name = spoken(app);
-        let said = rest.iter().zip(&name).take_while(|(a, b)| a == b).count();
+        let said = said(&name);
         let digit = name[..said]
             .iter()
             .any(|word| word.chars().any(|c| c.is_ascii_digit()));

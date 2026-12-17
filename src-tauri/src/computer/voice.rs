@@ -356,11 +356,27 @@ impl Talk {
             told: false,
         }
     }
+    /// Whether sound went on for as long as the silence that ends the request since its words
+    /// last grew, so a recognition can tell whether it added any. A short sound, such as a key
+    /// press, does not count as speech, and would otherwise bring a recognition only rarely.
+    fn steady_due(&self) -> bool {
+        let Some((words, since)) = &self.steady else {
+            return false;
+        };
+        let checked = self
+            .latest
+            .as_ref()
+            .is_some_and(|(_, to)| *to >= since + self.patience);
+        !words.is_empty() && !checked && self.end() >= since + self.patience && self.fresh().0 > 0
+    }
     /// Where the request ends because its words stopped growing, while sound went on.
     fn steady_end(&self) -> Option<usize> {
         let (words, since) = self.steady.as_ref()?;
         let (_, last) = self.latest.as_ref()?;
-        (!words.is_empty() && *last >= since + self.patience).then_some(*last)
+        let ended = !words.is_empty() && *last > self.idle && *last >= since + self.patience;
+        // Speech that came while the recognizer worked can still add words.
+        let spoken = self.heard.speech(*last, self.heard.audio.len()).0 * FRAME >= REFRESH;
+        (ended && !spoken).then_some(*last)
     }
     /// Where the request ends as far as that is known.
     fn end(&self) -> usize {
@@ -1114,7 +1130,7 @@ impl Voice {
             match gap {
                 // After the wake word alone the request is still to come.
                 Some(gap) if request.is_empty() || meant == Some(false) => {
-                    (talk.gap, talk.idle) = (None, gap);
+                    (talk.gap, talk.idle, talk.steady) = (None, gap, None);
                     if talk.by == By::Live {
                         if talk.told {
                             acts.push(Act::Speaking(false));
@@ -1162,6 +1178,7 @@ impl Voice {
             (part, false)
         } else if fresh >= SPEECH
             && (talk.stage == Stage::Closed || fresh * FRAME >= REFRESH || silence >= PAUSE)
+            || talk.stage == Stage::Open && talk.steady_due()
         {
             (talk.open..talk.end(), true)
         } else if talk.stage == Stage::Closed {

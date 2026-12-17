@@ -648,6 +648,10 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             self.tell(Event::Phase(Phase::Looking));
             if let Some((before, query)) = self.loading.take() {
                 self.settle(&before, query.as_deref(), epoch);
+                // The user can have begun to type or dictate meanwhile.
+                if clear(&self.control, &self.host, epoch).is_none() {
+                    return Ok(Next::Stopped);
+                }
             }
             let rules = (self.host.rules)();
             let (view, seen) = self.observe(image, &rules)?;

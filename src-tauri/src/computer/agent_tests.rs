@@ -2294,6 +2294,35 @@ fn a_page_that_is_coming_is_not_read_once_its_app_is_blocked() {
     assert_eq!(*session.fake.viewed.locked(), *at_press.locked());
 }
 #[test]
+fn a_page_that_is_coming_is_not_read_while_the_user_dictates() {
+    let session = session(vec![vec![r#"{"do":"press","id":1}"#], vec![DONE]]);
+    session.fake.mail.locked().composing = false;
+    *session.fake.link.locked() = Some(3);
+    let (dictating, read) = (session.dictating.clone(), Arc::new(AtomicBool::new(false)));
+    let (now, wrong) = (dictating.clone(), read.clone());
+    *session.fake.on_view.locked() = Some(Arc::new(move || {
+        if now.load(SeqCst) {
+            wrong.store(true, SeqCst);
+        }
+    }));
+    // The user begins to dictate while Conch waits for the page.
+    *session.fake.on_press.locked() = Some(Box::new(move || {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            dictating.store(true, SeqCst);
+            std::thread::sleep(Duration::from_millis(400));
+            dictating.store(false, SeqCst);
+        });
+    }));
+    let mut agent = session.agent.unwrap();
+    agent.run(
+        "write a new message",
+        session.control.interrupt(),
+        Said::Whole,
+    );
+    assert!(!read.load(SeqCst));
+}
+#[test]
 fn a_yes_is_never_asked_on_a_window_that_was_read_only_in_part() {
     const FIND: &str = r#"{"do":"find","text":"send"}"#;
     let session = session(vec![vec![FIND], vec![SEND], vec![DONE]]);

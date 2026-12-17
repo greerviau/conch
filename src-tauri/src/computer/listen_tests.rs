@@ -401,6 +401,8 @@ fn an_app_is_opened_early_only_when_the_words_leave_no_doubt() {
     // Unless they begin more than one name.
     let two = ["T3 Code (Beta)".to_string(), "T3 Studio".to_string()];
     assert_eq!(named_app("go to T3 and send", &two), None);
+    assert_eq!(named_app("go to T3 Studio", &two), None);
+    assert_eq!(named_app("go to T3 Studio and", &two), Some("T3 Studio"));
 }
 
 #[test]

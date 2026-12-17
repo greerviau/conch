@@ -32,6 +32,7 @@ pub struct Mail {
 /// An element: role, label, and place.
 pub type Extra = (&'static str, &'static str, Frame);
 type Event = Box<dyn FnOnce() + Send>;
+type Hook = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone, Default)]
 pub struct Fake {
     pub mail: Arc<Mutex<Mail>>,
@@ -78,6 +79,8 @@ pub struct Fake {
     pub on_press: Arc<Mutex<Option<Event>>>,
     /// How many times a window was read.
     pub viewed: Arc<Mutex<u32>>,
+    /// Called at every reading of a window.
+    pub on_view: Arc<Mutex<Option<Hook>>>,
     reads: u32,
 }
 
@@ -141,6 +144,9 @@ impl Desktop for Fake {
     ) -> Result<View, String> {
         self.reads += 1;
         *self.viewed.lock().unwrap() += 1;
+        if let Some(event) = self.on_view.lock().unwrap().clone() {
+            event();
+        }
         if let Some(start) = self.start.lock().unwrap().take() {
             start.store(true, SeqCst);
         }
