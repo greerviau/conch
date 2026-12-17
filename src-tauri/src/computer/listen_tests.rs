@@ -357,6 +357,7 @@ fn an_app_is_opened_early_only_when_the_words_leave_no_doubt() {
         "Visual Studio Code",
         "Notes",
         "T3 Code",
+        "Activity Monitor",
     ];
     let apps = apps.map(str::to_string);
     for (words, app) in [
@@ -379,6 +380,9 @@ fn an_app_is_opened_early_only_when_the_words_leave_no_doubt() {
         ("go to T3 and send a message", Some("T3 Code")),
         ("Go to T-3, then", Some("T3 Code")),
         ("go to T3", None),
+        ("Go to Visual Studio and", Some("Visual Studio Code")),
+        // A word of every day can begin a name too.
+        ("Go to my activity and show yesterday's workouts", None),
         ("go to T3 Code", None),
     ] {
         assert_eq!(named_app(words, &apps), app, "{words}");

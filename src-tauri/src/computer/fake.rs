@@ -71,6 +71,13 @@ pub struct Fake {
     /// still show the window as it was before.
     pub link: Arc<Mutex<Option<u32>>>,
     behind: Arc<Mutex<u32>>,
+    /// How many readings after those show a page that is still loading.
+    pub between: Arc<Mutex<u32>>,
+    loading: Arc<Mutex<u32>>,
+    /// What happens when something is pressed.
+    pub on_press: Arc<Mutex<Option<Event>>>,
+    /// How many times a window was read.
+    pub viewed: Arc<Mutex<u32>>,
     reads: u32,
 }
 
@@ -111,6 +118,9 @@ impl Desktop for Fake {
                     "Mail",
                     if mail.composing && !mail.subject.is_empty() {
                         &mail.subject
+                    } else if *self.behind.lock().unwrap() == 0 && *self.loading.lock().unwrap() > 0
+                    {
+                        "Loading"
                     } else if mail.composing != (*self.behind.lock().unwrap() > 0) {
                         "New Message"
                     } else {
@@ -130,6 +140,7 @@ impl Desktop for Fake {
         query: Option<&str>,
     ) -> Result<View, String> {
         self.reads += 1;
+        *self.viewed.lock().unwrap() += 1;
         if let Some(start) = self.start.lock().unwrap().take() {
             start.store(true, SeqCst);
         }
@@ -141,8 +152,15 @@ impl Desktop for Fake {
             *behind = behind.saturating_sub(1);
             late
         };
+        let between = !late && {
+            let mut loading = self.loading.lock().unwrap();
+            let between = *loading > 0;
+            *loading = loading.saturating_sub(1);
+            between
+        };
         let composing = mail.composing != late;
         let elements: Vec<(&str, &str, &str)> = match (window.id, composing) {
+            (1, _) if between => vec![("AXWindow", "Loading", "")],
             (1, true) => vec![
                 ("AXWindow", "New Message", ""),
                 ("AXButton", "Send", ""),
@@ -293,6 +311,10 @@ impl Desktop for Fake {
         self.presses.lock().unwrap().push(pressed);
         if let Some(late) = *self.link.lock().unwrap() {
             *self.behind.lock().unwrap() = late;
+            *self.loading.lock().unwrap() = *self.between.lock().unwrap();
+        }
+        if let Some(event) = self.on_press.lock().unwrap().take() {
+            event();
         }
         if !mail.broken.is_empty() {
             return Err(mail.broken.clone());

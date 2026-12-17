@@ -62,6 +62,7 @@ pub enum Said {
 const EARLY: [&str; 7] = [
     "open", "window", "arrange", "press", "scroll", "look", "wait",
 ];
+const PART: &str = "this needs a yes of the user, and Conch asks only on a whole reading of the window. Look again without find";
 const LATER: &str = "the user has not finished speaking, so wait for the whole request";
 
 /// What the user wants right now. The widget changes it while the agent works.
@@ -330,8 +331,9 @@ pub struct Agent<D: Desktop, B: Brain> {
     undelivered: Vec<String>,
     /// The words that the next reading of the window looks for, when the model asked for them.
     query: Option<String>,
-    /// The window before a link was pressed, until the page that it opens has come.
-    loading: Option<Print>,
+    /// The window before a link was pressed, with the words its reading looked for, until the
+    /// page that the link opens has come.
+    loading: Option<(Print, Option<String>)>,
     interrupted: bool,
     /// Whether the interrupted request goes on when the words that interrupted it were for
     /// someone else.
@@ -512,9 +514,12 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         self.undelivered.clear();
         (self.interrupted, self.begun) = (false, false);
         (self.task, self.denied) = (false, false);
+        (self.query, self.loading) = (None, None);
     }
 
     pub fn run(&mut self, request: &str, epoch: u64, said: Said) {
+        // What the model looked for and the page it waited for belong to the request before.
+        (self.query, self.loading) = (None, None);
         if !self.control.current(epoch) {
             // A newer message came first, so the model gets these words with it. After a stop
             // it never does.
@@ -641,8 +646,8 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                 return Ok(Next::Stopped);
             }
             self.tell(Event::Phase(Phase::Looking));
-            if let Some(before) = self.loading.take() {
-                self.settle(&before, epoch);
+            if let Some((before, query)) = self.loading.take() {
+                self.settle(&before, query.as_deref(), epoch);
             }
             let rules = (self.host.rules)();
             let (view, seen) = self.observe(image, &rules)?;
@@ -748,18 +753,28 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
 
     /// Waits until the page that a link opened has replaced `before`, and then until two readings
     /// a moment apart agree, so the model does not see a page that is still coming.
-    fn settle(&mut self, before: &Print, epoch: u64) {
+    /// The readings look for the same words as the one that found the link, so they compare.
+    fn settle(&mut self, before: &Print, query: Option<&str>, epoch: u64) {
         let Some(target) = self.target.clone() else {
             return;
         };
         let start = Instant::now();
         let (mut changed, mut last) = (false, None::<Print>);
-        while self.control.current(epoch) && start.elapsed() < SETTLE {
+        // A reading can take long, so none starts when the time is nearly up.
+        while self.control.current(epoch) && start.elapsed() + STEADY < SETTLE {
+            // Nothing is read while the user types or dictates, or once the app is not allowed.
+            if held(&self.control, &self.host).is_some() {
+                return;
+            }
             let all = self.desktop.windows().unwrap_or_default();
-            let Some(window) = all.into_iter().find(|window| window.id == target.id) else {
+            let same = |window: &Window| window.id == target.id && window.pid == target.pid;
+            let Some(window) = all.into_iter().find(same) else {
                 return;
             };
-            let Ok(view) = self.desktop.view(&window, false, "conch-check", None) else {
+            if (self.host.rules)().blocked(&window.app) {
+                return;
+            }
+            let Ok(view) = self.desktop.view(&window, false, "conch-check", query) else {
                 return;
             };
             let now = Print::of(&window, &view);
@@ -917,8 +932,8 @@ struct Hands<'a, D: Desktop> {
     old: &'a mut bool,
     /// The words that the next reading looks for.
     query: &'a mut Option<String>,
-    /// The window before a link was pressed.
-    loading: &'a mut Option<Print>,
+    /// The window before a link was pressed, with the words its reading looked for.
+    loading: &'a mut Option<(Print, Option<String>)>,
     request: &'a str,
     epoch: u64,
     said: Said,
@@ -1206,6 +1221,12 @@ impl<D: Desktop> Hands<'_, D> {
             Verdict::Ask(_) if early => {
                 result("NOT DONE", LATER);
                 return Next::Done;
+            }
+            // A yes counts only while nothing that matters changed, which a reading of a part
+            // of the window cannot tell.
+            Verdict::Ask(_) if self.view.query.is_some() || self.shown.query.is_some() => {
+                result("NOT DONE", PART);
+                return Next::Look { image: false };
             }
             Verdict::Ask(reason) => {
                 let aim = match whole {
@@ -1627,12 +1648,14 @@ impl<D: Desktop> Hands<'_, D> {
         if kind == "draw" {
             return self.draw(&window, action, rules);
         }
-        self.ready(rules)?;
         // A link loads a page, which can come after the next reading.
         let link = row.and_then(|id| self.view.rows.iter().find(|row| row.id == id));
         if matches!(kind, "press" | "double") && link.is_some_and(|row| row.role == "AXLink") {
-            *self.loading = Some(Print::of(&window, &self.view));
+            let before = Print::of(&window, &self.view);
+            *self.loading = Some((before, self.view.query.clone()));
         }
+        // Nothing may come between this and the input.
+        self.ready(rules)?;
         match kind {
             "press" => self.desktop.press(element()?),
             "double" => self.desktop.double(element()?),

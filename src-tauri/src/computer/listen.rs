@@ -307,11 +307,15 @@ pub fn named_app<'a>(words: &str, apps: &'a [String]) -> Option<&'a str> {
     }
     // The first words of one name, after which the sentence goes on: "go to T3 and write".
     let joiners = ["and", "then", "to", "so", "please", "now"];
+    // One word counts only with a digit in it, because a word of every day can begin a name too:
+    // "go to my activity and" is no request for Activity Monitor.
     let mut begun = apps.iter().filter(|app| {
         let name = spoken(app);
         let said = rest.iter().zip(&name).take_while(|(a, b)| a == b).count();
+        let distinct = said > 1 || name[0].chars().any(|c| c.is_ascii_digit());
         said > 0
             && said < name.len()
+            && distinct
             && rest
                 .get(said)
                 .is_some_and(|next| joiners.contains(&next.as_str()))

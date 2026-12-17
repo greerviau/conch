@@ -15,17 +15,21 @@ struct Script {
     heard: Arc<Mutex<Vec<String>>>,
     /// What the user answered to the questions of the assistant itself.
     answers: Arc<Mutex<Vec<bool>>>,
-    /// The line "finish" ends the speech of the user here, as a whole request does, and "fail"
-    /// ends the turn with an error.
+    /// The line "finish" ends the speech of the user here, as a whole request does, "stop" is a
+    /// stop of the user, and "fail" ends the turn with an error.
     control: Option<Arc<Control>>,
 }
 impl Brain for Script {
     fn turn(&mut self, message: Message, follow: &mut dyn Follow) -> Result<(), String> {
         self.heard.locked().push(message.text);
         let lines = self.turns.locked().pop_front().ok_or("the script ended")?;
+        // The user can stop it after the last action of a turn too.
+        let stops = lines.last() == Some(&"stop");
         for text in lines {
             if text == "finish" {
                 self.control.as_ref().expect("a control").go_on(true);
+            } else if text == "stop" {
+                self.control.as_ref().expect("a control").stop();
             } else if text == "fail" {
                 return Err("the assistant failed".into());
             } else if let Some(step) = text.strip_prefix("ask ") {
@@ -37,6 +41,9 @@ impl Brain for Script {
             } else if !follow.alive() || !follow.line(text) {
                 break;
             }
+        }
+        if stops {
+            self.control.as_ref().expect("a control").stop();
         }
         Ok(())
     }
@@ -2226,8 +2233,10 @@ fn what_the_reading_leaves_out_is_found_by_its_words() {
 fn a_page_that_a_link_opens_is_read_once_it_has_come() {
     let session = session(vec![vec![r#"{"do":"press","id":1}"#], vec![DONE]]);
     session.fake.mail.locked().composing = false;
-    // The next three readings still show the page before the link, and two of them agree.
+    // The next three readings still show the page before the link, and two of them agree. Then
+    // two show a page that is still loading.
     *session.fake.link.locked() = Some(3);
+    *session.fake.between.locked() = 2;
     let mut agent = session.agent.unwrap();
     let epoch = session.control.interrupt();
     agent.run("write a new message", epoch, Said::Whole);
@@ -2237,6 +2246,82 @@ fn a_page_that_a_link_opens_is_read_once_it_has_come() {
         "{}",
         heard[1]
     );
+}
+#[test]
+fn a_link_that_was_found_by_its_words_is_followed_until_its_page_has_come() {
+    const FIND: &str = r#"{"do":"find","text":"new"}"#;
+    let session = session(vec![
+        vec![FIND],
+        vec![r#"{"do":"press","id":1}"#],
+        vec![DONE],
+    ]);
+    session.fake.mail.locked().composing = false;
+    *session.fake.link.locked() = Some(3);
+    let mut agent = session.agent.unwrap();
+    agent.run(
+        "write a new message",
+        session.control.interrupt(),
+        Said::Whole,
+    );
+    let heard = session.script.heard.locked();
+    assert!(
+        heard[2].contains(r#"AXWindow "New Message""#),
+        "{}",
+        heard[2]
+    );
+}
+#[test]
+fn a_page_that_is_coming_is_not_read_once_its_app_is_blocked() {
+    let session = session(vec![vec![r#"{"do":"press","id":1}"#], vec![DONE]]);
+    session.fake.mail.locked().composing = false;
+    *session.fake.link.locked() = Some(3);
+    let (rules, viewed) = (session.rules.clone(), session.fake.viewed.clone());
+    let at_press = Arc::new(Mutex::new(0));
+    let seen = at_press.clone();
+    *session.fake.on_press.locked() = Some(Box::new(move || {
+        rules.locked().apps = vec![AppRule {
+            name: "Mail".into(),
+            access: Access::Blocked,
+        }];
+        *seen.locked() = *viewed.locked();
+    }));
+    let mut agent = session.agent.unwrap();
+    agent.run(
+        "write a new message",
+        session.control.interrupt(),
+        Said::Whole,
+    );
+    assert_eq!(*session.fake.viewed.locked(), *at_press.locked());
+}
+#[test]
+fn a_yes_is_never_asked_on_a_window_that_was_read_only_in_part() {
+    const FIND: &str = r#"{"do":"find","text":"send"}"#;
+    let session = session(vec![vec![FIND], vec![SEND], vec![DONE]]);
+    let mut agent = session.agent.unwrap();
+    agent.run("send it", session.control.interrupt(), Said::Whole);
+    let events: Vec<_> = session.events.try_iter().collect();
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Ask(_))),
+        "{events:?}"
+    );
+    assert!(session.fake.mail.locked().sent.is_empty());
+    let heard = session.script.heard.locked();
+    assert!(heard[2].contains("NOT DONE press [1]"), "{}", heard[2]);
+}
+#[test]
+fn words_that_were_looked_for_do_not_narrow_the_next_request() {
+    const FIND: &str = r#"{"do":"find","text":"maya"}"#;
+    let session = session(vec![vec![FIND, "stop"], vec![DONE]]);
+    session.fake.mail.locked().composing = false;
+    let mut agent = session.agent.unwrap();
+    agent.run(
+        "open the mail from Maya",
+        session.control.interrupt(),
+        Said::Whole,
+    );
+    agent.run("open the invoice", session.control.interrupt(), Said::Whole);
+    let heard = session.script.heard.locked();
+    assert!(heard[1].contains("Northwind"), "{}", heard[1]);
 }
 #[test]
 fn no_button_is_pressed_before_the_request_is_finished() {
