@@ -154,6 +154,9 @@ pub struct ComputerUse {
     pub linger: u32,
     /// What counts as a yes when Conch asks for one.
     pub approval: voice::Approval,
+    /// Whether actions in a row skip the wait for what each one opens. Conch still waits for
+    /// the last one before it reads the screen.
+    pub quick: bool,
     /// The access of every application without a rule.
     pub access: safety::Access,
     /// The access of terminals, code editors, and System Settings without a rule.
@@ -190,6 +193,7 @@ impl Default for ComputerUse {
             tuck: true,
             linger: 30,
             approval: voice::Approval::default(),
+            quick: true,
             access: safety::Access::default(),
             careful: safety::Access::Every,
             apps: vec![],
@@ -792,7 +796,13 @@ pub fn setup(app: &AppHandle) {
             }),
         };
         let app = handle.clone();
-        let desktop = Cua::new(Box::new(move |lend| widget::lend_keyboard(&app, lend)));
+        let keyboard = Box::new(move |lend| widget::lend_keyboard(&app, lend));
+        let app = handle.clone();
+        let quick = Box::new(move || {
+            let state = app.state::<AppState>();
+            state.inner.locked().settings.computer_use.quick
+        });
+        let desktop = Cua::new(keyboard, quick);
         let mut agent = Agent::new(desktop, Brains::default(), control, host);
         work(&handle, &orders, &mut agent);
     });

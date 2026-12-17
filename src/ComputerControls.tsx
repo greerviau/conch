@@ -253,6 +253,18 @@ export function Controls({
           />
         </Row>
       </Group>
+      <Group title="Actions">
+        <Row
+          title="Quick actions"
+          note="Waits for the app only before Conch looks again, not after every click."
+        >
+          <Toggle
+            label="Quick actions"
+            checked={draft.quick}
+            onChange={(quick) => onChange({ quick })}
+          />
+        </Row>
+      </Group>
       <Memory draft={draft} onChange={onChange} />
     </div>
   );

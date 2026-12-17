@@ -84,6 +84,7 @@ const fixture = () => ({
       position: "bottom-right",
       linger: 30,
       approval: "click",
+      quick: true,
       access: "sensitive",
       careful: "every",
       apps: [],

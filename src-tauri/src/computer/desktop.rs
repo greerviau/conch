@@ -134,22 +134,52 @@ impl Drop for Link {
     }
 }
 
-#[derive(Default)]
 pub struct Cua {
     link: Option<Link>,
     /// Takes the keyboard from the widget and gives it back.
     keyboard: Option<Keyboard>,
+    /// Whether actions skip the wait of the driver for what they open.
+    quick: Box<dyn Fn() -> bool + Send>,
+    /// When the last action that skipped it was sent.
+    acted: Option<Instant>,
+}
+impl Default for Cua {
+    fn default() -> Self {
+        Self {
+            link: None,
+            keyboard: None,
+            quick: Box::new(|| false),
+            acted: None,
+        }
+    }
 }
 /// Called with true before keys are sent to the app in front, and with false afterwards.
 /// Returns whether it is done.
 pub type Keyboard = Box<dyn Fn(bool) -> bool + Send>;
+/// How long the driver waits after an action for a new window, menu, dialog, or app in front.
+const CATCH_UP: Duration = Duration::from_millis(300);
+/// The actions whose wait the driver can skip.
+const SKIPS: [&str; 8] = [
+    "click",
+    "double_click",
+    "right_click",
+    "drag",
+    "press_key",
+    "hotkey",
+    "set_value",
+    "scroll",
+];
+/// What reads the screen, and has to see what the last action opened.
+const READS: [&str; 3] = ["list_windows", "get_window_state", "get_desktop_state"];
 
 impl Cua {
-    /// A driver that sends keys while `keyboard` keeps them away from the widget.
-    pub fn new(keyboard: Keyboard) -> Self {
+    /// A driver that sends keys while `keyboard` keeps them away from the widget, and that
+    /// skips the wait after each action while `quick` says so.
+    pub fn new(keyboard: Keyboard, quick: Box<dyn Fn() -> bool + Send>) -> Self {
         Self {
-            link: None,
             keyboard: Some(keyboard),
+            quick,
+            ..Self::default()
         }
     }
     /// Brings the window to the front for input that goes wherever the keyboard is. The
@@ -187,7 +217,17 @@ impl Cua {
         Ok(link)
     }
     /// Calls a tool and returns its answer, also when that is a refusal.
-    fn ask(&mut self, tool: &str, arguments: Value) -> Result<Value, String> {
+    fn ask(&mut self, tool: &str, mut arguments: Value) -> Result<Value, String> {
+        // Actions in a row need not wait for each other. A reading waits for the last one.
+        if READS.contains(&tool)
+            && let Some(acted) = self.acted.take()
+        {
+            std::thread::sleep(CATCH_UP.saturating_sub(acted.elapsed()));
+        }
+        if SKIPS.contains(&tool) && (self.quick)() {
+            arguments["post_action_wait"] = json!("none");
+            self.acted = Some(Instant::now());
+        }
         if self.link.is_none() {
             self.link = Some(self.connect()?);
         }
@@ -855,7 +895,41 @@ echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
         let link = Link::start(Command::new("/bin/sh").args(["-c", &script])).unwrap();
         Cua {
             link: Some(link),
-            keyboard: None,
+            ..Cua::default()
+        }
+    }
+    /// Quick actions skip the wait of the driver after each one, and the next reading waits
+    /// for what the last one opened instead.
+    #[cfg(unix)]
+    #[test]
+    fn quick_actions_wait_once_before_the_next_reading() {
+        let body = r#"echo '{"id":'$n',"result":{"structuredContent":{"windows":[]}}}'"#;
+        for quick in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cua = made_up(dir.path(), body);
+            cua.quick = Box::new(move || quick);
+            cua.acted = None;
+            let start = Instant::now();
+            for _ in 0..3 {
+                cua.press("s0:1").unwrap();
+            }
+            let pressed = start.elapsed();
+            cua.windows().unwrap();
+            let read = start.elapsed();
+            cua.windows().unwrap();
+            let again = start.elapsed() - read;
+            let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+            let skipped = calls.matches(r#""post_action_wait":"none""#).count();
+            assert_eq!(skipped, if quick { 3 } else { 0 });
+            if quick {
+                assert!(
+                    read >= CATCH_UP && read - pressed >= CATCH_UP / 2,
+                    "{read:?}"
+                );
+            } else {
+                assert!(read - pressed < CATCH_UP / 2, "{read:?}");
+            }
+            assert!(again < CATCH_UP / 2, "{again:?}");
         }
     }
     /// Words narrow a reading to the elements that contain them, wherever they are in the window.
@@ -1038,7 +1112,7 @@ echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
         let link = Link::start(command.arg("60")).unwrap();
         let mut cua = Cua {
             link: Some(link),
-            keyboard: None,
+            ..Cua::default()
         };
         let start = Instant::now();
         let text = "a".repeat(1_000_000);

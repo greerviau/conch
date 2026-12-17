@@ -74,6 +74,7 @@ const saved: ComputerUse = {
   tuck: true,
   linger: 30,
   approval: "click",
+  quick: true,
   access: "sensitive",
   careful: "every",
   apps: [],
@@ -422,6 +423,7 @@ it("turns each way to listen and to answer on and off", async () => {
     ["Speak answers", { speak: true }],
     ["Hide in full screen", { tuck: false }],
     ["Draw on the screen", { draw: false }],
+    ["Quick actions", { quick: false }],
   ] as const) {
     fireEvent.click(screen.getByRole("checkbox", { name }));
     expect(changed).toHaveBeenLastCalledWith(patch);

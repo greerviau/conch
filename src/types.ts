@@ -253,6 +253,8 @@ export type ComputerUse = {
   linger: number;
   /** What counts as a yes when Conch asks: only a click, also a whole phrase, or also a yes. */
   approval: "click" | "phrase" | "yes";
+  /** Whether actions in a row skip the wait for what each one opens. */
+  quick: boolean;
   /** The access of every app without a rule. */
   access: Access;
   /** The access of terminals, code editors, and System Settings without a rule. */

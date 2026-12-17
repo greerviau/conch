@@ -259,7 +259,9 @@ The app in front stays in front, except while Conch presses keys, or types into 
 
 A request can be "reply to Robin that 7:30 works", "pause the video", "put this next to my notes", or "where do I change the font?". The widget says where Conch works, and then shows the answer. Conch says nothing about what you can see happen, such as an app that opened or a message that went out. It answers questions, asks what it cannot tell, and says what did not work. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
 
-Controls groups the other choices under Listening, Wake words, Answers, Widget, and Memory.
+Controls groups the other choices under Listening, Wake words, Answers, Widget, Actions, and Memory.
+
+Quick actions, on by default, lets actions in a row follow each other without a wait. Cua Driver otherwise waits up to 0.3 seconds after each click, key, scroll, or drag for a window, menu, or dialog that it opens. Conch still waits for the last action before it reads the screen again, so it sees what that action opened. In Calculator, a click took about 340 ms with it and 680 ms without it.
 
 ### The size of the widget
 
