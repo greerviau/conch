@@ -321,6 +321,10 @@ struct Talk {
     judged: Option<(String, Option<Verdict>)>,
     /// The silence that ends the request.
     patience: usize,
+    /// The words so far, and where the audio ended when they were first recognized. A sound
+    /// that goes on for as long as the silence that ends a request, and adds no words, is no
+    /// speech, such as music or typing that keeps the room from going quiet.
+    steady: Option<(String, usize)>,
     /// Whether the running request was told to wait.
     told: bool,
 }
@@ -348,8 +352,15 @@ impl Talk {
             judging: None,
             judged: None,
             patience: END,
+            steady: None,
             told: false,
         }
+    }
+    /// Where the request ends because its words stopped growing, while sound went on.
+    fn steady_end(&self) -> Option<usize> {
+        let (words, since) = self.steady.as_ref()?;
+        let (_, last) = self.latest.as_ref()?;
+        (!words.is_empty() && *last >= since + self.patience).then_some(*last)
     }
     /// Where the request ends as far as that is known.
     fn end(&self) -> usize {
@@ -1086,6 +1097,7 @@ impl Voice {
             };
             let gap = talk.gap;
             let gap = gap.or_else(|| talk.heard.gap(talk.idle, talk.patience));
+            let gap = gap.or_else(|| talk.steady_end());
             let (request, woken) = self.request(talk);
             let meant = self.meant(talk, &request, woken);
             // Conch's own words need no judge.
@@ -1198,6 +1210,15 @@ impl Voice {
                     talk.done.push(text);
                 } else if pending.range.start == talk.open {
                     talk.latest = Some((text, pending.range.end));
+                }
+                let words = talk.words().to_lowercase();
+                let words: String = words.chars().filter(|c| c.is_alphanumeric()).collect();
+                if talk
+                    .steady
+                    .as_ref()
+                    .is_none_or(|(known, _)| *known != words)
+                {
+                    talk.steady = Some((words, pending.range.end));
                 }
                 self.hear()
             }

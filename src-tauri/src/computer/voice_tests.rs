@@ -780,6 +780,49 @@ fn the_judge_decides_when_a_request_is_finished() {
             .ends_with(&sent("Write a note that says hello."))
     );
 }
+/// Music or typing in the room: 60 ms of sound every 400 ms.
+fn beats(seconds: f32) -> Vec<f32> {
+    let length = (seconds * RATE as f32) as usize;
+    let beat = |i: usize| i % (RATE * 2 / 5) < RATE * 6 / 100;
+    let level = |i: usize| if beat(i) { 0.04 } else { 0.001 };
+    (0..length)
+        .map(|i| level(i) * (i as f32 * 0.2).sin())
+        .collect()
+}
+#[test]
+fn a_sound_that_goes_on_after_the_request_does_not_keep_it_open() {
+    let words = "Open Calculator and work out twelve times seven.";
+    let unsure = Verdict {
+        finished: 0.23,
+        ..SURE
+    };
+    for verdict in [None, Some(unsure)] {
+        // The sound alone has no words.
+        let mut room = judging(&[""], verdict);
+        room.voice.configure(Options {
+            judge: verdict.is_some(),
+            ..options(true, false)
+        });
+        room.hear(beats(3.0));
+        room.acts();
+        room.texts = vec![
+            "Open",
+            "Open Calculator and",
+            "Open Calculator and work out",
+            words,
+        ];
+        let speech = speech_for(2.0).into_iter().zip(beats(2.0));
+        room.hear(speech.map(|(voice, room)| voice + room).collect());
+        let mut waited = 0;
+        while !submits(&room.acts()) {
+            room.hear(beats(0.1));
+            waited += 1;
+            assert!(waited < 30, "{verdict:?}: still open after 3 s");
+        }
+        // The words stopped growing, which takes as long as a silence would.
+        assert!(waited >= 9, "{verdict:?}: {waited}");
+    }
+}
 #[test]
 fn a_slow_judge_is_waited_for_and_its_old_answers_do_not_count() {
     let mut room = judging(&["Reply to her."], None);
@@ -1198,20 +1241,23 @@ fn the_wake_word_is_kept_until_the_recognizer_has_answered() {
 }
 #[test]
 fn speech_without_an_end_is_dropped_and_says_so() {
+    // Its words keep coming, after the wake word where there is one.
+    let words = |first: &str| -> Vec<&'static str> {
+        let more = (0..1000).map(|n| format!("and so on {n}"));
+        let words = std::iter::once(format!("{first}and so on")).chain(more);
+        words.map(|text| &*text.leak()).collect()
+    };
     for mode in [HAND, WAKE, OPEN] {
-        let mut room = room(mode, &["Hey Jarvis, and so on"]);
+        let mut room = room(mode, &words("Hey Jarvis, "));
         if mode == OPEN {
-            room = live(&["And so on"]);
+            room = live(&words(""));
         } else if mode == HAND {
             room.key(true);
         }
-        room.hear(speech_for(3.0));
-        room.acts();
-        room.texts = vec!["and so on"];
-        room.hear(speech_for(LONGEST as f32 / RATE as f32));
+        room.hear(speech_for(3.0 + LONGEST as f32 / RATE as f32));
         let acts = room.acts();
-        assert_eq!(acts[0], Act::Speaking(false));
-        assert!(!submits(&acts));
+        assert!(acts.contains(&Act::Speaking(false)), "{mode:?}");
+        assert!(!submits(&acts), "{mode:?}");
         // With an open microphone it is most likely a video.
         let said = room.voice.sight().notice.contains("too long");
         assert_eq!(said, mode != OPEN);

@@ -262,21 +262,36 @@ pub fn named_app<'a>(words: &str, apps: &'a [String]) -> Option<&'a str> {
     if words.iter().any(|word| negative.contains(&&**word)) {
         return None;
     }
+    // Words that can begin a sentence before what it asks, as in "okay, so let's go to".
+    let opening = [
+        "please", "can", "could", "would", "you", "now", "then", "and", "just", "ok", "okay", "so",
+        "um", "uh", "alright", "let", "s", "lets", "i", "want", "to", "first", "hey",
+    ];
     let mut rest = &words[..];
-    for polite in [
-        "please", "can", "could", "you", "now", "then", "and", "just",
-    ] {
-        if rest.first().is_some_and(|word| word == polite) {
-            rest = &rest[1..];
-        }
+    while rest
+        .first()
+        .is_some_and(|word| opening.contains(&word.as_str()))
+    {
+        rest = &rest[1..];
     }
-    let verbs: [&[&str]; 6] = [
+    let verbs: [&[&str]; 17] = [
         &["open", "up"],
         &["open"],
         &["launch"],
         &["start"],
         &["switch", "to"],
+        &["switch", "back", "to"],
+        &["switch", "over", "to"],
         &["go", "to"],
+        &["go", "back", "to"],
+        &["go", "over", "to"],
+        &["going", "back", "to"],
+        &["back", "to"],
+        &["head", "to"],
+        &["head", "over", "to"],
+        &["head", "back", "to"],
+        &["bring", "up"],
+        &["take", "me", "to"],
     ];
     let verb = verbs.iter().find(|verb| {
         let start = rest.get(..verb.len());
@@ -308,17 +323,20 @@ pub fn named_app<'a>(words: &str, apps: &'a [String]) -> Option<&'a str> {
     // The first words of one name, after which the sentence goes on: "go to T3 and write".
     let joiners = ["and", "then", "to", "so", "please", "now"];
     // One word counts only with a digit in it, because a word of every day can begin a name too:
-    // "go to my activity and" is no request for Activity Monitor.
+    // "go to my activity and" is no request for Activity Monitor. A name with a digit is no such
+    // word, so any word can follow it: "go to T3, type hello".
     let mut begun = apps.iter().filter(|app| {
         let name = spoken(app);
         let said = rest.iter().zip(&name).take_while(|(a, b)| a == b).count();
-        let distinct = said > 1 || name[0].chars().any(|c| c.is_ascii_digit());
+        let digit = name[..said]
+            .iter()
+            .any(|word| word.chars().any(|c| c.is_ascii_digit()));
         said > 0
             && said < name.len()
-            && distinct
+            && (said > 1 || digit)
             && rest
                 .get(said)
-                .is_some_and(|next| joiners.contains(&next.as_str()))
+                .is_some_and(|next| digit || joiners.contains(&next.as_str()))
     });
     match (begun.next(), begun.next()) {
         (Some(app), None) => Some(app),

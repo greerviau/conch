@@ -226,10 +226,15 @@ fn failure(result: &Value) -> Option<String> {
     let refused = result["structuredContent"]["effect"] == "refused";
     (result["isError"] == true || refused).then(|| text(result).chars().take(400).collect())
 }
-/// Whether the driver sent nothing and asks for the window to come to the front.
+/// Whether the driver sent nothing and asks for the window to come to the front. Electron web
+/// content says so only with the code `background_unavailable`, which the driver gives before it
+/// sends anything.
 fn needs_front(result: &Value) -> bool {
     let found = &result["structuredContent"];
-    found["effect"] == "refused" && found["escalation"]["recommended"] == "foreground"
+    let code = [&found["code"], &found["error"]["code"]];
+    let unavailable = code.iter().any(|code| *code == "background_unavailable");
+    unavailable
+        || found["effect"] == "refused" && found["escalation"]["recommended"] == "foreground"
 }
 fn finish(result: Value) -> Result<String, String> {
     if let Some(error) = failure(&result) {
@@ -1009,6 +1014,21 @@ echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
             assert!(cua.type_text(&window, "s0:1", "hi", &|| go).is_err());
             let heard = std::fs::read_to_string(dir.path().join("calls")).unwrap();
             assert_eq!(heard.lines().count(), calls, "{effect} {go}: {heard}");
+        }
+        // Electron web content refuses background text with only a code, and sends nothing.
+        for found in [
+            r#"{\"code\":\"background_unavailable\"}"#,
+            r#"{\"effect\":\"refused\",\"error\":{\"code\":\"background_unavailable\"}}"#,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let refuse = format!(
+                r#"echo "{{\"id\":$n,\"result\":{{\"isError\":true,\"content\":[{{\"text\":\"Background input refused (background_unavailable)\"}}],\"structuredContent\":{found}}}}}""#
+            );
+            let mut cua = made_up(dir.path(), &refuse);
+            assert!(cua.type_text(&window, "s0:1", "hi", &|| true).is_err());
+            let heard = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+            assert_eq!(heard.lines().count(), 2, "{found}: {heard}");
+            assert!(heard.lines().last().unwrap().contains("foreground"));
         }
     }
     #[cfg(unix)]

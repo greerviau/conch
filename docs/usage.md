@@ -245,7 +245,7 @@ Your context, also under Setup, is a text about you and how you work, up to 4,00
 
 Press Command + Shift + K in any app. The widget opens and listens at once.
 
-- Press and let go: Conch sends the request after 0.9 seconds of silence, or when you press the shortcut again.
+- Press and let go: Conch sends the request after 0.9 seconds of silence, or when you press the shortcut again. A sound that goes on, such as music or typing, ends it too once 0.9 seconds of it added no words.
 - Hold: Conch listens until you let go, however long you pause.
 - Press it again before you say anything to close the widget.
 
@@ -255,9 +255,9 @@ A red stop button takes the microphone's place while the microphone is on, a tas
 The widget stays open, and the next press of the shortcut or a wake word listens again. An answer clears after 30 seconds, and one in the widget not while you speak, type, or point at the widget. Clear answers under Controls changes the time, and Never keeps the answer.
 The widget opens at the bottom right. Position under Controls offers nine places, and you can drag the widget anywhere.
 Conch uses the microphone and the language of your dictation settings, and the recognition model of the active profile.
-The app in front stays in front all the time.
+The app in front stays in front, except while Conch presses keys, or types into an app that takes no text in the background, such as an Electron app: then the window comes forward for that moment.
 
-A request can be "reply to Robin that 7:30 works", "pause the video", "put this next to my notes", or "where do I change the font?". The widget says where Conch works, and then shows the answer. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
+A request can be "reply to Robin that 7:30 works", "pause the video", "put this next to my notes", or "where do I change the font?". The widget says where Conch works, and then shows the answer. Conch says nothing about what you can see happen, such as an app that opened or a message that went out. It answers questions, asks what it cannot tell, and says what did not work. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
 
 Controls groups the other choices under Listening, Wake words, Answers, Widget, and Memory.
 
@@ -313,7 +313,7 @@ This sets what Conch does before you have finished a sentence:
 
 - Wait: nothing.
 - Get ready: it starts the assistant, reads the window in front, and opens an app that you name. This is the default.
-- Start working: Conch brings an app that you name to the front itself, as soon as it hears the name, and the assistant gets your words as you say them. The first words of a name are enough when the sentence goes on, as in "go to T3 and send a message". It can open apps and pages, switch windows, follow links, select rows, open menus, and scroll. It presses buttons, types, sends, and asks only when you have finished. When the whole request goes on from the words it has, it finishes what it began and then goes on; when you said something else in the end, it starts again from your whole request. If you take the request back, what it opened stays open. It uses more of your assistant's limits.
+- Start working: Conch brings an app that you name to the front itself, as soon as it hears the name, and the assistant gets your words as you say them. It hears "open", "launch", "switch to", "go to", "go back to", "head to", "bring up", and "take me to", also after words such as "okay, so let's". The first words of a name are enough when the sentence goes on, as in "go to T3 and send a message". A first word with a digit, such as T3, is enough before any other word. It can open apps and pages, switch windows, follow links, select rows, open menus, and scroll. It presses buttons, types, sends, and asks only when you have finished. When the whole request goes on from the words it has, it finishes what it began and then goes on; when you said something else in the end, it starts again from your whole request. If you take the request back, what it opened stays open. It uses more of your assistant's limits.
 
 Conch acts before the end only on words that are surely for it: those after the shortcut or a wake word, and with Keep mic open also those that Jev is sure about.
 Hermes gets only whole requests, because Conch cannot stop the tools it has of its own. With Hermes, Start working does what Get ready does.
