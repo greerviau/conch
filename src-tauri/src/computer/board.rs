@@ -135,9 +135,16 @@ impl Board {
             }
             Event::Ignored => self.back(),
             // The rest of the request is still to come.
-            Event::Idle { .. } if self.early && self.state == State::Working => {
+            Event::Spoken(None) if self.early && self.state == State::Working => {
                 self.settle(State::Idle);
             }
+            Event::Spoken(Some(error)) if self.early && self.state == State::Working => {
+                self.settle(State::Failed);
+                self.reply = error;
+                self.onscreen = false;
+            }
+            // A whole request took over, and it still runs.
+            Event::Spoken(_) => {}
             Event::Idle { .. } if self.state == State::Working => self.settle(State::Done),
             Event::Idle { .. } => {}
         }
@@ -292,10 +299,19 @@ mod tests {
     fn a_request_that_is_still_spoken_does_not_end_when_its_first_words_are_done() {
         let mut board = Board::default().working(Said::Unfinished);
         board.apply(step("Open Notes", StepState::Done));
-        board.apply(Event::Idle { latest: true });
+        board.apply(Event::Spoken(None));
         assert!(board.early);
-        assert_ne!(board.state, State::Done);
-        let whole = board.working(Said::Whole);
+        assert_eq!(board.state, State::Idle);
+        let mut whole = board.working(Said::Whole);
         assert_eq!((whole.state, whole.early), (State::Working, false));
+        // The first words can finish after the whole request came, which still runs, also when
+        // what was begun for them failed.
+        whole.apply(Event::Spoken(None));
+        whole.apply(Event::Spoken(Some("the assistant failed".into())));
+        assert_eq!((whole.state, whole.early), (State::Working, false));
+        let mut failed = Board::default().working(Said::Unfinished);
+        failed.apply(Event::Spoken(Some("the assistant failed".into())));
+        assert_eq!(failed.state, State::Failed);
+        assert_eq!(failed.reply, "the assistant failed");
     }
 }

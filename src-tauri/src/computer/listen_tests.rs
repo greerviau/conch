@@ -320,6 +320,35 @@ fn only_words_that_two_readings_agree_on_are_settled() {
 }
 
 #[test]
+fn a_named_app_opens_while_the_user_speaks_also_when_the_assistant_hears_along() {
+    let apps = ["Mail".to_string(), "Notes".to_string()];
+    let (read, words) = ("Open Mail and", "Open Mail and write to");
+    let begin = |early, opened| beginning(early, read, words, "", &apps, opened);
+    let both = Start {
+        words: Some("Open Mail and".into()),
+        app: Some("Mail"),
+    };
+    assert_eq!(begin(Early::Act, false), both);
+    // One request opens one app, which the user can have closed since.
+    let words_only = Start {
+        app: None,
+        ..begin(Early::Act, false)
+    };
+    assert_eq!(begin(Early::Act, true), words_only);
+    let app_only = Start {
+        words: None,
+        app: Some("Mail"),
+    };
+    assert_eq!(begin(Early::Prepare, false), app_only);
+    let nothing = Start {
+        words: None,
+        app: None,
+    };
+    assert_eq!(begin(Early::Nothing, false), nothing);
+    assert_eq!(beginning(Early::Act, "", "", "", &apps, false), nothing);
+}
+
+#[test]
 fn an_app_is_opened_early_only_when_the_words_leave_no_doubt() {
     let apps = [
         "Mail",

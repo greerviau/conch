@@ -80,7 +80,8 @@ pub enum Early {
     /// Conch starts the assistant, reads the window in front, and opens an app that is named.
     #[default]
     Prepare,
-    /// The assistant gets the words as they are spoken and begins with what is easy to undo.
+    /// Conch opens a named app, and the assistant gets the words as they are spoken and begins
+    /// with what is easy to undo.
     Act,
 }
 
@@ -333,6 +334,8 @@ pub struct Computer {
     speaker: OnceLock<Speaker>,
     /// The last whole request of the conversation, which the judge gets with the next words.
     last: Mutex<String>,
+    /// The words that the assistant last got while the user still spoke.
+    begun: Mutex<String>,
     /// Whether Conch speaks.
     talking: AtomicBool,
     fetching: AtomicBool,
@@ -354,6 +357,7 @@ impl Computer {
             device: Mutex::default(),
             speaker: OnceLock::new(),
             last: Mutex::default(),
+            begun: Mutex::default(),
             talking: AtomicBool::new(false),
             fetching: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -405,7 +409,18 @@ impl Computer {
         if said == Said::Unfinished && board.state == Progress::Working {
             return Err("Something else runs".into());
         }
-        let epoch = self.control.interrupt();
+        // A whole request that goes on from the words that run lets their turn finish, so what
+        // the assistant began for them counts.
+        let went_on = said == Said::Whole
+            && board.state == Progress::Working
+            && board.early
+            && goes_on(&self.begun.locked(), request);
+        let epoch = if went_on {
+            self.control.epoch()
+        } else {
+            self.control.interrupt()
+        };
+        self.control.go_on(went_on);
         self.control.drafting(false);
         self.closed.store(false, SeqCst);
         self.control.early(said == Said::Unfinished);
@@ -414,7 +429,9 @@ impl Computer {
             epoch,
             said,
         })?;
-        if said != Said::Unfinished {
+        if said == Said::Unfinished {
+            *self.begun.locked() = request.into();
+        } else {
             *self.last.locked() = request.into();
         }
         *board = std::mem::take(&mut *board).working(said);
@@ -556,6 +573,8 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
     // When the conversation is over. Only a request moves it.
     let mut until: Option<Instant> = None;
     let mut escape = None;
+    // When the words that the user still spoke began, for a request that goes on from them.
+    let mut began: Option<Instant> = None;
     loop {
         let wait = until.map_or(Duration::MAX, |at| {
             at.saturating_duration_since(Instant::now())
@@ -609,7 +628,7 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             speaker.warm();
         }
         computer.running.store(epoch, SeqCst);
-        let start = Instant::now();
+        let start = began.take().unwrap_or_else(Instant::now);
         let fail = |error: &str| {
             log::error("computer use", error);
             if let Some(board) = computer.hear(agent::Event::Failed(error.into())) {
@@ -634,7 +653,12 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             fail("Computer use failed. Send the request again.");
         }
         let state = computer.board.locked().clone();
-        if computer.control.current(epoch) || state.state != Progress::Working {
+        // The whole request goes on from here, with the same Esc.
+        let goes_on = said == Said::Unfinished && computer.control.went_on();
+        if goes_on {
+            began = Some(start);
+        }
+        if !goes_on && (computer.control.current(epoch) || state.state != Progress::Working) {
             escape = None;
             // The steps and the words can hold what is on the screen, so only counts are logged.
             let message = format!(
@@ -650,6 +674,11 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             log::info("computer use", &message);
         }
     }
+}
+/// Whether `whole` says all of `words` first, because the user went on speaking.
+fn goes_on(words: &str, whole: &str) -> bool {
+    let count = words.split_whitespace().count();
+    count > 0 && listen::settled(words, whole).split_whitespace().count() == count
 }
 /// Carries out one request. Returns false when it panicked; the thread and the next request
 /// go on.
@@ -1373,6 +1402,42 @@ mod tests {
         assert_eq!(*computer.last.locked(), "write to Maya");
         assert_eq!(computer.drop_unfinished(), None);
         assert_eq!(computer.board.locked().state, Progress::Working);
+    }
+    #[test]
+    fn a_whole_request_that_goes_on_from_the_unfinished_words_lets_them_finish() {
+        let (computer, orders) = Computer::new();
+        let run = |orders: &Receiver<Order>| match orders.try_recv() {
+            Ok(Order::Run { epoch, .. }) => epoch,
+            _ => panic!("the request was not ordered"),
+        };
+        computer
+            .place("Open the notes and", Said::Unfinished, None)
+            .unwrap();
+        let early = run(&orders);
+        computer
+            .place("open the notes, and write hello", Said::Whole, None)
+            .unwrap();
+        assert_eq!(run(&orders), early);
+        assert!(computer.control.current(early));
+        assert!(computer.control.went_on());
+        assert!(!computer.board.locked().early);
+
+        // The user said something else in the end, so the first words count for nothing.
+        computer
+            .place("Open the mail and", Said::Unfinished, None)
+            .unwrap_err();
+        computer.control.stop();
+        *computer.board.locked() = Board::default();
+        computer
+            .place("Open the mail and", Said::Unfinished, None)
+            .unwrap();
+        let early = run(&orders);
+        computer
+            .place("open the notes instead", Said::Whole, None)
+            .unwrap();
+        assert_ne!(run(&orders), early);
+        assert!(!computer.control.current(early));
+        assert!(!computer.control.went_on());
     }
     #[test]
     fn the_judge_never_gets_words_that_were_for_someone_else_as_the_last_request() {

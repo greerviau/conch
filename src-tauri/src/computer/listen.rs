@@ -199,6 +199,42 @@ fn worth(words: &str, sent: &str) -> bool {
     count(words) >= 3 && count(words) >= count(sent) + 2
 }
 
+/// What Conch begins for unfinished words.
+#[derive(Debug, PartialEq)]
+pub struct Start<'a> {
+    /// What the assistant gets now, when it works while the user speaks.
+    pub words: Option<String>,
+    /// The app to open now.
+    pub app: Option<&'a str>,
+}
+/// What to begin for `words`. `read` is the reading before them, `sent` what the assistant has
+/// already, and `opened` whether this request opened an app.
+pub fn beginning<'a>(
+    early: Early,
+    read: &str,
+    words: &str,
+    sent: &str,
+    apps: &'a [String],
+    opened: bool,
+) -> Start<'a> {
+    let mut start = Start {
+        words: None,
+        app: None,
+    };
+    if early == Early::Nothing || words.is_empty() {
+        return start;
+    }
+    if early == Early::Act {
+        let certain = settled(read, words);
+        start.words = worth(certain, sent).then(|| certain.to_string());
+    }
+    // Conch opens it itself, which is faster than the assistant.
+    if !opened {
+        start.app = named_app(words, apps);
+    }
+    start
+}
+
 /// The installed application that unfinished `words` ask to open, such as "open Mail and write".
 /// A sentence that says not to is left alone, and so is one that could still name another app.
 pub fn named_app<'a>(words: &str, apps: &'a [String]) -> Option<&'a str> {
@@ -455,24 +491,27 @@ impl Conch {
     /// Does what is possible before the request is finished. `words` are those so far that are
     /// surely meant for Conch.
     fn begin(&mut self, words: &str) {
-        let early = self.early();
-        if early == Early::Nothing || words.is_empty() {
-            return;
-        }
-        if early == Early::Act {
-            let certain = settled(&self.read, words).to_string();
-            if worth(&certain, &self.sent) && !self.working() {
-                self.submit(&certain, Said::Unfinished);
-                self.sent = certain;
-            }
-            self.read = words.into();
-        } else if !self.opened
-            && let Some(name) = named_app(words, &self.apps)
-        {
+        let start = beginning(
+            self.early(),
+            &self.read,
+            words,
+            &self.sent,
+            &self.apps,
+            self.opened,
+        );
+        self.read = words.into();
+        // The app opens first, so the assistant sees it.
+        if let Some(name) = start.app {
             self.opened = true;
             if !self.working() {
                 self.warm(Some(name.into()));
             }
+        }
+        if let Some(words) = start.words
+            && !self.working()
+        {
+            self.submit(&words, Said::Unfinished);
+            self.sent = words;
         }
     }
 }

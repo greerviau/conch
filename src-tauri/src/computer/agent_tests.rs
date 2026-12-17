@@ -15,13 +15,20 @@ struct Script {
     heard: Arc<Mutex<Vec<String>>>,
     /// What the user answered to the questions of the assistant itself.
     answers: Arc<Mutex<Vec<bool>>>,
+    /// The line "finish" ends the speech of the user here, as a whole request does, and "fail"
+    /// ends the turn with an error.
+    control: Option<Arc<Control>>,
 }
 impl Brain for Script {
     fn turn(&mut self, message: Message, follow: &mut dyn Follow) -> Result<(), String> {
         self.heard.locked().push(message.text);
         let lines = self.turns.locked().pop_front().ok_or("the script ended")?;
         for text in lines {
-            if let Some(step) = text.strip_prefix("ask ") {
+            if text == "finish" {
+                self.control.as_ref().expect("a control").go_on(true);
+            } else if text == "fail" {
+                return Err("the assistant failed".into());
+            } else if let Some(step) = text.strip_prefix("ask ") {
                 let yes = follow.ask(step);
                 self.answers.locked().push(yes);
                 if !yes {
@@ -58,11 +65,12 @@ struct Session {
 }
 /// A session with a mail app that has a new message open.
 fn session(turns: Turns) -> Session {
-    let (control, fake, script) = (
+    let (control, fake, mut script) = (
         Arc::new(Control::default()),
         Fake::default(),
         Script::default(),
     );
+    script.control = Some(control.clone());
     {
         let mut mail = fake.mail.locked();
         (mail.open, mail.composing) = (true, true);
@@ -2113,6 +2121,63 @@ fn an_unfinished_request_does_only_what_is_easy_to_undo() {
     let last = heard.last().unwrap();
     assert!(last.contains(&format!("{done}NOT DONE type [2]")));
     assert!(last.contains("User: write a new message to Maya about lunch"));
+}
+#[test]
+fn what_began_while_the_user_spoke_finishes_its_turn_when_the_request_goes_on_from_it() {
+    const ROW: &str = r#"{"do":"press","id":2}"#;
+    let session = session(vec![
+        vec!["finish", ROW, r#"{"do":"look"}"#],
+        vec![DONE],
+        vec![DONE],
+    ]);
+    session.fake.mail.locked().composing = false;
+    let mut agent = session.agent.unwrap();
+    let epoch = session.control.interrupt();
+    agent.run("write a new message", epoch, Said::Unfinished);
+    // The press was decided before the user finished, and the request goes on from those words.
+    assert_eq!(session.fake.mail.locked().pressed, 1);
+    let ends: Vec<_> = session.events.try_iter().collect();
+    assert!(
+        !ends.iter().any(|e| matches!(e, Event::Idle { .. })),
+        "{ends:?}"
+    );
+    agent.run("write a new message to Maya", epoch, Said::Whole);
+    let heard = session.script.heard.locked();
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    let done = "While the user was still speaking you did this:\nDONE press [2]";
+    assert!(heard[1].contains(done), "{}", heard[1]);
+    assert!(heard[1].contains("User: write a new message to Maya"));
+}
+#[test]
+fn what_began_while_the_user_spoke_does_not_fail_the_request_that_goes_on_from_it() {
+    let session = session(vec![vec!["finish", "fail"], vec![DONE]]);
+    let mut agent = session.agent.unwrap();
+    let epoch = session.control.interrupt();
+    agent.run("write a new message", epoch, Said::Unfinished);
+    let events: Vec<_> = session.events.try_iter().collect();
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Failed(_))),
+        "{events:?}"
+    );
+    assert!(events.contains(&Event::Spoken(Some("the assistant failed".into()))));
+}
+#[test]
+fn words_that_come_after_the_whole_request_keep_what_began_before_them() {
+    const ROW: &str = r#"{"do":"press","id":2}"#;
+    let session = session(vec![vec![ROW, DONE], vec![DONE]]);
+    session.fake.mail.locked().composing = false;
+    let mut agent = session.agent.unwrap();
+    let epoch = session.control.interrupt();
+    agent.run("write a new message", epoch, Said::Unfinished);
+    // More words were sent, and the whole request came before they ran.
+    let epoch = session.control.interrupt();
+    session.control.go_on(true);
+    agent.run("write a new message to", epoch, Said::Unfinished);
+    agent.run("write a new message to Maya", epoch, Said::Whole);
+    let heard = session.script.heard.locked();
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    let done = "While the user was still speaking you did this:\nDONE press [2]";
+    assert!(heard[1].contains(done), "{}", heard[1]);
 }
 #[test]
 fn no_button_is_pressed_before_the_request_is_finished() {

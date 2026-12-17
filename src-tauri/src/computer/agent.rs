@@ -82,6 +82,9 @@ pub struct Control {
     approved: AtomicBool,
     /// The process of the app that the agent works in, or 0.
     place: AtomicI64,
+    /// Whether the user finished a request that goes on from the words of the one that runs.
+    /// That one finishes its turn and begins no other.
+    went_on: AtomicBool,
 }
 /// The question on the widget. It takes one answer, so a later click cannot overrule a no.
 #[derive(Default)]
@@ -91,6 +94,10 @@ struct Asked {
     answer: Option<bool>,
 }
 impl Control {
+    /// The epoch of the newest message or stop.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(SeqCst)
+    }
     pub fn interrupt(&self) -> u64 {
         self.epoch.fetch_add(1, SeqCst) + 1
     }
@@ -123,6 +130,12 @@ impl Control {
     }
     pub fn early(&self, yes: bool) {
         self.early.store(yes, SeqCst);
+    }
+    pub fn go_on(&self, yes: bool) {
+        self.went_on.store(yes, SeqCst);
+    }
+    pub fn went_on(&self) -> bool {
+        self.went_on.load(SeqCst)
     }
     pub fn answer(&self, question: u64, yes: bool) {
         let mut asked = self.asked.locked();
@@ -163,6 +176,9 @@ pub enum Event {
     Failed(String),
     /// The words were meant for someone else, so the request ends without a trace.
     Ignored,
+    /// What was begun for the first words of a request has ended, with the error when it failed.
+    /// The rest is still to come.
+    Spoken(Option<String>),
     /// A request ended. `latest` is false when a newer one replaced it.
     Idle {
         latest: bool,
@@ -327,6 +343,8 @@ enum Next {
     Stopped,
     /// The user said no, which ends the request.
     Denied,
+    /// The whole request took over before these words reached the assistant.
+    Handed,
 }
 
 const INTERRUPTION: &str = "The user interrupted the previous task. It stopped after:\n";
@@ -493,6 +511,14 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         if said != Said::Overheard && !spares(request, said) {
             let _ = (self.host.draw)(None, &|| true);
         }
+        // What the note takes, which stays for the whole request when the note is never sent.
+        let kept = (
+            self.undelivered.clone(),
+            self.interrupted,
+            self.begun,
+            self.denied,
+            self.task,
+        );
         let mut note = String::new();
         let begun = std::mem::take(&mut self.begun);
         let stopped = self.control.ended.swap(0, SeqCst) > 0;
@@ -539,12 +565,20 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         note.push_str(&format!("{who}: {request}"));
         let outcome = self.work(note, request, epoch, said, task);
         if said == Said::Unfinished {
-            self.task = task;
-            self.begun = true;
-            if let Err(error) = outcome {
-                self.tell(Event::Failed(error));
+            if let Ok(Next::Handed) = outcome {
+                (
+                    self.undelivered,
+                    self.interrupted,
+                    self.begun,
+                    self.denied,
+                    self.task,
+                ) = kept;
+            } else {
+                self.task = task;
+                self.begun = true;
             }
-            self.idle(epoch);
+            // The board decides under its lock whether the error still counts.
+            self.tell(Event::Spoken(outcome.err()));
             return;
         }
         match outcome {
@@ -581,6 +615,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         let mut image = false;
         // Whether the drawings of an earlier request are still there.
         let mut old = spares(request, said);
+        let mut sent = false;
         for _ in 0..ROUNDS {
             // Nothing is read or sent while the user types or dictates.
             if clear(&self.control, &self.host, epoch).is_none() {
@@ -596,6 +631,11 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                 // What was read may be old by now, or no longer allowed. Read it again.
                 continue;
             }
+            // The whole request takes over from here.
+            if said == Said::Unfinished && self.control.went_on() {
+                return Ok(if sent { Next::Done } else { Next::Handed });
+            }
+            sent = true;
             self.tell(Event::Phase(Phase::Thinking));
             let message = Message {
                 text: format!("{note}\n\n{seen}"),
@@ -658,7 +698,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     }
                     return Ok(Next::Done);
                 }
-                Next::Stopped | Next::Denied | Next::Ignored => return Ok(next),
+                Next::Stopped | Next::Denied | Next::Ignored | Next::Handed => return Ok(next),
                 Next::Look { image: picture } => image = picture,
                 Next::Continue => image = false,
             }

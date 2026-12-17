@@ -313,7 +313,7 @@ This sets what Conch does before you have finished a sentence:
 
 - Wait: nothing.
 - Get ready: it starts the assistant, reads the window in front, and opens an app that you name. This is the default.
-- Start working: the assistant gets your words as you say them, and can open apps and pages, switch windows, follow links, select rows, open menus, and scroll. It presses buttons, types, sends, and asks only when you have finished. If you take the request back, what it opened stays open. It uses more of your assistant's limits.
+- Start working: Conch opens an app that you name itself, and the assistant gets your words as you say them. It can open apps and pages, switch windows, follow links, select rows, open menus, and scroll. It presses buttons, types, sends, and asks only when you have finished. When the whole request goes on from the words it has, it finishes what it began and then goes on; when you said something else in the end, it starts again from your whole request. If you take the request back, what it opened stays open. It uses more of your assistant's limits.
 
 Conch acts before the end only on words that are surely for it: those after the shortcut or a wake word, and with Keep mic open also those that Jev is sure about.
 Hermes gets only whole requests, because Conch cannot stop the tools it has of its own. With Hermes, Start working does what Get ready does.
