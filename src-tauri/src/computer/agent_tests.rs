@@ -2014,17 +2014,25 @@ fn only_what_moves_by_itself_is_left_out_of_the_comparison() {
     assert_ne!(far(one), far(other));
 }
 #[test]
-fn media_keys_need_no_window_and_wait_for_the_whole_request() {
+fn media_keys_need_no_window_and_only_a_pause_comes_before_the_whole_request() {
     const PAUSE: &str = r#"{"do":"media","action":"pause"}"#;
     let mut first = session(vec![vec![PAUSE, DONE]]);
     first.fake.mail.locked().open = false;
     first.start("pause the movie").join().unwrap();
     assert_eq!(*first.fake.media.locked(), ["pause"]);
 
-    let early = session(vec![vec![PAUSE]]);
+    // Nothing that follows changes a pause, and playing again undoes it.
+    let early = session(vec![vec![PAUSE, r#"{"do":"wait"}"#]]);
     let (epoch, mut agent) = (early.control.interrupt(), early.agent.unwrap());
-    agent.run("pause the movie", epoch, Said::Unfinished);
-    assert_eq!(early.fake.media.locked().len(), 0);
+    agent.run("pause the video, go to", epoch, Said::Unfinished);
+    assert_eq!(*early.fake.media.locked(), ["pause"]);
+    for action in ["play", "next", "previous"] {
+        let line = format!(r#"{{"do":"media","action":"{action}"}}"#);
+        let early = session(vec![vec![line.leak()]]);
+        let (epoch, mut agent) = (early.control.interrupt(), early.agent.unwrap());
+        agent.run("play the next", epoch, Said::Unfinished);
+        assert_eq!(early.fake.media.locked().len(), 0, "{action}");
+    }
 }
 /// Runs each request and returns whether Conch asked the user about anything.
 fn asks(requests: &[(&str, Said)], turns: Turns) -> bool {

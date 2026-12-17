@@ -1044,7 +1044,9 @@ impl<D: Desktop> Hands<'_, D> {
             result("NOT DONE", PAUSED);
             return Next::Look { image: false };
         }
-        if early && !EARLY.contains(&&*kind) {
+        // Nothing that follows changes a pause, and playing again undoes it.
+        let pause = kind == "media" && action["action"] == "pause";
+        if early && !EARLY.contains(&&*kind) && !pause {
             result("NOT DONE", LATER);
             return Next::Done;
         }
