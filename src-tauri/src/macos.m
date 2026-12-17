@@ -4,8 +4,6 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
-#import <CoreImage/CoreImage.h>
-#import <CoreMedia/CoreMedia.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 #import <libproc.h>
@@ -147,6 +145,30 @@ static void conch_widget_place(NSWindow *panel, NSRect frame, NSScreen *screen) 
     frame.origin.y = MAX(NSMinY(area), MIN(NSMinY(frame), NSMaxY(area) - NSHeight(frame)));
     [panel setFrame:frame display:YES];
 }
+// Whether the pointer is over the widget, for its page. WebKit follows the pointer only while
+// Conch is the app in front, and afterwards keeps the place where it was.
+@interface ConchHover : NSObject
+@property(nonatomic, weak) NSView *page;
+@property(nonatomic) BOOL near;
+@end
+@implementation ConchHover
+- (void)tell:(BOOL)near {
+    if (near == self.near) return;
+    self.near = near;
+    NSString *script = [NSString stringWithFormat:@"window.dispatchEvent(new CustomEvent('conch-near', {detail: %@}))", near ? @"true" : @"false"];
+    ((void (*)(id, SEL, NSString *, id))objc_msgSend)(self.page, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), script, nil);
+}
+- (void)mouseEntered:(NSEvent *)event {
+    [self tell:YES];
+}
+- (void)mouseMoved:(NSEvent *)event {
+    [self tell:YES];
+}
+- (void)mouseExited:(NSEvent *)event {
+    [self tell:NO];
+}
+@end
+static ConchHover *conch_hover;
 void conch_widget_setup(void *window) {
     NSWindow *panel = (__bridge NSWindow *)window;
     // The window library makes an NSWindow. Only a panel can be key in an inactive app.
@@ -168,6 +190,10 @@ void conch_widget_setup(void *window) {
     panel.animationBehavior = NSWindowAnimationBehaviorNone;
     // The page draws the shape, because its close button lies on the corner.
     [conch_web_view(panel.contentView) setValue:@NO forKey:@"drawsBackground"];
+    conch_hover = [ConchHover new];
+    conch_hover.page = conch_web_view(panel.contentView);
+    NSTrackingAreaOptions follow = NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect;
+    [panel.contentView addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:follow owner:conch_hover userInfo:nil]];
 }
 bool conch_widget_shown(void *window) {
     NSWindow *panel = (__bridge NSWindow *)window;
@@ -243,6 +269,9 @@ void conch_widget_show(void *window, bool typing, int column, int row) {
         conch_widget_row = row;
         conch_widget_column = column;
         conch_widget_place(panel, frame, screen);
+        // Only a move of the pointer counts, not a widget that appears under it.
+        conch_hover.near = YES;
+        [conch_hover tell:NO];
     }
     panel.ignoresMouseEvents = NO;
     conch_fade(panel, true);
@@ -264,6 +293,34 @@ void conch_widget_hide(void *window) {
     // What the user types while it fades is for the app in front.
     conch_widget_yield(window);
     conch_fade(panel, false);
+}
+// Moves the widget with the pointer while the left button stays down. The drag of the window
+// library left this panel where it was, so it follows the button itself.
+void conch_widget_drag(void *window) {
+    static NSTimer *dragging;
+    NSWindow *panel = (__bridge NSWindow *)window;
+    [dragging invalidate];
+    if (!(NSEvent.pressedMouseButtons & 1)) return;
+    NSPoint from = NSEvent.mouseLocation, origin = panel.frame.origin;
+    __weak NSWindow *weak = panel;
+    dragging = [NSTimer timerWithTimeInterval:1.0 / 120 repeats:YES block:^(NSTimer *timer) {
+        NSWindow *moved = weak;
+        if (!moved || !moved.isVisible || !(NSEvent.pressedMouseButtons & 1)) {
+            [timer invalidate];
+            return;
+        }
+        NSPoint at = NSEvent.mouseLocation;
+        NSRect frame = moved.frame;
+        frame.origin = NSMakePoint(origin.x + at.x - from.x, origin.y + at.y - from.y);
+        NSScreen *screen = moved.screen ?: NSScreen.mainScreen;
+        for (NSScreen *each in NSScreen.screens) {
+            if (NSMouseInRect(at, each.frame, NO)) screen = each;
+        }
+        // It stays on the screen, as it does when it grows.
+        conch_widget_place(moved, frame, screen);
+    }];
+    // The common modes go on while AppKit tracks the press.
+    [NSRunLoop.mainRunLoop addTimer:dragging forMode:NSRunLoopCommonModes];
 }
 void conch_widget_fit(void *window, double width, double height) {
     NSWindow *panel = (__bridge NSWindow *)window;
@@ -808,105 +865,6 @@ bool conch_set_sound(double level, int muted) {
         done = !AudioObjectSetPropertyData(device, &mute, 0, NULL, sizeof(on), &on);
     }
     return done;
-}
-
-// The camera. It is on only from `conch_camera_open` to `conch_camera_close`.
-@interface ConchCamera : NSObject <AVCaptureVideoDataOutputSampleBufferDelegate>
-@property(nonatomic, strong) AVCaptureSession *session;
-@property(atomic, strong) CIImage *latest;
-@property(atomic) double began;
-@end
-@implementation ConchCamera
-- (void)captureOutput:(AVCaptureOutput *)output didOutputSampleBuffer:(CMSampleBufferRef)sample fromConnection:(AVCaptureConnection *)connection {
-    (void)output;
-    (void)connection;
-    CVImageBufferRef frame = CMSampleBufferGetImageBuffer(sample);
-    if (!frame) return;
-    self.latest = [CIImage imageWithCVImageBuffer:frame];
-    if (!self.began) self.began = CACurrentMediaTime();
-}
-@end
-int conch_camera_status(void) {
-    return (int)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
-}
-// Asks for the permission once. macOS shows its question, and the answer comes later.
-void conch_camera_ask(void) {
-    if (conch_camera_status() != AVAuthorizationStatusNotDetermined) return;
-    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) { (void)granted; }];
-}
-// The cameras that work now, first the one of macOS. The one in a closed lid does not.
-static NSArray<AVCaptureDevice *> *conch_cameras(void) {
-    NSMutableArray *types = [NSMutableArray arrayWithObject:AVCaptureDeviceTypeBuiltInWideAngleCamera];
-    AVCaptureDevice *first = nil;
-    if (@available(macOS 14.0, *)) {
-        [types addObject:AVCaptureDeviceTypeExternal];
-    } else {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        [types addObject:AVCaptureDeviceTypeExternalUnknown];
-#pragma clang diagnostic pop
-    }
-    if (@available(macOS 13.0, *)) first = AVCaptureDevice.systemPreferredCamera;
-    if (!first) first = [AVCaptureDevice defaultDeviceWithMediaType:AVMediaTypeVideo];
-    NSArray *all = [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:types mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionUnspecified].devices;
-    NSMutableOrderedSet *found = [NSMutableOrderedSet new];
-    if (first) [found addObject:first];
-    [found addObjectsFromArray:all];
-    return [found.array filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(AVCaptureDevice *camera, NSDictionary *bindings) {
-        (void)bindings;
-        return camera.isConnected && !camera.isSuspended;
-    }]];
-}
-// Their names, one on each line.
-void conch_camera_names(char *names, size_t size) {
-    @autoreleasepool {
-        NSArray *all = [conch_cameras() valueForKey:@"localizedName"];
-        strlcpy(names, [all componentsJoinedByString:@"\n"].UTF8String ?: "", size);
-    }
-}
-// Turns on the camera of that name. Returns NULL when it cannot.
-void *conch_camera_open(const char *name) {
-    @autoreleasepool {
-        AVCaptureDevice *device = nil;
-        for (AVCaptureDevice *camera in conch_cameras()) {
-            if (device) break;
-            if ([camera.localizedName isEqualToString:@(name)]) device = camera;
-        }
-        AVCaptureDeviceInput *input = device ? [AVCaptureDeviceInput deviceInputWithDevice:device error:nil] : nil;
-        ConchCamera *camera = [ConchCamera new];
-        AVCaptureVideoDataOutput *output = [AVCaptureVideoDataOutput new];
-        AVCaptureSession *session = [AVCaptureSession new];
-        if (!input || ![session canAddInput:input] || ![session canAddOutput:output]) return NULL;
-        [session addInput:input];
-        [session addOutput:output];
-        if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720]) session.sessionPreset = AVCaptureSessionPreset1280x720;
-        [output setSampleBufferDelegate:camera queue:dispatch_queue_create("conch.camera", DISPATCH_QUEUE_SERIAL)];
-        camera.session = session;
-        [session startRunning];
-        return (__bridge_retained void *)camera;
-    }
-}
-// A picture as a JPEG in base64, for `free`, once the camera had `settle` seconds to adapt to the
-// light. NULL until then.
-char *conch_camera_picture(void *open, double settle) {
-    @autoreleasepool {
-        ConchCamera *camera = (__bridge ConchCamera *)open;
-        CIImage *image = camera.latest;
-        if (!image || CACurrentMediaTime() - camera.began < settle) return NULL;
-        double scale = MIN(1, 1280 / MAX(image.extent.size.width, image.extent.size.height));
-        image = [image imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)];
-        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        NSData *picture = [[CIContext context] JPEGRepresentationOfImage:image colorSpace:space options:@{}];
-        CGColorSpaceRelease(space);
-        NSString *text = [picture base64EncodedStringWithOptions:0];
-        return text.length ? strdup(text.UTF8String) : NULL;
-    }
-}
-void conch_camera_close(void *open) {
-    @autoreleasepool {
-        ConchCamera *camera = (__bridge_transfer ConchCamera *)open;
-        [camera.session stopRunning];
-    }
 }
 
 // Screenshots.

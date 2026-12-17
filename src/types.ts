@@ -239,8 +239,6 @@ export type ComputerUse = {
   answers: "screen" | "widget";
   /** Whether an answer can draw on the screen. */
   draw: boolean;
-  /** Whether the assistant can look through a camera when the user asks for it. */
-  camera: boolean;
   speak: boolean;
   /** The voice of spoken answers, or "system". */
   voice: string;

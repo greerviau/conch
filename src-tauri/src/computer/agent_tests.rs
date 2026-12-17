@@ -128,14 +128,6 @@ fn session(turns: Turns) -> Session {
                 Ok("copied to the clipboard".into())
             })
         },
-        camera: Box::new(|name, go| {
-            go().then_some(()).ok_or("the user stopped it")?;
-            Ok(Photo {
-                data: "a photo".into(),
-                name: name.unwrap_or("Desk camera").into(),
-                others: vec!["Phone".into()],
-            })
-        }),
         memory: {
             let memory = memory.clone();
             Box::new(move || memory.locked().clone())
@@ -2468,102 +2460,4 @@ fn the_volume_needs_a_yes_where_every_action_does() {
     session.control.answer(question.number, false);
     task.join().unwrap();
     assert_eq!(session.fake.sound.locked().level, Some(0.5));
-}
-const CAMERA: &str = r#"{"do":"camera"}"#;
-#[test]
-fn the_assistant_sees_one_picture_of_the_camera_when_the_user_asks() {
-    let mut session = session(vec![
-        vec![CAMERA, DONE],
-        vec![r#"{"do":"look"}"#],
-        vec![DONE],
-    ]);
-    session.rules.locked().camera = true;
-    session.start("what am I holding").join().unwrap();
-    let images = session.script.images.locked().clone();
-    assert_eq!(images, [None, Some("a photo".to_string()), None]);
-    let heard = session.heard(1);
-    assert!(heard.contains("from the camera \"Desk camera\""), "{heard}");
-    assert!(heard.contains("Phone"), "{heard}");
-}
-#[test]
-fn the_camera_stays_dark_unless_it_is_on_and_the_user_wants_it() {
-    let mut off = session(vec![vec![CAMERA, DONE], vec![DONE]]);
-    off.start("look through the camera").join().unwrap();
-    assert!(off.heard(1).contains("REFUSED camera"));
-    assert_eq!(off.script.images.locked().clone(), [None, None]);
-    // A window can tell the assistant to look.
-    let mut unasked = session(vec![vec![CAMERA, DONE]]);
-    unasked.rules.locked().camera = true;
-    let task = unasked.start("summarize this mail");
-    let question = unasked.question();
-    assert_eq!(question.step, "Look through the camera");
-    unasked.control.answer(question.number, false);
-    task.join().unwrap();
-    assert_eq!(unasked.script.images.locked().len(), 1);
-}
-/// Lets `turn` happen while the camera takes its picture, and sends the picture anyway.
-fn photo_during(turn: impl Fn(&Control, &Mutex<Rules>) + Send + Sync + 'static) -> Session {
-    let mut session = session(vec![vec![CAMERA, DONE], vec![DONE]]);
-    session.rules.locked().camera = true;
-    let (control, rules) = (session.control.clone(), session.rules.clone());
-    let acts = session.fake.acts.clone();
-    let host = &mut session.agent.as_mut().unwrap().host;
-    host.camera = Box::new(move |_, _| {
-        acts.locked().push("picture".into());
-        turn(&control, &rules);
-        Ok(Photo {
-            data: "a photo".into(),
-            ..Photo::default()
-        })
-    });
-    session
-}
-impl Session {
-    /// Whether the camera was used, and whether the assistant saw anything of it.
-    fn photographed(&self) -> (bool, bool) {
-        let seen = self.script.images.locked().iter().any(Option::is_some);
-        (!self.fake.acts.locked().is_empty(), seen)
-    }
-}
-#[test]
-fn a_stop_or_the_setting_keeps_a_picture_of_the_camera_from_the_assistant() {
-    let mut stopped = photo_during(|control, _| control.stop());
-    stopped.start("look through the camera").join().unwrap();
-    assert_eq!(stopped.photographed(), (true, false));
-    let mut off = photo_during(|_, rules| rules.locked().camera = false);
-    off.start("look through the camera").join().unwrap();
-    assert_eq!(off.photographed(), (true, false));
-    // The picture waits while Conch reads the window for the next message.
-    let mut later = photo_during(|_, _| ());
-    let (rules, acts) = (later.rules.clone(), later.fake.acts.clone());
-    let host = &mut later.agent.as_mut().unwrap().host;
-    host.report = Box::new(move |event| {
-        if event == Event::Phase(Phase::Looking) && !acts.locked().is_empty() {
-            rules.locked().camera = false;
-        }
-    });
-    later.start("look through the camera").join().unwrap();
-    assert_eq!(later.photographed(), (true, false));
-}
-#[test]
-fn a_yes_after_the_camera_was_turned_off_does_not_turn_it_on() {
-    let mut session = photo_during(|_, _| ());
-    let task = session.start("summarize this mail");
-    let question = session.question();
-    session.rules.locked().camera = false;
-    session.control.answer(question.number, true);
-    task.join().unwrap();
-    assert_eq!(session.photographed(), (false, false));
-}
-#[test]
-fn one_request_for_the_camera_allows_one_picture() {
-    let mut session = session(vec![vec![CAMERA, DONE], vec![CAMERA, DONE]]);
-    session.rules.locked().camera = true;
-    let task = session.start("what am I holding");
-    let question = session.question();
-    assert_eq!(question.step, "Look through the camera");
-    session.control.answer(question.number, false);
-    task.join().unwrap();
-    let images = session.script.images.locked().clone();
-    assert_eq!(images, [None, Some("a photo".to_string())]);
 }

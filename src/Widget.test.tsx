@@ -441,12 +441,8 @@ it("keeps an answer while the user reads, types, or hears it", async () => {
   vi.useFakeTimers();
   linger = 15;
   tell({ ...EMPTY, state: "done", reply: "Tuesday." });
-  const widget = screen.getByRole("region", { name: "Conch computer use" });
   const holds: [() => void, () => void][] = [
-    [
-      () => fireEvent.pointerEnter(widget),
-      () => fireEvent.pointerLeave(widget),
-    ],
+    [() => pointer(true), () => pointer(false)],
     [() => type("and"), () => type("")],
     [
       () => act(() => screen.getByLabelText("Request details").focus()),
@@ -654,4 +650,59 @@ it("shows what Conch remembered and takes it back", async () => {
     unmount();
     await act(async () => undefined);
   }
+});
+it("moves with the pointer from all of it but its controls and text", async () => {
+  await startSmall(EMPTY);
+  const moves = () => calls("computer_drag").length;
+  const shell = document.querySelector(".shell")!;
+  fireEvent.mouseDown(shell, { button: 0, screenX: 5, screenY: 5 });
+  expect(moves()).toBe(1);
+  fireEvent.mouseDown(shell, { button: 2 });
+  expect(moves()).toBe(1);
+  // The empty field moves it too, and a click without a move goes into the field.
+  const empty = document.querySelector(".hint")!;
+  fireEvent.mouseDown(empty, { button: 0, screenX: 40, screenY: 20 });
+  expect(moves()).toBe(2);
+  fireEvent.click(empty, { detail: 1, screenX: 40, screenY: 20 });
+  expect(document.activeElement).toBe(entry());
+  expect(calls("computer_release")).toHaveLength(0);
+  fireEvent.mouseDown(entry(), { button: 0 });
+  fireEvent.mouseDown(screen.getByRole("button", { name: "Speak" }), {
+    button: 0,
+  });
+  expect(moves()).toBe(2);
+  // A click that ended a move leaves the keyboard alone.
+  act(() => entry().blur());
+  fireEvent.mouseDown(empty, { button: 0, screenX: 40, screenY: 20 });
+  fireEvent.click(empty, { detail: 1, screenX: 240, screenY: 20 });
+  expect(document.activeElement).toBe(document.body);
+  cleanup();
+  ipc.mockClear();
+  small = false;
+  await start({ ...EMPTY, state: "done", reply: "Tuesday at 3." });
+  fireEvent.mouseDown(screen.getByRole("heading"), { button: 0 });
+  expect(moves()).toBe(1);
+  fireEvent.mouseDown(screen.getByText("Tuesday at 3."), { button: 0 });
+  expect(moves()).toBe(1);
+});
+/** What macOS tells the page about the pointer, which WebKit misses while Conch is in back. */
+const pointer = (near: boolean) =>
+  act(() => {
+    window.dispatchEvent(new CustomEvent("conch-near", { detail: near }));
+  });
+it("shows its close button only while macOS has the pointer over it", async () => {
+  await startSmall(EMPTY);
+  const widget = document.querySelector(".widget")!;
+  const near = () => widget.classList.contains("near");
+  // WebKit keeps the pointer where it was when the widget went away.
+  fireEvent.pointerEnter(document.querySelector("main")!);
+  fireEvent.mouseMove(document.querySelector("main")!);
+  expect(near()).toBe(false);
+  pointer(true);
+  expect(near()).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Hide widget" }));
+  expect(near()).toBe(false);
+  pointer(true);
+  pointer(false);
+  expect(near()).toBe(false);
 });

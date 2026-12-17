@@ -5,7 +5,6 @@
 pub mod agent;
 pub mod board;
 pub mod brain;
-mod camera;
 pub mod claude;
 pub mod codex;
 pub mod desktop;
@@ -140,8 +139,6 @@ pub struct ComputerUse {
     pub answers: Answers,
     /// Whether an answer can draw on the screen.
     pub draw: bool,
-    /// Whether the assistant can look through a camera when the user asks for it.
-    pub camera: bool,
     /// Whether answers are spoken too.
     pub speak: bool,
     /// The voice of spoken answers, or `system` for the one of macOS.
@@ -184,7 +181,6 @@ impl Default for ComputerUse {
             early: Early::default(),
             answers: Answers::default(),
             draw: true,
-            camera: false,
             speak: false,
             voice: speech::VOICES[0].id.into(),
             quality: speech::Quality::default(),
@@ -209,7 +205,6 @@ impl ComputerUse {
             access: self.access,
             careful: self.careful,
             apps: self.apps.clone(),
-            camera: self.camera,
         }
     }
     /// What happens while the user still speaks. Conch cannot stop Hermes from using its own
@@ -753,7 +748,6 @@ pub fn setup(app: &AppHandle) {
                 memories.unwrap_or_default()
             }),
             shoot: Box::new(move |shot, capture, go| shot::take(&shooting, shot, capture, go)),
-            camera: Box::new(camera::take),
             remember: Box::new(move |text| {
                 change(&remembered, |settings| {
                     if settings.remember {
@@ -816,9 +810,6 @@ pub fn configured(app: &AppHandle) {
         computer.note(Note::Device);
     }
     computer.note(Note::Configure(options));
-    if settings.computer_use.enabled && settings.computer_use.camera {
-        camera::ask();
-    }
 }
 /// Ends everything that computer use does: the request that runs, the one that is spoken, what
 /// Conch says, and what it shows on the screen.
@@ -1055,6 +1046,10 @@ pub fn computer_open(app: AppHandle) -> Result<(), String> {
     }
     widget::reveal(&app);
     Ok(())
+}
+#[tauri::command]
+pub fn computer_drag(app: AppHandle) {
+    widget::drag(&app);
 }
 #[tauri::command]
 pub fn computer_hide(app: AppHandle) {
@@ -1326,7 +1321,6 @@ mod tests {
             memory: Box::new(Vec::new),
             remember: Box::new(|text| Ok(Some(text.into()))),
             shoot: Box::new(|_, _, _| Ok(String::new())),
-            camera: Box::new(|_, _| Ok(camera::Photo::default())),
         };
         let heard = Arc::new(Mutex::new(vec![]));
         let brain = Broken(heard.clone());

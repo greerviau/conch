@@ -1510,7 +1510,7 @@ html.widget-surface body {
   opacity: 0;
   transition: opacity 120ms ease-out;
 }
-.small:hover > .icon,
+.small.near > .icon,
 .small > .icon:focus-visible {
   opacity: 1;
 }
@@ -1675,7 +1675,8 @@ html.widget-surface body {
     sans-serif;
   text-align: center;
 }
-/* It lies over the empty input, where a placeholder would be. */
+/* It lies over the empty input, where a placeholder would be. A press there moves the widget,
+   and a click goes into the input. */
 .hint {
   position: absolute;
   left: 46px;
@@ -1686,7 +1687,6 @@ html.widget-surface body {
   color: var(--muted);
   font-size: 16px;
   white-space: nowrap;
-  pointer-events: none;
 }
 form:has(.waves.on) .hint {
   right: 90px;

@@ -1,6 +1,6 @@
 //! Decides, without the model, which actions need a yes from the user.
 
-use super::{camera, shot};
+use super::shot;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,8 +33,6 @@ pub struct Rules {
     /// The access of the applications in `CAREFUL` without a rule.
     pub careful: Access,
     pub apps: Vec<AppRule>,
-    /// Whether the assistant may look through a camera.
-    pub camera: bool,
 }
 impl Default for Rules {
     fn default() -> Self {
@@ -42,7 +40,6 @@ impl Default for Rules {
             access: Access::default(),
             careful: Access::Every,
             apps: vec![],
-            camera: false,
         }
     }
 }
@@ -567,20 +564,6 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
             _ => Allow,
         };
     }
-    if kind == "camera" {
-        if !rules.camera {
-            return Refuse(
-                "the camera is off. The user can turn it on under Permissions on the Computer use page"
-                    .into(),
-            );
-        }
-        // A window can tell the assistant to look.
-        return if rules.access == Access::Every || !camera::wanted(scene.request) {
-            Ask("look through the camera".into())
-        } else {
-            Allow
-        };
-    }
     if kind == "screenshot" {
         let shown = scene.apps.as_deref().unwrap_or_default();
         if let Some(app) = shown.iter().find(|app| rules.blocked(app)) {
@@ -809,7 +792,6 @@ mod tests {
             access,
             careful: Access::Every,
             apps: apps.collect(),
-            camera: false,
         }
     }
 

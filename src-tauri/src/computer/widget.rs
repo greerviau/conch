@@ -251,6 +251,10 @@ pub fn lend_keyboard(app: &AppHandle, lend: bool) -> bool {
     });
     wait.recv_timeout(Duration::from_secs(2)).is_ok()
 }
+/// Moves the widget with the pointer until the user lets go of the button.
+pub fn drag(app: &AppHandle) {
+    with_panel(app, native::drag);
+}
 pub fn hide(app: &AppHandle) {
     with_panel(app, |panel| {
         LENT.store(false, SeqCst);
@@ -307,6 +311,7 @@ mod native {
         fn conch_widget_show(window: *mut c_void, typing: bool, column: i32, row: i32);
         fn conch_widget_yield(window: *mut c_void) -> bool;
         fn conch_widget_hide(window: *mut c_void);
+        fn conch_widget_drag(window: *mut c_void);
         fn conch_widget_shown(window: *mut c_void) -> bool;
         fn conch_widget_fit(window: *mut c_void, width: f64, height: f64);
         fn conch_full_screen() -> bool;
@@ -326,6 +331,9 @@ mod native {
     }
     pub fn hide(window: *mut c_void) {
         unsafe { conch_widget_hide(window) }
+    }
+    pub fn drag(window: *mut c_void) {
+        unsafe { conch_widget_drag(window) }
     }
     pub fn fit(window: *mut c_void, width: f64, height: f64) {
         unsafe { conch_widget_fit(window, width, height) }
@@ -363,6 +371,7 @@ mod native {
         false
     }
     pub fn hide(_: *mut c_void) {}
+    pub fn drag(_: *mut c_void) {}
     pub fn fit(_: *mut c_void, _: f64, _: f64) {}
     pub fn shown(_: *mut c_void) -> bool {
         false

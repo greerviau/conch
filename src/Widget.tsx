@@ -164,6 +164,7 @@ function Waves({ on }: { on: boolean }) {
 /** The widget as it looks for one state of the request. */
 function WidgetView({
   small,
+  near,
   shortcut,
   board,
   sight,
@@ -181,6 +182,8 @@ function WidgetView({
 }: {
   /** Whether the widget is one line, which grows only for what needs the user. */
   small: boolean;
+  /** Whether the pointer moved over the widget since it opened, which shows its close button. */
+  near: boolean;
   shortcut: string;
   board: Board;
   sight: Sight;
@@ -215,7 +218,7 @@ function WidgetView({
   }[shown];
   // A finished request shows its answer. What it did matters only when it did not finish.
   const steps = state === "done" || small ? [] : board.steps.slice(-STEPS);
-  const shell = <span className="shell" data-tauri-drag-region />;
+  const shell = <span className="shell" />;
   const hide = !working && (
     <button
       className="icon"
@@ -232,18 +235,18 @@ function WidgetView({
   const body = !small || question || answer || kept || problem || sight.notice;
   return (
     <section
-      className={small ? "widget small" : "widget"}
+      className={["widget", small && "small", near && "near"]
+        .filter(Boolean)
+        .join(" ")}
       aria-label="Conch computer use"
     >
       {small ? (
         hide
       ) : (
-        <header data-tauri-drag-region>
+        <header>
           {shell}
-          <h1 data-tauri-drag-region>
-            <span role="status" data-tauri-drag-region>
-              {status(board, sight)}
-            </span>
+          <h1>
+            <span role="status">{status(board, sight)}</span>
           </h1>
           {hide}
         </header>
@@ -422,7 +425,11 @@ export function Widget() {
   const root = useRef<HTMLElement>(null);
   const entry = useRef<HTMLInputElement>(null);
   const size = useRef("");
-  const [over, setOver] = useState(false);
+  /** Whether the pointer is over the widget. macOS tells, because WebKit hears nothing of the
+   * pointer while Conch is not the app in front, and keeps where it was. */
+  const [near, setNear] = useState(false);
+  /** Where a press began on the screen. */
+  const pressed = useRef("");
   /** Whether the keyboard is in the answer, which then scrolls with the keys. */
   const [reading, setReading] = useState(false);
   const hearing = sight.state === "listening" || sight.state === "finishing";
@@ -433,7 +440,7 @@ export function Widget() {
     !board.onscreen &&
     !talking &&
     !hearing &&
-    !over &&
+    !near &&
     !reading &&
     !draft;
   const run = (name: string, args?: Record<string, unknown>) =>
@@ -467,6 +474,8 @@ export function Widget() {
     const talked = listen<boolean>("computer-talking", (e) =>
       setTalking(e.payload),
     );
+    const pointer = (e: Event) => setNear((e as CustomEvent<boolean>).detail);
+    window.addEventListener("conch-near", pointer);
     let looked = false;
     const changes = listen<Look>("computer-look", (e) => {
       looked = true;
@@ -487,6 +496,7 @@ export function Widget() {
       void heard.then((stop) => stop());
       void seen.then((stop) => stop());
       void talked.then((stop) => stop());
+      window.removeEventListener("conch-near", pointer);
     };
   }, []);
   // A draft pauses the request, so nothing happens while the user types a correction. Hiding
@@ -547,19 +557,33 @@ export function Widget() {
     <main
       ref={root}
       className={look.small ? "small-widget" : undefined}
-      onPointerEnter={() => setOver(true)}
-      onPointerLeave={() => setOver(false)}
+      onMouseDown={(e) => {
+        // Controls and text keep the pointer. The rest moves the window with it.
+        const target = e.target as Element;
+        if (e.button !== 0 || target.closest("button, input, .widget-body"))
+          return;
+        e.preventDefault();
+        pressed.current = `${e.screenX} ${e.screenY}`;
+        void invoke("computer_drag").catch(() => undefined);
+      }}
       onFocus={(e) => setReading(e.target.closest(".widget-body") !== null)}
       onBlur={() => setReading(false)}
       onClick={(e) => {
         // Every click gives the widget the keyboard. Only typing and copying need it, and a
         // button that was pressed with the keyboard, which counts as no click.
         const copies = !getSelection()?.isCollapsed;
+        const moved = pressed.current !== `${e.screenX} ${e.screenY}`;
+        // The empty field lies under the line that says what goes on.
+        if (e.detail && !moved && (e.target as Element).closest(".hint")) {
+          entry.current?.focus();
+          return;
+        }
         if (e.detail && e.target !== entry.current && !copies) release();
       }}
     >
       <WidgetView
         small={look.small}
+        near={near}
         shortcut={look.shortcut}
         board={board}
         sight={sight}
@@ -582,7 +606,10 @@ export function Widget() {
           if (stops) void run("computer_stop");
           if (sight.open) void run("computer_mic_off");
         }}
-        onHide={() => void run("computer_hide")}
+        onHide={() => {
+          setNear(false);
+          void run("computer_hide");
+        }}
         onUndo={() => void run("computer_forget")}
         onListen={() => void run("computer_listen")}
         onAnswer={(question, yes) => {

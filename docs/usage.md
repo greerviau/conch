@@ -265,7 +265,7 @@ Controls groups the other choices under Listening, Wake words, Answers, Widget, 
 
 Size under Controls chooses between two:
 
-- Small, the default, is one line that says what goes on. It grows for an answer and for a question, and becomes one line again. Point at it for the close button, and drag it by the shell.
+- Small, the default, is one line that says what goes on. It grows for an answer and for a question, and becomes one line again. Point at it for the close button. Drag it by any part but its buttons, also by the empty field, which a click without a move opens for typing.
 - Full also lists each step and shows your words while you speak, in gray.
 
 Hide in full screen, on by default, takes the widget off the screen while an app or a video fills it. The shortcut and the wake word still work there and bring the small widget, which leaves again when Conch is done. The answer shows on the screen without it. A question always brings it back.
@@ -344,9 +344,7 @@ Say "turn it down", "set the volume to 30", or "mute the sound", and Conch chang
 
 ### Camera
 
-With Use the camera, off by default under Permissions, you can ask things such as "what am I holding?" or "open my webcam and tell me what you see". Conch turns the camera on for about a second, takes one picture for the assistant, and saves it nowhere. The light of the camera shows that.
-Conch asks first when your own words are not about the camera or about what only a camera sees, where every action asks, and before a second picture for the same request.
-It uses the camera that macOS prefers. Name another one to use that. macOS asks for the permission once.
+Conch has no camera of its own. To show it yourself or something you hold, ask it to open Photo Booth, then ask what it sees. It looks at the Photo Booth window like at any other window, and you see the same picture there.
 
 ### Memory
 
