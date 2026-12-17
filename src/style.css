@@ -1682,8 +1682,9 @@ html.widget-surface body {
   left: 46px;
   right: 46px;
   display: flex;
-  align-items: center;
-  gap: 8px;
+  /* The dots sit on the line of the text, like periods. */
+  align-items: baseline;
+  gap: 3px;
   color: var(--muted);
   font-size: 16px;
   white-space: nowrap;
@@ -1698,13 +1699,32 @@ form:has(.waves.on) .hint {
 .dots {
   display: flex;
   flex: none;
-  gap: 4px;
+  gap: 3px;
 }
 .dots span {
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
   background: currentColor;
+  animation: hop 1.2s ease-in-out infinite;
+}
+.dots span:nth-child(2) {
+  animation-delay: 150ms;
+}
+.dots span:nth-child(3) {
+  animation-delay: 300ms;
+}
+@keyframes hop {
+  0%,
+  60%,
+  100% {
+    transform: none;
+    opacity: 0.55;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
 }
 .widget form input {
   flex: 1;
@@ -2008,7 +2028,8 @@ body.overlay-surface {
   [data-starting] .audio-bars {
     animation: none;
   }
-  .wave span {
+  .wave span,
+  .dots span {
     animation: none;
   }
   .wave {

@@ -76,9 +76,9 @@ function busy({ state, phase, question }: Board, sight: Sight) {
   if (sight.state === "listening" || question) return false;
   return state === "working" && !PAUSES.includes(phase ?? "");
 }
-/** Three dots that roll like the bars of the recording indicator. */
+/** Three dots that hop one after the other while Conch works. */
 const Dots = () => (
-  <span className="dots wave" aria-hidden="true">
+  <span className="dots" aria-hidden="true">
     <span />
     <span />
     <span />

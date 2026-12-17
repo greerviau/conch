@@ -532,7 +532,8 @@ it("is one line when it is small, which says what goes on", async () => {
   expect(dots()).toBeNull();
   see({ on: true, state: "finishing", words: "Open Mail." });
   expect(status()).toBe("One moment");
-  expect(dots()).toBeTruthy();
+  // Dots of their own, which bounce, and not the wave of the dictation widget.
+  expect(dots()!.className).toBe("dots");
   see({});
   tell(working);
   expect(status()).toBe("Working in Mail");
