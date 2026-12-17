@@ -241,7 +241,19 @@ pub fn named_app<'a>(words: &str, apps: &'a [String]) -> Option<&'a str> {
     let spoken = |text: &str| -> Vec<String> {
         let words = text.split(|c: char| !c.is_alphanumeric());
         let words = words.filter(|word| !word.is_empty());
-        words.map(crate::fold::fold).collect()
+        let mut joined: Vec<String> = vec![];
+        for word in words.map(crate::fold::fold) {
+            // A recognizer writes "T3" also as "T-3".
+            let letter =
+                |word: &String| word.chars().count() == 1 && word.chars().all(char::is_alphabetic);
+            match joined.last_mut() {
+                Some(last) if letter(last) && word.chars().all(|c| c.is_ascii_digit()) => {
+                    last.push_str(&word)
+                }
+                _ => joined.push(word),
+            }
+        }
+        joined
     };
     let words = spoken(words);
     let negative = [
@@ -290,7 +302,24 @@ pub fn named_app<'a>(words: &str, apps: &'a [String]) -> Option<&'a str> {
             best = Some((app, length));
         }
     }
-    best.map(|(app, _)| app)
+    if best.is_some() {
+        return best.map(|(app, _)| app);
+    }
+    // The first words of one name, after which the sentence goes on: "go to T3 and write".
+    let joiners = ["and", "then", "to", "so", "please", "now"];
+    let mut begun = apps.iter().filter(|app| {
+        let name = spoken(app);
+        let said = rest.iter().zip(&name).take_while(|(a, b)| a == b).count();
+        said > 0
+            && said < name.len()
+            && rest
+                .get(said)
+                .is_some_and(|next| joiners.contains(&next.as_str()))
+    });
+    match (begun.next(), begun.next()) {
+        (Some(app), None) => Some(app),
+        _ => None,
+    }
 }
 /// The names of the installed applications.
 pub fn installed_apps() -> Vec<String> {
@@ -469,9 +498,10 @@ impl Conch {
         let computer = self.app.state::<Computer>();
         computer.board.locked().state == super::Progress::Working
     }
-    fn warm(&self, app: Option<String>) {
+    fn warm(&self, app: Option<String>, front: bool) {
         let order = Order::Warm {
             app,
+            front,
             withdrawals: self.withdrawals,
         };
         let _ = self.app.state::<Computer>().order(order);
@@ -504,7 +534,8 @@ impl Conch {
         if let Some(name) = start.app {
             self.opened = true;
             if !self.working() {
-                self.warm(Some(name.into()));
+                // When the assistant already works, the app comes to the front as it would.
+                self.warm(Some(name.into()), self.early() == Early::Act);
             }
         }
         if let Some(words) = start.words
@@ -578,7 +609,7 @@ impl Room for Conch {
                 (self.read, self.sent) = (String::new(), String::new());
                 self.escape = Some(hold_escape(&self.app));
                 if self.early() != Early::Nothing && !self.working() {
-                    self.warm(None);
+                    self.warm(None, false);
                 }
                 if !self.heard && !std::mem::replace(&mut self.ready, true) {
                     let _ = self.work.send(Work::Begin);

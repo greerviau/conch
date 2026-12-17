@@ -61,6 +61,8 @@ pub trait Desktop: Send {
     fn open_app(&mut self, name: &str) -> Result<i64, String>;
     /// Does what a click in the Dock does, which gives a running app without a window one.
     fn reopen_app(&mut self, name: &str) -> Result<(), String>;
+    /// Starts an app, or finds it when it runs, and brings it to the front at once, as macOS does.
+    fn activate(&mut self, name: &str) -> Result<(), String>;
     /// Puts a window in front of all others.
     fn raise(&mut self, window: &Window) -> Result<(), String>;
     fn open_url(&mut self, url: &str) -> Result<(), String>;
@@ -457,6 +459,13 @@ impl Desktop for Cua {
         result["structuredContent"]["pid"]
             .as_i64()
             .ok_or(format!("{name} did not open"))
+    }
+    fn activate(&mut self, name: &str) -> Result<(), String> {
+        // A name that starts with a dash would be read as an option.
+        if name.is_empty() || name.starts_with('-') {
+            return Err(format!("{name} is no app"));
+        }
+        run_open(&["-a", name]).map_err(|_| format!("{name} did not open"))
     }
     fn reopen_app(&mut self, name: &str) -> Result<(), String> {
         let result = self.call("launch_app", json!({"name":name}))?;

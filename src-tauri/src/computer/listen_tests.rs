@@ -356,6 +356,7 @@ fn an_app_is_opened_early_only_when_the_words_leave_no_doubt() {
         "Google",
         "Visual Studio Code",
         "Notes",
+        "T3 Code",
     ];
     let apps = apps.map(str::to_string);
     for (words, app) in [
@@ -374,9 +375,17 @@ fn an_app_is_opened_early_only_when_the_words_leave_no_doubt() {
         ("Tell Maya to open Mail and", None),
         ("If I open Mail and", None),
         ("", None),
+        // The first words of a name are enough once the sentence goes on without it.
+        ("go to T3 and send a message", Some("T3 Code")),
+        ("Go to T-3, then", Some("T3 Code")),
+        ("go to T3", None),
+        ("go to T3 Code", None),
     ] {
         assert_eq!(named_app(words, &apps), app, "{words}");
     }
+    // Unless they begin more than one name.
+    let two = ["T3 Code".to_string(), "T3 Studio".to_string()];
+    assert_eq!(named_app("go to T3 and send", &two), None);
 }
 
 #[test]

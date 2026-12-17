@@ -303,6 +303,8 @@ enum Order {
     /// Gets ready for a request that is still spoken, which can already name an app.
     Warm {
         app: Option<String>,
+        /// Whether its window comes to the front.
+        front: bool,
         /// The withdrawals when this was ordered. Another number calls it off.
         withdrawals: u64,
     },
@@ -593,6 +595,7 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             } => (request, epoch, said),
             Order::Warm {
                 app: name,
+                front,
                 withdrawals,
             } => {
                 let wanted = || {
@@ -603,7 +606,8 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
                 }
                 until.get_or_insert_with(|| Instant::now() + REST);
                 agent.brain.choose(&settings.computer_use);
-                let warm = std::panic::AssertUnwindSafe(|| agent.warm(name.as_deref(), &wanted));
+                let warm =
+                    std::panic::AssertUnwindSafe(|| agent.warm(name.as_deref(), front, &wanted));
                 let _ = std::panic::catch_unwind(warm);
                 continue;
             }

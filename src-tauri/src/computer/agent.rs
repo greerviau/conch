@@ -30,6 +30,10 @@ const CHUNK: usize = 12;
 const NOTE: usize = 160;
 /// The most characters that the model can look for in a window.
 const QUERY: usize = 80;
+/// How long a page that a link opened can take to come and to stop changing.
+const SETTLE: Duration = Duration::from_secs(3);
+/// The time between two readings that have to agree.
+const STEADY: Duration = Duration::from_millis(200);
 /// The most lines of one drawing, and the most points of one line.
 const STROKES: usize = 12;
 const POINTS: usize = 200;
@@ -326,6 +330,8 @@ pub struct Agent<D: Desktop, B: Brain> {
     undelivered: Vec<String>,
     /// The words that the next reading of the window looks for, when the model asked for them.
     query: Option<String>,
+    /// The window before a link was pressed, until the page that it opens has come.
+    loading: Option<Print>,
     interrupted: bool,
     /// Whether the interrupted request goes on when the words that interrupted it were for
     /// someone else.
@@ -450,6 +456,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             known: vec![],
             undelivered: vec![],
             query: None,
+            loading: None,
             interrupted: false,
             task: false,
             denied: false,
@@ -462,7 +469,9 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
     /// Gets ready while the user still speaks, so the request that comes is answered sooner.
     /// `app` is an application that the request already names. Nothing else is touched. Each
     /// part begins only while `wanted` says yes.
-    pub fn warm(&mut self, app: Option<&str>, wanted: &dyn Fn() -> bool) {
+    /// Starts the assistant, opens `app`, and reads the window in front. With `front`, the window
+    /// of the app comes to the front, as the assistant would bring it there.
+    pub fn warm(&mut self, app: Option<&str>, front: bool, wanted: &dyn Fn() -> bool) {
         if !wanted() {
             return;
         }
@@ -473,7 +482,12 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         if let Some(app) = app
             && (self.host.rules)().access(app) <= safety::Access::Sensitive
         {
-            let _ = self.desktop.open_app(app);
+            // When the assistant already works, it would bring the app there too.
+            let _ = if front {
+                self.desktop.activate(app)
+            } else {
+                self.desktop.open_app(app).map(drop)
+            };
         }
         if !wanted() {
             return;
@@ -627,6 +641,9 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                 return Ok(Next::Stopped);
             }
             self.tell(Event::Phase(Phase::Looking));
+            if let Some(before) = self.loading.take() {
+                self.settle(&before, epoch);
+            }
             let rules = (self.host.rules)();
             let (view, seen) = self.observe(image, &rules)?;
             let Some(paused) = clear(&self.control, &self.host, epoch) else {
@@ -656,6 +673,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     host,
                     target,
                     query,
+                    loading,
                     ..
                 } = self;
                 let hands = Hands {
@@ -672,6 +690,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     acted: false,
                     old: &mut old,
                     query,
+                    loading,
                     request,
                     epoch,
                     said,
@@ -727,6 +746,31 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         Ok(Next::Done)
     }
 
+    /// Waits until the page that a link opened has replaced `before`, and then until two readings
+    /// a moment apart agree, so the model does not see a page that is still coming.
+    fn settle(&mut self, before: &Print, epoch: u64) {
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        let start = Instant::now();
+        let (mut changed, mut last) = (false, None::<Print>);
+        while self.control.current(epoch) && start.elapsed() < SETTLE {
+            let all = self.desktop.windows().unwrap_or_default();
+            let Some(window) = all.into_iter().find(|window| window.id == target.id) else {
+                return;
+            };
+            let Ok(view) = self.desktop.view(&window, false, "conch-check", None) else {
+                return;
+            };
+            let now = Print::of(&window, &view);
+            changed |= !before.holds(&now, None);
+            if changed && last.as_ref().is_some_and(|last| last.holds(&now, None)) {
+                return;
+            }
+            last = Some(now);
+            std::thread::sleep(STEADY);
+        }
+    }
     fn observe(&mut self, image: bool, rules: &Rules) -> Result<(View, String), String> {
         let all = self.desktop.windows()?;
         let front_blocked = all.first().is_some_and(|front| rules.blocked(&front.app));
@@ -873,6 +917,8 @@ struct Hands<'a, D: Desktop> {
     old: &'a mut bool,
     /// The words that the next reading looks for.
     query: &'a mut Option<String>,
+    /// The window before a link was pressed.
+    loading: &'a mut Option<Print>,
     request: &'a str,
     epoch: u64,
     said: Said,
@@ -1582,6 +1628,11 @@ impl<D: Desktop> Hands<'_, D> {
             return self.draw(&window, action, rules);
         }
         self.ready(rules)?;
+        // A link loads a page, which can come after the next reading.
+        let link = row.and_then(|id| self.view.rows.iter().find(|row| row.id == id));
+        if matches!(kind, "press" | "double") && link.is_some_and(|row| row.role == "AXLink") {
+            *self.loading = Some(Print::of(&window, &self.view));
+        }
         match kind {
             "press" => self.desktop.press(element()?),
             "double" => self.desktop.double(element()?),

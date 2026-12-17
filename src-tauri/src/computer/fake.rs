@@ -67,6 +67,10 @@ pub struct Fake {
     pub cut: Arc<Mutex<Option<usize>>>,
     /// The elements that were pressed, by their place in the mail window.
     pub presses: Arc<Mutex<Vec<String>>>,
+    /// Whether New Message is a link, as on a web page, and how many readings after a press
+    /// still show the window as it was before.
+    pub link: Arc<Mutex<Option<u32>>>,
+    behind: Arc<Mutex<u32>>,
     reads: u32,
 }
 
@@ -107,7 +111,7 @@ impl Desktop for Fake {
                     "Mail",
                     if mail.composing && !mail.subject.is_empty() {
                         &mail.subject
-                    } else if mail.composing {
+                    } else if mail.composing != (*self.behind.lock().unwrap() > 0) {
                         "New Message"
                     } else {
                         "Inbox"
@@ -130,7 +134,15 @@ impl Desktop for Fake {
             start.store(true, SeqCst);
         }
         let mail = self.mail.lock().unwrap();
-        let elements: Vec<(&str, &str, &str)> = match (window.id, mail.composing) {
+        let link = *self.link.lock().unwrap();
+        let late = {
+            let mut behind = self.behind.lock().unwrap();
+            let late = *behind > 0;
+            *behind = behind.saturating_sub(1);
+            late
+        };
+        let composing = mail.composing != late;
+        let elements: Vec<(&str, &str, &str)> = match (window.id, composing) {
             (1, true) => vec![
                 ("AXWindow", "New Message", ""),
                 ("AXButton", "Send", ""),
@@ -139,7 +151,11 @@ impl Desktop for Fake {
             ],
             (1, false) => vec![
                 ("AXWindow", "Inbox", ""),
-                ("AXButton", "New Message", ""),
+                (
+                    if link.is_some() { "AXLink" } else { "AXButton" },
+                    "New Message",
+                    "",
+                ),
                 ("AXRow", "Maya Ortiz: Lunch on Friday?", ""),
                 (
                     "AXRow",
@@ -247,6 +263,14 @@ impl Desktop for Fake {
         mail.open = !mail.closed;
         Ok(1)
     }
+    fn activate(&mut self, name: &str) -> Result<(), String> {
+        if name != "Mail" {
+            return Err(format!("{name} is not installed"));
+        }
+        let mut mail = self.mail.lock().unwrap();
+        (mail.open, mail.behind) = (true, false);
+        Ok(())
+    }
     fn reopen_app(&mut self, _: &str) -> Result<(), String> {
         self.mail.lock().unwrap().open = true;
         Ok(())
@@ -267,6 +291,9 @@ impl Desktop for Fake {
         mail.pressed += 1;
         let pressed = place(token).unwrap_or_default();
         self.presses.lock().unwrap().push(pressed);
+        if let Some(late) = *self.link.lock().unwrap() {
+            *self.behind.lock().unwrap() = late;
+        }
         if !mail.broken.is_empty() {
             return Err(mail.broken.clone());
         }

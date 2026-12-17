@@ -1852,10 +1852,21 @@ fn getting_ready_opens_only_an_app_that_needs_no_yes() {
             .into_iter()
             .collect();
         let mut agent = session.agent.take().unwrap();
-        agent.warm(Some("Mail"), &|| true);
+        agent.warm(Some("Mail"), false, &|| true);
         assert_eq!(session.fake.mail.locked().open, opened, "{access:?}");
         assert_eq!(*session.script.heard.locked(), ["warm"]);
         assert!(session.events.try_iter().next().is_none());
+    }
+}
+#[test]
+fn an_app_named_while_the_user_speaks_comes_to_the_front_when_conch_already_works() {
+    for front in [false, true] {
+        let session = session(vec![]);
+        // Safari is in front of the mail app, which runs.
+        session.fake.mail.locked().behind = true;
+        let mut agent = session.agent.unwrap();
+        agent.warm(Some("Mail"), front, &|| true);
+        assert_eq!(session.fake.mail.locked().behind, !front, "{front}");
     }
 }
 #[test]
@@ -1869,7 +1880,11 @@ fn getting_ready_ends_as_soon_as_it_is_no_longer_wanted() {
             left.store(before.saturating_sub(1), SeqCst);
             before > 0
         };
-        session.agent.take().unwrap().warm(Some("Mail"), &wanted);
+        session
+            .agent
+            .take()
+            .unwrap()
+            .warm(Some("Mail"), false, &wanted);
         assert_eq!(!session.script.heard.locked().is_empty(), warmed);
         assert_eq!(session.fake.mail.locked().open, opened, "{checks}");
         // Nothing read a window.
@@ -2206,6 +2221,22 @@ fn what_the_reading_leaves_out_is_found_by_its_words() {
     assert_eq!(*session.fake.presses.locked(), ["3"]);
     // The reading after that is whole again.
     assert!(heard[2].contains("Maya Ortiz"), "{}", heard[2]);
+}
+#[test]
+fn a_page_that_a_link_opens_is_read_once_it_has_come() {
+    let session = session(vec![vec![r#"{"do":"press","id":1}"#], vec![DONE]]);
+    session.fake.mail.locked().composing = false;
+    // The next three readings still show the page before the link, and two of them agree.
+    *session.fake.link.locked() = Some(3);
+    let mut agent = session.agent.unwrap();
+    let epoch = session.control.interrupt();
+    agent.run("write a new message", epoch, Said::Whole);
+    let heard = session.script.heard.locked();
+    assert!(
+        heard[1].contains(r#"AXWindow "New Message""#),
+        "{}",
+        heard[1]
+    );
 }
 #[test]
 fn no_button_is_pressed_before_the_request_is_finished() {
