@@ -28,6 +28,8 @@ const REOPEN: Duration = Duration::from_millis(1500);
 const CHUNK: usize = 12;
 /// The longest note beside a drawing, in characters.
 const NOTE: usize = 160;
+/// The most characters that the model can look for in a window.
+const QUERY: usize = 80;
 /// The most lines of one drawing, and the most points of one line.
 const STROKES: usize = 12;
 const POINTS: usize = 200;
@@ -322,6 +324,8 @@ pub struct Agent<D: Desktop, B: Brain> {
     known: Vec<i64>,
     /// What an interrupted task had already done, for the next message.
     undelivered: Vec<String>,
+    /// The words that the next reading of the window looks for, when the model asked for them.
+    query: Option<String>,
     interrupted: bool,
     /// Whether the interrupted request goes on when the words that interrupted it were for
     /// someone else.
@@ -445,6 +449,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             target: None,
             known: vec![],
             undelivered: vec![],
+            query: None,
             interrupted: false,
             task: false,
             denied: false,
@@ -482,7 +487,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             .next();
         let rules = (self.host.rules)();
         if let Some(front) = front.filter(|front| !rules.blocked(&front.app) && wanted()) {
-            let _ = self.desktop.view(&front, false, "conch");
+            let _ = self.desktop.view(&front, false, "conch", None);
         }
     }
     /// Forgets the conversation and ends the programs it used.
@@ -650,6 +655,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     desktop,
                     host,
                     target,
+                    query,
                     ..
                 } = self;
                 let hands = Hands {
@@ -665,6 +671,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     opener: None,
                     acted: false,
                     old: &mut old,
+                    query,
                     request,
                     epoch,
                     said,
@@ -762,9 +769,19 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         };
         self.target = Some(target.clone());
         self.control.place.store(target.pid, SeqCst);
-        let (view, body) = match self.desktop.view(&target, image, "conch") {
+        let query = self.query.take();
+        let (view, body) = match self.desktop.view(&target, image, "conch", query.as_deref()) {
             Ok(view) => {
-                let body = quoted(&view.tree);
+                let mut body = quoted(&view.tree);
+                if let Some(query) = &query {
+                    // As JSON, so the words cannot break the line.
+                    let query = Value::from(query.as_str());
+                    body = format!("Only the elements with {query} and what holds them:\n{body}");
+                } else if view.partial {
+                    body.push_str(
+                        "\nThe list stops early. To use what it leaves out, find it by its words.",
+                    );
+                }
                 (view, body)
             }
             Err(error) => {
@@ -854,6 +871,8 @@ struct Hands<'a, D: Desktop> {
     acted: bool,
     /// Whether the drawings of an earlier request are still there for a screenshot.
     old: &'a mut bool,
+    /// The words that the next reading looks for.
+    query: &'a mut Option<String>,
     request: &'a str,
     epoch: u64,
     said: Said,
@@ -933,6 +952,17 @@ impl<D: Desktop> Hands<'_, D> {
                 return Next::Look {
                     image: action["image"] == true,
                 };
+            }
+            // Only reads the window again, with fewer elements.
+            "find" => {
+                let words = text("text");
+                let words: String = words.trim().chars().take(QUERY).collect();
+                if words.is_empty() {
+                    results.push("FAILED find: it needs the words to look for".into());
+                } else {
+                    *self.query = Some(words);
+                }
+                return Next::Look { image: false };
             }
             _ => {}
         }
@@ -1364,7 +1394,10 @@ impl<D: Desktop> Hands<'_, D> {
     /// Reads the window again, so an id means what is there now.
     fn refresh(&mut self, rules: &Rules) -> Result<(), String> {
         let window = self.same_window(rules)?;
-        self.view = self.desktop.view(&window, false, "conch")?;
+        let query = self.view.query.clone();
+        self.view = self
+            .desktop
+            .view(&window, false, "conch", query.as_deref())?;
         *self.target = Some(window);
         self.stale = false;
         Ok(())
@@ -1487,7 +1520,8 @@ impl<D: Desktop> Hands<'_, D> {
                 std::thread::sleep(Duration::from_millis(150));
             }
             let window = self.same_window(&(self.host.rules)())?;
-            let view = self.desktop.view(&window, false, "conch-check")?;
+            let query = self.view.query.as_deref();
+            let view = self.desktop.view(&window, false, "conch-check", query)?;
             if judged.holds(&Print::of(&window, &view), element) {
                 return Ok(true);
             }

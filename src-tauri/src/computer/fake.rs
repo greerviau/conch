@@ -63,6 +63,10 @@ pub struct Fake {
     pub sound: Arc<Mutex<Sound>>,
     /// The apps that show something from the menu bar.
     pub panels: Arc<Mutex<Vec<String>>>,
+    /// How many elements a reading without words lists, like a driver that stops early.
+    pub cut: Arc<Mutex<Option<usize>>>,
+    /// The elements that were pressed, by their place in the mail window.
+    pub presses: Arc<Mutex<Vec<String>>>,
     reads: u32,
 }
 
@@ -114,7 +118,13 @@ impl Desktop for Fake {
         }
         Ok(windows)
     }
-    fn view(&mut self, window: &Window, image: bool, _: &str) -> Result<View, String> {
+    fn view(
+        &mut self,
+        window: &Window,
+        image: bool,
+        _: &str,
+        query: Option<&str>,
+    ) -> Result<View, String> {
         self.reads += 1;
         if let Some(start) = self.start.lock().unwrap().take() {
             start.store(true, SeqCst);
@@ -148,6 +158,7 @@ impl Desktop for Fake {
             // The picture has half the size of the window.
             size: (400.0, 300.0),
             bounds: window.bounds,
+            query: query.map(str::to_string),
             ..View::default()
         };
         let position;
@@ -180,7 +191,19 @@ impl Desktop for Fake {
         // The other elements keep their places and get other numbers.
         let first = log.len();
         view.snapshot = format!("{}+{first}", view.snapshot);
+        let cut = *self.cut.lock().unwrap();
         for (id, (role, label, value)) in elements.into_iter().enumerate() {
+            // The driver keeps the numbers of the elements that it leaves out.
+            let words = format!("{label} {value}").to_lowercase();
+            let matches = |query: &str| words.contains(&query.to_lowercase());
+            let shown = match query {
+                Some(query) => role == "AXWindow" || matches(query),
+                None => cut.is_none_or(|cut| id < cut),
+            };
+            if !shown {
+                view.partial = true;
+                continue;
+            }
             view.tree
                 .push_str(&format!("- [{id}] {role} \"{label}\" = \"{value}\"\n"));
             view.rows.push(Row {
@@ -242,6 +265,8 @@ impl Desktop for Fake {
     fn press(&mut self, token: &str) -> Result<String, String> {
         let mut mail = self.mail.lock().unwrap();
         mail.pressed += 1;
+        let pressed = place(token).unwrap_or_default();
+        self.presses.lock().unwrap().push(pressed);
         if !mail.broken.is_empty() {
             return Err(mail.broken.clone());
         }
@@ -305,7 +330,7 @@ impl Desktop for Fake {
         if let Some(during) = during {
             during();
         }
-        let view = self.view(window, true, "conch-check")?;
+        let view = self.view(window, true, "conch-check", None)?;
         let (from, to) = ends(&view)?;
         let drag = format!("drag {},{} to {},{}", from.0, from.1, to.0, to.1);
         self.acts.lock().unwrap().push(drag);

@@ -2180,6 +2180,34 @@ fn words_that_come_after_the_whole_request_keep_what_began_before_them() {
     assert!(heard[1].contains(done), "{}", heard[1]);
 }
 #[test]
+fn what_the_reading_leaves_out_is_found_by_its_words() {
+    const FIND: &str = r#"{"do":"find","text":"northwind"}"#;
+    let session = session(vec![
+        vec![FIND],
+        vec![r#"{"do":"press","id":3}"#],
+        vec![DONE],
+    ]);
+    session.fake.mail.locked().composing = false;
+    // The driver stops after the window, its button, and the first row.
+    *session.fake.cut.locked() = Some(3);
+    let mut agent = session.agent.unwrap();
+    let epoch = session.control.interrupt();
+    agent.run("open the invoice", epoch, Said::Whole);
+    let heard = session.script.heard.locked();
+    assert!(!heard[0].contains("Northwind"), "{}", heard[0]);
+    assert!(heard[0].contains("The list stops early"), "{}", heard[0]);
+    assert!(heard[1].contains(r#"[3] AXRow "Northwind"#), "{}", heard[1]);
+    assert!(
+        heard[1].contains(r#"Only the elements with "northwind""#),
+        "{}",
+        heard[1]
+    );
+    assert!(!heard[1].contains("Maya Ortiz"), "{}", heard[1]);
+    assert_eq!(*session.fake.presses.locked(), ["3"]);
+    // The reading after that is whole again.
+    assert!(heard[2].contains("Maya Ortiz"), "{}", heard[2]);
+}
+#[test]
 fn no_button_is_pressed_before_the_request_is_finished() {
     // "New Message" needs no yes, but a button can do anything.
     let session = session(vec![vec![r#"{"do":"press","id":1}"#]]);

@@ -39,6 +39,8 @@ pub struct View {
     pub bounds: Frame,
     /// Whether the driver read less than the whole window.
     pub partial: bool,
+    /// The words that the elements had to contain, when only those were read.
+    pub query: Option<String>,
 }
 
 /// The two places of a drag in a view.
@@ -47,7 +49,14 @@ pub trait Desktop: Send {
     /// Ordinary windows on the current Space, front first.
     fn windows(&mut self) -> Result<Vec<Window>, String>;
     /// `reader` keeps separate readings apart, so a check does not expire the ids the model is using.
-    fn view(&mut self, window: &Window, image: bool, reader: &str) -> Result<View, String>;
+    /// With `query`, only the elements that contain those words are read, with what holds them.
+    fn view(
+        &mut self,
+        window: &Window,
+        image: bool,
+        reader: &str,
+        query: Option<&str>,
+    ) -> Result<View, String>;
     /// Starts an app, or finds it when it runs. Returns its process.
     fn open_app(&mut self, name: &str) -> Result<i64, String>;
     /// Does what a click in the Dock does, which gives a running app without a window one.
@@ -386,14 +395,22 @@ impl Desktop for Cua {
         windows.sort_by_key(|window| -window.z);
         Ok(windows)
     }
-    fn view(&mut self, window: &Window, image: bool, reader: &str) -> Result<View, String> {
-        let result = self.call(
-            "get_window_state",
-            json!({
-                "pid": window.pid, "window_id": window.id, "session": reader, "max_elements": 600,
-                "timeout_ms": 2500, "include_screenshot": image, "tree_format": "both", "screenshot_format": "jpeg", "max_dimension": 1400,
-            }),
-        )?;
+    fn view(
+        &mut self,
+        window: &Window,
+        image: bool,
+        reader: &str,
+        query: Option<&str>,
+    ) -> Result<View, String> {
+        let mut reading = json!({
+            "pid": window.pid, "window_id": window.id, "session": reader, "max_elements": 600,
+            "timeout_ms": 2500, "include_screenshot": image, "tree_format": "both", "screenshot_format": "jpeg", "max_dimension": 1400,
+        });
+        if let Some(query) = query {
+            // Elements that do not match cost nothing, so the whole window is searched.
+            reading["query"] = json!(query);
+        }
+        let result = self.call("get_window_state", reading)?;
         let found = &result["structuredContent"];
         let tree = found["tree_markdown"]
             .as_str()
@@ -428,6 +445,7 @@ impl Desktop for Cua {
             ),
             // `elements_complete` is also false for a whole window, so it says nothing.
             partial: found["truncated"] == true,
+            query: query.map(str::to_string),
             image: parts
                 .iter()
                 .find_map(|part| part["data"].as_str())
@@ -467,7 +485,7 @@ impl Desktop for Cua {
     fn drag(&mut self, window: &Window, ends: &Places) -> Result<String, String> {
         // The driver counts in the pixels of its last picture of the window.
         let reader = "conch-check";
-        let picture = self.view(window, true, reader)?;
+        let picture = self.view(window, true, reader, None)?;
         let bounds = &picture.bounds;
         if picture.size.0 <= 0.0 || bounds.width <= 0.0 {
             return Err("the window has no picture to drag in".into());
@@ -803,14 +821,14 @@ echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
         let mut cua = made_up(dir.path(), &body);
         let window = cua.windows().unwrap().remove(0);
         assert_eq!(window.bounds, at(5.0));
-        let view = cua.view(&window, false, "conch").unwrap();
+        let view = cua.view(&window, false, "conch", None).unwrap();
         assert_eq!(view.bounds, at(5.0));
         let frame = view.rows[0].frame;
         assert_eq!(
             (frame.x, frame.y, frame.width, frame.height),
             (9.0, 8.0, 7.0, 6.0)
         );
-        let view = cua.view(&window, true, "conch").unwrap();
+        let view = cua.view(&window, true, "conch", None).unwrap();
         assert_eq!((view.bounds, view.size), (at(6.0), (150.0, 100.0)));
     }
     /// A made-up driver that runs `body` for each call, which it also records.
@@ -825,6 +843,30 @@ echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
             link: Some(link),
             keyboard: None,
         }
+    }
+    /// Words narrow a reading to the elements that contain them, wherever they are in the window.
+    #[cfg(unix)]
+    #[test]
+    fn a_reading_with_words_asks_the_driver_for_only_those_elements() {
+        let body = r#"echo '{"id":'$n',"result":{"structuredContent":{}}}'"#;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cua = made_up(dir.path(), body);
+        let window = Window {
+            id: 7,
+            pid: 1,
+            ..Window::default()
+        };
+        let read = |cua: &mut Cua, query| cua.view(&window, false, "conch", query).unwrap();
+        assert_eq!(read(&mut cua, None).query, None);
+        let view = read(&mut cua, Some("open source"));
+        assert_eq!(view.query.as_deref(), Some("open source"));
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        let sent: Vec<Value> = calls
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let query = |at: usize| sent[at]["params"]["arguments"]["query"].clone();
+        assert_eq!((query(0), query(1)), (Value::Null, json!("open source")));
     }
     /// The driver counts places in the pixels of the last picture, which can be smaller or, on a
     /// Retina display, larger than the window.
