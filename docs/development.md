@@ -59,7 +59,7 @@ Synthetic inference evaluation uses macOS `say` and FFmpeg to create disposable 
 It requires the models under `.runtime` and prints the synthetic results as JSON.
 
 The recognizer runs with voice detection, so `ggml-silero-v5.1.2.bin` must sit next to the recognizer model.
-`scripts/evaluate.py` does not use it. The acceptance test and `src-tauri/examples/latency.rs` need it, and recognition fails with "Download the required model under Dictation > Profiles first" without it.
+`scripts/evaluate.py` does not use it. The acceptance test and `src-tauri/examples/latency.rs` need it, and recognition fails with "Download the required model on the Profiles page first" without it.
 Download it from the pinned revision and check the hash:
 
 ```sh

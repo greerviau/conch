@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { Bars } from "./Bars";
+import { Spiral } from "./Spiral";
 export type IndicatorState = {
   visible: boolean;
   mode: "recording" | "processing" | "notice";
@@ -11,7 +11,7 @@ export type IndicatorState = {
   starting: boolean;
   level: number;
   seconds: number;
-  /** The active profile with more than one of them; empty otherwise. */
+  /** The active profile while recording with more than one; empty otherwise. */
   profile: string;
   /** Listed while the profile list is open. */
   profiles: {
@@ -81,9 +81,17 @@ export function IndicatorView({
         aria-live="polite"
         data-mode={state.mode}
       >
-        {state.mode !== "notice" && (
-          <Bars level={state.level} wave={state.mode === "processing"} />
+        {state.mode === "recording" && (
+          <div className="audio-bars" aria-hidden="true">
+            {[0.5, 0.85, 1, 0.7, 0.45].map((v, i) => (
+              <span
+                key={i}
+                style={{ height: `${5 + Math.min(1, state.level) * 18 * v}px` }}
+              />
+            ))}
+          </div>
         )}
+        {state.mode === "processing" && <Spiral />}
         {state.mode === "notice" ? (
           <span className="notice-text">{state.label}</span>
         ) : (
@@ -92,13 +100,12 @@ export function IndicatorView({
             <time>{time}</time>
           </>
         )}
-        {state.mode !== "notice" && state.profile && (
+        {state.mode === "recording" && state.profile && (
           <button
             className="indicator-profile"
             aria-haspopup="menu"
             aria-expanded={open}
             aria-label={`Profile ${state.profile}`}
-            disabled={state.mode === "processing"}
             onClick={() => onToggleList(!open)}
           >
             <ProfileIcon />

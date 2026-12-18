@@ -60,7 +60,6 @@ export function RecognizerMenu({
 }) {
   return (
     <select
-      className="recognizer"
       aria-label="Recognition model"
       value={value}
       disabled={disabled}

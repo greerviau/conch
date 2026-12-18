@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { profileSummary } from "./Profiles";
 import { shortcutLabel } from "./Setup";
-import { Mic, Stop } from "./icons";
-import { Scroll } from "./ui";
+import { Mic, Sliders, Stop } from "./icons";
+import { PageHead, Scroll } from "./ui";
 import {
   activeProfile,
   folderName,
@@ -33,6 +33,9 @@ export function Dictation({
   command,
   onProfile,
   onContext,
+  onEditProfiles,
+  returned,
+  onSettings,
   onLogs,
 }: {
   view: View;
@@ -51,6 +54,10 @@ export function Dictation({
   onProfile: (id: string) => void;
   /** Adds a repository to the context of the active profile, or removes it, and saves that. */
   onContext: (repository: string, on: boolean) => void;
+  onEditProfiles: () => void;
+  /** Whether the page opened from Back to Dictation, so Edit profiles takes focus. */
+  returned: boolean;
+  onSettings: () => void;
   onLogs: () => void;
 }) {
   const profile = activeProfile(view.settings);
@@ -90,14 +97,6 @@ export function Dictation({
       : canRecord
         ? "Recordings stop after 180 seconds."
         : null;
-  const firstRun =
-    idle && !canRecord && profiles.length === 1 && !repositories.length;
-  const summary = (
-    <div className="summary">
-      <b>{profileSummary(profile, view.models)}</b>
-      <p className="note">{destination(profile, view.assistants)}</p>
-    </div>
-  );
   const resultHead = (canRecord || view.result) && (
     <div className="card-head result-head">
       <h2>Last dictation</h2>
@@ -113,90 +112,87 @@ export function Dictation({
   );
   return (
     <>
-      <div className="session">
-        <section className="recorder" aria-label="Recorder">
-          {firstRun ? (
-            summary
-          ) : (
-            <div>
-              <h2>{title}</h2>
-              {hint && <p className="note">{hint}</p>}
-            </div>
-          )}
-          <div className="actions">
-            {!idle && (
-              <button className="ghost" onClick={() => void command("cancel")}>
-                Cancel
-              </button>
-            )}
-            {idle && view.can_retry && (
-              <button className="ghost" onClick={() => void command("retry")}>
-                Retry failed recording
-              </button>
-            )}
-            <button
-              className={recording ? "stop" : "primary"}
-              disabled={processing || !canRecord}
-              onClick={async () => {
-                if (await saveEdit())
-                  await command(recording ? "finish" : "start");
-              }}
-            >
-              {recording ? <Stop size={18} /> : <Mic size={18} />}
-              {recording ? "Finish recording" : "Start recording"}
+      <PageHead title="Dictation">
+        <button className="ghost" onClick={onSettings}>
+          <Sliders size={16} />
+          Recording settings
+        </button>
+      </PageHead>
+      <section className="recorder" aria-label="Recorder">
+        <div>
+          <h2>{title}</h2>
+          {hint && <p className="note">{hint}</p>}
+        </div>
+        <div className="actions">
+          {!idle && (
+            <button className="ghost" onClick={() => void command("cancel")}>
+              Cancel
             </button>
-          </div>
-        </section>
-        {!firstRun && (
-          <section
-            className="active-profile"
-            aria-label="Active profile settings"
+          )}
+          {idle && view.can_retry && (
+            <button className="ghost" onClick={() => void command("retry")}>
+              Retry failed recording
+            </button>
+          )}
+          <button
+            className={recording ? "stop" : "primary"}
+            disabled={processing || !canRecord}
+            onClick={async () => {
+              if (await saveEdit())
+                await command(recording ? "finish" : "start");
+            }}
           >
-            {profiles.length > 1 && (
-              <select
-                aria-label="Active profile"
-                value={profile.id}
-                disabled={processing}
-                onChange={(e) => onProfile(e.target.value)}
-              >
-                {profiles.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            {summary}
-            {repositories.length > 0 && (
-              <div
-                className="chips"
-                role="group"
-                aria-label="Repository context"
-              >
-                <span className="note">Context</span>
-                {repositories.map((r) => {
-                  const on = profile.repositories.includes(r.id);
-                  return (
-                    <label
-                      className="chip"
-                      key={r.id}
-                      title={`Changes here update the ${profile.name} profile.`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={on}
-                        disabled={!idle}
-                        onChange={(e) => onContext(r.id, e.target.checked)}
-                      />
-                      <span>{folderName(r.root)}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+            {recording ? <Stop size={18} /> : <Mic size={18} />}
+            {recording ? "Finish recording" : "Start recording"}
+          </button>
+        </div>
+      </section>
+      <section className="active-profile" aria-label="Active profile settings">
+        {profiles.length > 1 && (
+          <select
+            aria-label="Active profile"
+            value={profile.id}
+            disabled={processing}
+            onChange={(e) => onProfile(e.target.value)}
+          >
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
         )}
-      </div>
+        <div className="summary">
+          <b>{profileSummary(profile, view.models)}</b>
+          <p className="note">{destination(profile, view.assistants)}</p>
+        </div>
+        <button className="link" autoFocus={returned} onClick={onEditProfiles}>
+          Edit profiles
+        </button>
+        {repositories.length > 0 && (
+          <div className="chips" role="group" aria-label="Repository context">
+            <span className="note">Context</span>
+            {repositories.map((r) => {
+              const on = profile.repositories.includes(r.id);
+              return (
+                <label
+                  className="chip"
+                  key={r.id}
+                  title={`Changes here update the ${profile.name} profile.`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    disabled={!idle}
+                    onChange={(e) => onContext(r.id, e.target.checked)}
+                  />
+                  <span>{folderName(r.root)}</span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+      </section>
       {!setup && resultHead}
       <Scroll>
         {setup}
@@ -210,12 +206,12 @@ export function Dictation({
               value={text}
               onChange={(e) => onText(e.target.value)}
               onBlur={() => void saveEdit()}
-              placeholder="Your dictation will appear here."
+              placeholder="Your completed dictation appears here."
             />
-            <p className="note result-status">
-              {view.result && (
-                <span>{view.result.status} Copy again after edits.</span>
-              )}
+            <p className="note">
+              {view.result?.status ||
+                "The initial result is copied automatically. Eligible focused inputs receive one paste."}{" "}
+              Review edits stay here until you copy them.{" "}
               <button className="link" onClick={onLogs}>
                 Timing and details in Logs
               </button>
@@ -265,7 +261,7 @@ export function Dictation({
             {view.result.suggestions.map((s, i) => (
               <article className="suggestion" key={`${i}-${s.original}`}>
                 <p>
-                  {s.conflict ? "Mapping conflict" : "Repository suggestion"}{" "}
+                  {s.conflict ? "Mapping conflict" : "Repository suggestion"}:{" "}
                   <code>{s.original}</code>
                 </p>
                 {s.candidates.map((c, j) => (

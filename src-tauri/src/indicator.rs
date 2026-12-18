@@ -15,8 +15,8 @@ pub struct Indicator {
     pub starting: bool,
     pub level: f32,
     pub seconds: u64,
-    /// The active profile's name with more than one profile; empty otherwise. It can be
-    /// switched only while recording.
+    /// The active profile's name while recording, or hidden, with more than one
+    /// profile, so it can be switched; empty otherwise.
     pub profile: String,
     /// The profiles to switch to, while the list is open.
     pub profiles: Vec<ProfileChoice>,
@@ -35,14 +35,16 @@ impl Indicator {
         self.visible && self.mode == "recording" && !self.profile.is_empty()
     }
 }
-/// The profile name, with more than one profile, and the list that a recording can open.
+/// The profile name and the open list for the indicator. Only a recording with
+/// more than one profile shows them. The hidden indicator holds the name for
+/// the next recording.
 pub fn profiles(
     phase: &Phase,
     settings: &crate::storage::Settings,
     menu_open: bool,
     installed: impl Fn(&str) -> bool,
 ) -> (String, Vec<ProfileChoice>) {
-    if settings.profiles.len() < 2 {
+    if *phase == Phase::Processing || settings.profiles.len() < 2 {
         return (String::new(), vec![]);
     }
     let active = settings.active();
@@ -222,30 +224,6 @@ pub fn placement(
         size: tauri::PhysicalSize::new(width, height),
     }
 }
-/// How long the pill takes to fade out. No text waits for it.
-const FADE: std::time::Duration = std::time::Duration::from_millis(220);
-/// Keeps what a pill showed last until it is gone, so it does not turn into the next one.
-#[derive(Default)]
-struct Fade {
-    shown: bool,
-    since: Option<std::time::Instant>,
-}
-impl Fade {
-    fn holds(&mut self, visible: bool, now: std::time::Instant) -> bool {
-        if visible {
-            (self.shown, self.since) = (true, None);
-        }
-        if visible || !self.shown {
-            return false;
-        }
-        let since = *self.since.get_or_insert(now);
-        self.shown = now.duration_since(since) < FADE;
-        if !self.shown {
-            self.since = None;
-        }
-        self.shown
-    }
-}
 /// The wait between readings of the state while nothing calls `wake`.
 const POLL: std::time::Duration = std::time::Duration::from_millis(60);
 static WOKEN: (std::sync::Mutex<bool>, std::sync::Condvar) =
@@ -302,13 +280,9 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), String> {
         let mut last_placement = None;
         let mut last_sent = None;
         let mut hidden_size = None;
-        let mut fade = Fade::default();
         loop {
             let value = state(&app);
-            let fading = fade.holds(value.visible, std::time::Instant::now());
-            if fading {
-                // The window keeps its size and its picture.
-            } else if !value.visible {
+            if !value.visible {
                 // Size the hidden window for the next recording's pill, so the
                 // frame the webview paints now fits the window when it is shown.
                 let size = size_for(&value);
@@ -355,7 +329,7 @@ pub fn setup(app: &tauri::AppHandle) -> Result<(), String> {
             // Send every change, hidden or not, before the window is shown. The
             // window appears with the webview's last painted frame, so it must
             // already be the pill this state shows.
-            if !fading && last_sent.as_ref() != Some(&value) {
+            if last_sent.as_ref() != Some(&value) {
                 let _ = app.emit_to("recording", "recording-state", value.clone());
                 last_sent = Some(value.clone());
             }
@@ -588,35 +562,10 @@ mod tests {
         );
     }
     #[test]
-    fn processing_keeps_the_name_so_the_pill_keeps_its_width_and_passes_clicks_through() {
+    fn processing_shows_no_profile_and_passes_clicks_through() {
         let settings = two_profiles();
-        let shown = |phase| {
-            let mut value = presentation(&phase, true, false, 0.0, 0, None);
-            (value.profile, value.profiles) = profiles(&phase, &settings, true, |_| true);
-            value
-        };
-        let value = shown(Phase::Processing);
-        assert_eq!(value.profile, "conch");
-        assert!(value.profiles.is_empty() && !value.interactive());
-        let mut recording = shown(Phase::Recording);
-        recording.profiles.clear();
-        assert_eq!(size_for(&value), size_for(&recording));
-    }
-    #[test]
-    fn the_pill_keeps_its_last_frame_until_it_has_faded() {
-        let start = std::time::Instant::now();
-        let later = |ms| start + std::time::Duration::from_millis(ms);
-        let mut fade = Fade::default();
-        // Never shown, so nothing fades and the hidden pill is drawn at once.
-        assert!(!fade.holds(false, start));
-        assert!(!fade.holds(true, later(10)));
-        assert!(fade.holds(false, later(20)));
-        assert!(fade.holds(false, later(150)));
-        // A recording that begins meanwhile takes over at once.
-        assert!(!fade.holds(true, later(160)));
-        assert!(fade.holds(false, later(170)));
-        assert!(!fade.holds(false, later(170) + FADE));
-        assert!(!fade.holds(false, later(5000)));
+        let (name, list) = profiles(&Phase::Processing, &settings, true, |_| true);
+        assert!(name.is_empty() && list.is_empty());
     }
     #[test]
     fn the_name_widens_the_pill_and_the_open_list_grows_the_window_upward() {

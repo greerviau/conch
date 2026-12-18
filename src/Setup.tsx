@@ -98,9 +98,13 @@ export function Setup({
   const copyOnly = clipboardOnly || !autoPaste;
   const pasteReady = copyOnly || accessibility;
   return (
-    <section className="checklist" aria-label="Dictation setup">
-      <h2>Dictation setup</h2>
-      <div className="step">
+    <section className="card setup" aria-label="Dictation setup">
+      <h2>
+        {installed
+          ? "Your dictation setup"
+          : "One download, then you can dictate"}
+      </h2>
+      <div className={`step model${installed && !changing ? " settled" : ""}`}>
         <Step done={installed} number={1} />
         <div>
           <h3>Speech recognition</h3>
@@ -108,40 +112,33 @@ export function Setup({
             <p>{model.label} is installed. Speech stays on this device.</p>
           ) : (
             <>
-              {voiceOnly && (
-                <p>
-                  Conch needs a {size(vad)} voice detection model to filter out
-                  silence.
-                </p>
-              )}
+              <p>
+                {voiceOnly
+                  ? `Conch now also needs a ${size(vad)} voice detection model so silence is not turned into words. No account or payment required.`
+                  : "Choose a speech model to download once. No account or payment required."}
+              </p>
               <div className="picker">
-                <label>
-                  <span>Language</span>
-                  <LanguageMenu
-                    languages={languages}
-                    models={models}
-                    value={language}
-                    disabled={downloading}
-                    onChange={(code) => {
-                      onLanguage?.(code);
-                      setChanging(false);
-                    }}
-                  />
-                </label>
-                <label>
-                  <span>Recognition model</span>
-                  <RecognizerMenu
-                    models={models}
-                    language={language}
-                    value={recognizer}
-                    disabled={downloading}
-                    ready={isReady}
-                    onChange={(id) => {
-                      onRecognizer?.(id);
-                      setChanging(false);
-                    }}
-                  />
-                </label>
+                <LanguageMenu
+                  languages={languages}
+                  models={models}
+                  value={language}
+                  disabled={downloading}
+                  onChange={(code) => {
+                    onLanguage?.(code);
+                    setChanging(false);
+                  }}
+                />
+                <RecognizerMenu
+                  models={models}
+                  language={language}
+                  value={recognizer}
+                  disabled={downloading}
+                  ready={isReady}
+                  onChange={(id) => {
+                    onRecognizer?.(id);
+                    setChanging(false);
+                  }}
+                />
                 {!installed && !downloading && (
                   <button
                     className="primary"
@@ -184,7 +181,7 @@ export function Setup({
                 ? "Microphone access is ready."
                 : microphone === "denied"
                   ? "Allow Conch in your microphone privacy settings."
-                  : "Allow Conch to record audio."}
+                  : "Allow microphone access before your first recording."}
           </p>
         </div>
         {!microphoneReady && onMicrophone && (
@@ -207,7 +204,7 @@ export function Setup({
           ) : (
             <p>
               {!autoPaste
-                ? "Automatic paste is off. Conch copies your text; paste it yourself."
+                ? "Automatic paste is off in Settings. Conch copies your text; paste it manually into the receiving app."
                 : clipboardOnly
                   ? "This desktop copies your text. Paste it manually into the receiving app."
                   : accessibility
@@ -228,14 +225,18 @@ export function Setup({
           <kbd>{shortcutLabel(hotkey, mac)}</kbd>
           <span>
             {toggle
-              ? "Press to start, then press again to finish."
-              : "Hold to speak, then release."}
+              ? "Focus a text field in another app. Press the shortcut to start, then press again to finish."
+              : "Focus a text field in another app, hold to speak, then release."}
           </span>
           <button className="ghost" onClick={onSettings}>
             Change shortcut
           </button>
         </div>
       )}
+      <p className="note">
+        Repository context and Enhanced cleanup are optional. Basic cleanup
+        removes your hesitation tokens and needs no model.
+      </p>
     </section>
   );
 }

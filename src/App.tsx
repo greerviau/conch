@@ -9,14 +9,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ComputerUsePage } from "./ComputerUse";
 import { Dictation } from "./Dictation";
-import { DictationOptions } from "./DictationOptions";
 import { History } from "./History";
 import { Profiles } from "./Profiles";
 import { SettingsPage, type SettingsTab } from "./SettingsPage";
 import { Setup } from "./Setup";
 import { Vocabulary, type VocabularyTab } from "./Vocabulary";
-import { Book, Clock, Pointer, Sliders, Waves } from "./icons";
-import { Banner, PageHead, SubPages } from "./ui";
+import { Back, Book, Clock, Pointer, Sliders, Waves } from "./icons";
+import { Banner, PageHead } from "./ui";
 import { activeProfile, withProfile, withRepositories } from "./types";
 import { unchanged } from "./draft";
 import { useSettings } from "./useSettings";
@@ -24,10 +23,13 @@ import { modelForLanguage, voiceDetection } from "./models";
 import type { Profile, Settings } from "./types";
 
 type Page =
-  "Dictation" | "Vocabulary" | "History" | "Computer use" | "Settings";
-const DICTATION_TABS = ["Dictate", "Profiles", "Options"] as const;
-type DictationTab = (typeof DICTATION_TABS)[number];
-/** The pages in the sidebar. */
+  | "Dictation"
+  | "Profiles"
+  | "Vocabulary"
+  | "History"
+  | "Computer use"
+  | "Settings";
+/** The pages in the sidebar. Profiles opens from Dictation. */
 const PAGES = [
   ["Dictation", Waves],
   ["Vocabulary", Book],
@@ -42,9 +44,10 @@ function noted(error: unknown) {
 }
 export default function App() {
   const [page, setPage] = useState<Page>("Dictation");
-  const [dictationTab, setDictationTab] = useState<DictationTab>("Dictate");
+  // Whether Back to Dictation opened the page, so focus returns to the link that left it.
+  const [returned, setReturned] = useState(false);
   const [vocabularyTab, setVocabularyTab] = useState<VocabularyTab>("Mappings");
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("General");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("Recording");
   const [error, setError] = useState("");
   // A refresh that keeps failing is logged once.
   const settings = useSettings((error, repeated) =>
@@ -65,7 +68,7 @@ export default function App() {
   // A small window scrolls the whole page, so the next page must not open part way down.
   useLayoutEffect(() => {
     if (main.current) main.current.scrollTop = 0;
-  }, [page, dictationTab, vocabularyTab, settingsTab]);
+  }, [page, vocabularyTab, settingsTab]);
   const captureShortcut = useCallback(async (active: boolean) => {
     try {
       await invoke("shortcut_capture", { active });
@@ -81,11 +84,9 @@ export default function App() {
     const unlisten = listen<[number, number]>("model-progress", (e) =>
       setPercent(Math.round((e.payload[0] / e.payload[1]) * 100)),
     );
-    // Edit Profiles... in the menu bar menu opens the profiles.
+    // Edit Profiles... in the menu bar menu opens the Profiles page.
     const opened = listen<string>("open-tab", (e) => {
-      if (e.payload !== "Profiles") return;
-      setPage("Dictation");
-      setDictationTab("Profiles");
+      if (e.payload === "Profiles") setPage("Profiles");
     });
     return () => {
       void unlisten.then((f) => f());
@@ -233,19 +234,22 @@ export default function App() {
     setSettingsTab(tab);
     setPage("Settings");
   };
+  const openRecording = () => openSettings("Recording");
   const navItem = (name: Page, Icon: typeof Waves) => (
     <button
       key={name}
-      title={name}
-      aria-current={page === name ? "page" : undefined}
+      aria-current={
+        page === name || (page === "Profiles" && name === "Dictation")
+          ? "page"
+          : undefined
+      }
       onClick={() => {
         setPage(name);
-        // The recorder is what Dictation is for, so it comes first.
-        setDictationTab("Dictate");
+        setReturned(false);
       }}
     >
       <Icon />
-      <span>{name}</span>
+      {name}
     </button>
   );
   return (
@@ -287,22 +291,12 @@ export default function App() {
             </button>
           </Banner>
         )}
-        {notice && !error && !view.error && (
+        {notice && !error && (
           <Banner kind="notice" onDismiss={() => setNotice("")}>
             {notice}
           </Banner>
         )}
         {page === "Dictation" && (
-          <PageHead title="Dictation">
-            <SubPages
-              label="Dictation pages"
-              names={DICTATION_TABS}
-              value={dictationTab}
-              onChange={setDictationTab}
-            />
-          </PageHead>
-        )}
-        {page === "Dictation" && dictationTab === "Dictate" && (
           <Dictation
             view={view}
             setup={
@@ -336,7 +330,7 @@ export default function App() {
                   clipboardOnly={view.platform === "linux"}
                   autoPaste={view.settings.auto_paste}
                   hotkey={view.settings.hotkey}
-                  onSettings={() => setDictationTab("Options")}
+                  onSettings={openRecording}
                 />
               )
             }
@@ -351,33 +345,42 @@ export default function App() {
             command={command}
             onProfile={(id) => void command("choose_profile", { id })}
             onContext={(id, on) => void chooseContext(id, on)}
+            onEditProfiles={() => setPage("Profiles")}
+            returned={returned}
+            onSettings={openRecording}
             onLogs={() => openSettings("Logs")}
           />
         )}
-        {page === "Dictation" && dictationTab === "Profiles" && (
-          <Profiles
-            settings={draft}
-            onChange={setDraft}
-            models={view.models}
-            languages={view.languages}
-            indexes={view.indexes}
-            ready={recognizerReady}
-            downloadingId={downloadingId}
-            downloadBusy={downloadBusy}
-            percent={percent}
-            onDownload={(id) => void downloadModel(id)}
-            assistants={view.assistants}
-            claudeModels={view.claude_models}
-          />
-        )}
-        {page === "Dictation" && dictationTab === "Options" && (
-          <DictationOptions
-            view={view}
-            draft={draft}
-            onChange={(patch) => setDraft((d) => ({ ...d, ...patch }))}
-            command={command}
-            onCapture={captureShortcut}
-          />
+        {page === "Profiles" && (
+          <>
+            <PageHead title="Profiles">
+              <button
+                className="ghost"
+                autoFocus
+                onClick={() => {
+                  setPage("Dictation");
+                  setReturned(true);
+                }}
+              >
+                <Back />
+                Back to Dictation
+              </button>
+            </PageHead>
+            <Profiles
+              settings={draft}
+              onChange={setDraft}
+              models={view.models}
+              languages={view.languages}
+              indexes={view.indexes}
+              ready={recognizerReady}
+              downloadingId={downloadingId}
+              downloadBusy={downloadBusy}
+              percent={percent}
+              onDownload={(id) => void downloadModel(id)}
+              assistants={view.assistants}
+              claudeModels={view.claude_models}
+            />
+          </>
         )}
         {page === "Vocabulary" && (
           <Vocabulary
@@ -428,6 +431,7 @@ export default function App() {
             draft={draft}
             onChange={(patch) => setDraft((d) => ({ ...d, ...patch }))}
             command={command}
+            onCapture={captureShortcut}
           />
         )}
         {hasChanges && (

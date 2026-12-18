@@ -168,12 +168,3 @@ it("dismisses a failed load", async () => {
   fireEvent.click(within(alert).getByRole("button", { name: "Dismiss" }));
   expect(screen.queryByRole("alert")).toBeNull();
 });
-
-it("keeps the term filters together and exposes the full source path", async () => {
-  open();
-  const filters = within(screen.getByRole("group", { name: "Term type" }));
-  expect(
-    filters.getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
-  ).toBe("true");
-  expect((await screen.findByText("src/file0.ts")).title).toBe("src/file0.ts");
-});

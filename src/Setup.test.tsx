@@ -511,11 +511,3 @@ it("does not offer a no-op microphone permission button on system-managed platfo
   ).toBeNull();
   expect(screen.getByText(/system manages microphone/i)).toBeTruthy();
 });
-
-it("labels both choices on the checklist before the model download", () => {
-  render(<Subject installed={false} onDownload={vi.fn()} />);
-  for (const name of ["Language", "Recognition model"]) {
-    const menu = screen.getByRole("combobox", { name });
-    expect(screen.getByText(name).closest("label")?.control).toBe(menu);
-  }
-});

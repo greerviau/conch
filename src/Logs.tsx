@@ -166,8 +166,8 @@ export function Logs({
   return (
     <div className="logs">
       <p className="intro">
-        Logs never contain audio, transcripts, result text, or source text, and
-        paths are shortened.
+        What Conch did and why, newest first. Logs never contain audio,
+        transcripts, result text, or source text, and paths are shortened.
       </p>
       {error && (
         <Banner kind="error" onDismiss={() => setError("")}>
@@ -292,7 +292,7 @@ export function Logs({
               </span>
             </div>
           )}
-          <div className="foot" role="group" aria-label="Log actions">
+          <div className="foot">
             {confirming ? (
               <span className="confirm">
                 <span>

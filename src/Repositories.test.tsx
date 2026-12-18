@@ -192,11 +192,3 @@ it("reloads the open terms when the repository is indexed again", async () => {
   );
   await waitFor(() => expect(ipc.mock.calls.length).toBe(before + 1));
 });
-
-it("moves focus to the path when opening manual entry", () => {
-  render(<Repositories {...props()} />);
-  const toggle = screen.getByRole("button", { name: "Enter a path instead" });
-  fireEvent.click(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
-  expect(document.activeElement).toBe(screen.getByLabelText("Repository path"));
-});

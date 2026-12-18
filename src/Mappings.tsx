@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Arrow, Book, Close, Plus } from "./icons";
+import { Arrow, Close, Plus } from "./icons";
 import { Scroll, Toggle } from "./ui";
 import { folderName, orphaned } from "./types";
 import type { Mapping, Repository } from "./types";
@@ -36,13 +36,18 @@ export function Mappings({
   };
   return (
     <>
+      <p className="intro">
+        Replace a spoken phrase with exact text. The longest phrase wins, and
+        repository mappings override global ones. Conflicts wait for your
+        choice.
+      </p>
       {mappings.length === 0 ? (
         <div className="empty">
-          <span className="tile">
-            <Book size={22} />
-          </span>
           <h2>No mappings yet</h2>
-          <p>Replace a phrase like &quot;git hub&quot; with GitHub.</p>
+          <p>
+            Add one when Conch keeps mishearing a name, for example &quot;git
+            hub&quot; to GitHub.
+          </p>
           <button className="primary" onClick={add}>
             <Plus />
             Add mapping
@@ -50,26 +55,18 @@ export function Mappings({
         </div>
       ) : (
         <>
-          <p className="intro">
-            The longest phrase wins. Repository mappings override global ones.
-          </p>
           <div className="mapping head" aria-hidden="true">
             <span />
-            <span>Spoken phrase</span>
+            <span>You say</span>
             <span />
-            <span>Replacement</span>
+            <span>Conch writes</span>
             <span>Scope</span>
             <span />
           </div>
           <Scroll>
             <div ref={list}>
               {mappings.map((m, i) => (
-                <div
-                  role="group"
-                  aria-label={`Mapping ${i + 1}`}
-                  className={`mapping${m.enabled ? "" : " off"}`}
-                  key={i}
-                >
+                <div className={`mapping${m.enabled ? "" : " off"}`} key={i}>
                   <Toggle
                     label="Enabled"
                     checked={m.enabled}
@@ -113,7 +110,6 @@ export function Mappings({
                   <button
                     className="icon"
                     aria-label="Remove mapping"
-                    title="Remove mapping"
                     onClick={() => onChange(mappings.filter((_, n) => n !== i))}
                   >
                     <Close />
@@ -123,7 +119,7 @@ export function Mappings({
             </div>
           </Scroll>
           <div className="add-row">
-            <button className="primary" onClick={add}>
+            <button onClick={add}>
               <Plus />
               Add mapping
             </button>

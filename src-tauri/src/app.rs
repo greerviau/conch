@@ -713,7 +713,7 @@ pub fn wake_recognizer(state: &AppState, hint: &str) -> Result<pipeline::Recogni
         .filter(|model| model.supports(&language))
         .filter(|model| inference::missing(&state.data, model.id).is_ok_and(|m| m.is_empty()))
         .min_by_key(|model| model.size)
-        .ok_or("Download a recognition model under Dictation > Profiles first")?;
+        .ok_or("Download a recognition model on the Profiles page first")?;
     let worker = inference::new_worker();
     let recognizer = inference::ChunkRecognizer::new(
         &language,
@@ -758,7 +758,7 @@ fn warm_cleanup(state: &AppState, snapshot: &Snapshot, worker: &Worker) {
 /// on disk.
 fn recognition_model(data: &std::path::Path, recognizer: &str) -> Result<PathBuf, String> {
     let model = inference::recognizer(recognizer)
-        .ok_or("Choose a recognition model under Dictation > Profiles")?;
+        .ok_or("Choose a recognition model on the Profiles page")?;
     if !inference::missing(data, model.id)?.is_empty() {
         return Err("Download the recognition model before recording".into());
     }
@@ -1893,7 +1893,7 @@ mod tests {
         assert!(recognition_model(dir.path(), recognizer).is_err());
         assert_eq!(
             recognition_model(dir.path(), "unknown").unwrap_err(),
-            "Choose a recognition model under Dictation > Profiles"
+            "Choose a recognition model on the Profiles page"
         );
     }
     #[test]
