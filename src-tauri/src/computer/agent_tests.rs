@@ -3,6 +3,7 @@ use super::super::safety::AppRule;
 use super::super::sound::Sound;
 use super::*;
 use std::collections::VecDeque;
+use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread::JoinHandle;
 
@@ -2331,19 +2332,96 @@ fn a_page_that_is_coming_is_not_read_while_the_user_dictates() {
     assert!(!read.load(SeqCst));
 }
 #[test]
-fn a_yes_is_never_asked_on_a_window_that_was_read_only_in_part() {
+fn a_yes_is_asked_for_an_element_that_only_find_reached() {
     const FIND: &str = r#"{"do":"find","text":"send"}"#;
-    let session = session(vec![vec![FIND], vec![SEND], vec![DONE]]);
-    let mut agent = session.agent.unwrap();
-    agent.run("send it", session.control.interrupt(), Said::Whole);
-    let events: Vec<_> = session.events.try_iter().collect();
-    assert!(
-        !events.iter().any(|e| matches!(e, Event::Ask(_))),
-        "{events:?}"
+    let mut session = session(vec![vec![FIND], vec![SEND, DONE]]);
+    session.fake.mail.locked().recipient = "Maya".into();
+    // The reading of the whole window stops after the window itself, before the open menu of a
+    // long page, say.
+    *session.fake.cut.locked() = Some(1);
+    let task = session.start("send it");
+    let question = session.question();
+    assert!(question.partial);
+    session.control.answer(question.number, true);
+    task.join().unwrap();
+    assert_eq!(session.sent(), 1);
+}
+#[test]
+fn a_yes_for_a_found_element_does_not_count_after_the_rest_of_the_window_changed() {
+    const FIND: &str = r#"{"do":"find","text":"send"}"#;
+    let mut session = session(vec![vec![FIND], vec![SEND, DONE], vec![DONE]]);
+    session.fake.mail.locked().recipient = "Maya".into();
+    let task = session.start("send it");
+    let question = session.question();
+    // The question shows the fields of the whole window, also those that find left out, and
+    // that window was read whole.
+    assert!(question.fields.contains(&"To: Maya".to_string()));
+    assert!(!question.partial);
+    session.fake.mail.locked().recipient = "Noah".into();
+    session.control.answer(question.number, true);
+    task.join().unwrap();
+    assert_eq!(session.sent(), 0);
+    assert!(session.heard(2).contains("no longer counts"));
+}
+#[test]
+fn a_found_field_that_changes_while_the_whole_window_is_read_again_takes_back_the_yes() {
+    const FIND: &str = r#"{"do":"find","text":"send"}"#;
+    let mut session = session(vec![vec![FIND], vec![SEND, DONE], vec![DONE]]);
+    // The reading of the whole window stops before the field, and find reaches it by its value.
+    session.fake.mail.locked().recipient = "Sendai".into();
+    *session.fake.cut.locked() = Some(1);
+    let task = session.start("send it");
+    let question = session.question();
+    let (mail, reads) = (session.fake.mail.clone(), Arc::new(AtomicUsize::new(0)));
+    // The field changes as the second reading after the yes begins.
+    *session.fake.on_view.locked() = Some(Arc::new(move || {
+        if reads.fetch_add(1, SeqCst) == 1 {
+            mail.locked().recipient = "Sendai West".into();
+        }
+    }));
+    session.control.answer(question.number, true);
+    task.join().unwrap();
+    assert_eq!(session.sent(), 0);
+}
+#[test]
+fn a_yes_for_a_key_after_find_needs_the_whole_window_as_it_was() {
+    const FIND: &str = r#"{"do":"find","text":"send"}"#;
+    const KEY: &str = r#"{"do":"key","keys":["cmd","return"],"risk":"send it"}"#;
+    let mut session = session(vec![vec![FIND], vec![KEY, DONE], vec![DONE]]);
+    let task = session.start("send it");
+    let question = session.question();
+    // A new line where find does not look. A key goes wherever the keyboard is, so it matters.
+    session.fake.log.locked().push("Read 4 files".into());
+    session.control.answer(question.number, true);
+    task.join().unwrap();
+    assert!(session.heard(2).contains("no longer counts"));
+}
+#[test]
+fn the_question_shows_each_field_also_when_two_are_alike() {
+    let print = |fields: &[&str], around: Option<Print>| Print {
+        app: "Mail".into(),
+        title: String::new(),
+        lines: vec![],
+        fields: fields.iter().map(|field| field.to_string()).collect(),
+        partial: false,
+        read: Instant::now(),
+        around: around.map(Box::new),
+    };
+    let amount = "Amount: $5";
+    assert_eq!(
+        print(&[amount, amount], None).all_fields(),
+        [amount, amount]
     );
-    assert!(session.fake.mail.locked().sent.is_empty());
-    let heard = session.script.heard.locked();
-    assert!(heard[2].contains("NOT DONE press [1]"), "{}", heard[2]);
+    // A field that both readings have counts once, and one that only find reached is added.
+    let whole = print(&[amount, amount, "To: Maya"], None);
+    let found = print(&[amount, "Note: rent"], Some(whole));
+    assert_eq!(
+        found.all_fields(),
+        [amount, amount, "To: Maya", "Note: rent"]
+    );
+    // Find can reach a second one that the whole reading left out.
+    let found = print(&[amount, amount], Some(print(&[amount], None)));
+    assert_eq!(found.all_fields(), [amount, amount]);
 }
 #[test]
 fn words_that_were_looked_for_do_not_narrow_the_next_request() {

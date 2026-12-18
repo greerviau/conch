@@ -62,7 +62,6 @@ pub enum Said {
 const EARLY: [&str; 7] = [
     "open", "window", "arrange", "press", "scroll", "look", "wait",
 ];
-const PART: &str = "this needs a yes of the user, and Conch asks only on a whole reading of the window. Look again without find";
 const LATER: &str = "the user has not finished speaking, so wait for the whole request";
 
 /// What the user wants right now. The widget changes it while the agent works.
@@ -1228,12 +1227,6 @@ impl<D: Desktop> Hands<'_, D> {
                 result("NOT DONE", LATER);
                 return Next::Done;
             }
-            // A yes counts only while nothing that matters changed, which a reading of a part
-            // of the window cannot tell.
-            Verdict::Ask(_) if self.view.query.is_some() || self.shown.query.is_some() => {
-                result("NOT DONE", PART);
-                return Next::Look { image: false };
-            }
             Verdict::Ask(reason) => {
                 let aim = match whole {
                     Some(window) => Aim::Window(window),
@@ -1497,7 +1490,15 @@ impl<D: Desktop> Hands<'_, D> {
         };
         let judged = self.target.as_ref();
         let judged = judged.filter(|_| matches!(aim, Aim::Target(_)));
-        let judged = judged.map(|window| Print::of(window, &self.view));
+        let mut judged = judged.map(|window| Print::of(window, &self.view));
+        // A reading of the elements with some words leaves out what else changes, so the
+        // whole window is read too and must stay the same as well.
+        if let (Some(it), Some(window), Some(_)) =
+            (&mut judged, self.target.clone(), &self.view.query)
+        {
+            let whole = self.desktop.view(&window, false, "conch-check", None)?;
+            it.around = Some(Box::new(Print::of(&window, &whole)));
+        }
         if !self.holds(judged.as_ref(), element)? {
             return Err("the window changed just now".into());
         }
@@ -1520,9 +1521,11 @@ impl<D: Desktop> Hands<'_, D> {
             fields: judged
                 .as_ref()
                 .filter(|it| reason != safety::control(&it.app))
-                .map(|it| it.fields.clone())
+                .map(Print::all_fields)
                 .unwrap_or_default(),
-            partial: judged.as_ref().is_some_and(|it| it.partial),
+            partial: judged
+                .as_ref()
+                .is_some_and(|it| it.around.as_deref().unwrap_or(it).partial),
         }));
         let answer = loop {
             if !self.alive() {
@@ -1593,6 +1596,13 @@ impl<D: Desktop> Hands<'_, D> {
                 std::thread::sleep(Duration::from_millis(150));
             }
             let window = self.same_window(&(self.host.rules)())?;
+            // The reading with the element comes last, right before the action.
+            if let Some(around) = &judged.around {
+                let whole = self.desktop.view(&window, false, "conch-check", None)?;
+                if !around.same(&Print::of(&window, &whole), None, element.is_none()) {
+                    continue;
+                }
+            }
             let query = self.view.query.as_deref();
             let view = self.desktop.view(&window, false, "conch-check", query)?;
             if judged.holds(&Print::of(&window, &view), element) {
@@ -2299,6 +2309,8 @@ struct Print {
     fields: Vec<String>,
     partial: bool,
     read: Instant,
+    /// The whole window, when the reading had only the elements with some words.
+    around: Option<Box<Print>>,
 }
 impl Print {
     fn of(window: &Window, view: &View) -> Self {
@@ -2334,7 +2346,23 @@ impl Print {
                 .collect(),
             partial: view.partial,
             read: Instant::now(),
+            around: None,
         }
+    }
+    /// The filled-in fields of the whole window, and those that only the found elements have.
+    /// A field in both readings counts once, and two alike in one count twice.
+    fn all_fields(&self) -> Vec<String> {
+        let Some(around) = &self.around else {
+            return self.fields.clone();
+        };
+        let (mut fields, mut left) = (around.fields.clone(), around.fields.clone());
+        for field in &self.fields {
+            match left.iter().position(|it| it == field) {
+                Some(at) => drop(left.swap_remove(at)),
+                None => fields.push(field.clone()),
+            }
+        }
+        fields
     }
     /// Whether a yes to this still counts for `now`. A window can go on by itself: a duration
     /// counts up, and a conversation gets new lines, which move the others. What the question
@@ -2342,6 +2370,11 @@ impl Print {
     /// be the same. An action without an element goes wherever the keyboard is, so nothing may
     /// be added or gone for it.
     fn holds(&self, now: &Self, element: Option<u32>) -> bool {
+        self.same(now, element, element.is_none())
+    }
+    /// What `holds` decides, also for a reading without `element`. With `keys`, the action goes
+    /// wherever the keyboard is.
+    fn same(&self, now: &Self, element: Option<u32>, keys: bool) -> bool {
         if (&self.app, &self.title, &self.fields, self.partial)
             != (&now.app, &now.title, &now.fields, now.partial)
         {
@@ -2363,7 +2396,7 @@ impl Print {
             without(&self.lines, &now.lines),
             without(&now.lines, &self.lines),
         );
-        if element.is_none() && self.lines.len() != now.lines.len() {
+        if keys && self.lines.len() != now.lines.len() {
             return false;
         }
         if element.is_some() && gone.iter().any(|line| line.id == element) {
@@ -2415,7 +2448,7 @@ impl Print {
                     let places = old.frame.as_ref().zip(new.frame.as_ref());
                     places.is_some_and(|(a, b)| near(a, b))
                 });
-                if element.is_none() {
+                if keys {
                     return here.any(|new| went_on(&old.text, &new.text, passed));
                 }
                 here.all(|new| went_on(&old.text, &new.text, passed))
