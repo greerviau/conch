@@ -730,7 +730,9 @@ fn hear(
         let _ = notes.send(Note::Audio(capture, samples.to_vec()));
     };
     if open {
-        return ears::listen(&device, &stop, send);
+        let computer = app.state::<Computer>();
+        let speaking = || computer.talking();
+        return ears::listen(&device, &stop, speaking, send);
     }
     let mut sent = 0;
     let captured = audio::capture(
