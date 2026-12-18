@@ -362,8 +362,7 @@ void conch_media_key(int key) {
 // The name of the app that a process belongs to. A browser plays sound in a helper inside of its
 // own bundle, and an app made of web pages in a process of macOS that answers to the app. Whoever
 // is responsible comes second, because for an app started in a terminal that is the terminal.
-// The app that a process belongs to, itself or through the app that started it, or nil.
-static NSString *conch_process_bundle(pid_t pid) {
+static NSString *conch_process_app(pid_t pid) {
     static pid_t (*responsible)(pid_t);
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -375,13 +374,8 @@ static NSString *conch_process_bundle(pid_t pid) {
         if (proc_pidpath(owners[i], path, sizeof path) <= 0) continue;
         NSString *program = @(path);
         NSRange bundle = [program rangeOfString:@".app/"];
-        if (bundle.location != NSNotFound) return [program substringToIndex:NSMaxRange(bundle) - 1];
-    }
-    return nil;
-}
-static NSString *conch_process_app(pid_t pid) {
-    NSString *app = conch_process_bundle(pid);
-    if (app) {
+        if (bundle.location == NSNotFound) continue;
+        NSString *app = [program substringToIndex:NSMaxRange(bundle) - 1];
         NSString *shown = [NSFileManager.defaultManager displayNameAtPath:app];
         return [shown hasSuffix:@".app"] ? shown.stringByDeletingPathExtension : shown;
     }
@@ -389,6 +383,8 @@ static NSString *conch_process_app(pid_t pid) {
     proc_name(pid, name, sizeof name);
     return @(name) ?: @"";
 }
+// Writes the names of the other apps that play sound, one on each line. Returns false when macOS
+// does not tell.
 // The name that macOS shows for the app that opens this address.
 bool conch_url_app(const char *address, char *name, size_t size) {
     @autoreleasepool {
@@ -402,55 +398,31 @@ bool conch_url_app(const char *address, char *name, size_t size) {
     }
 }
 
-// The other processes that play sound, or nil when macOS does not tell.
-static NSArray<NSNumber *> *conch_sounding(void) {
-    if (@available(macOS 14.4, *)) {
-        AudioObjectPropertyAddress address = {kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-        UInt32 bytes = 0;
-        if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, NULL, &bytes)) return nil;
-        NSMutableData *list = [NSMutableData dataWithLength:bytes];
-        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &bytes, list.mutableBytes)) return nil;
-        const AudioObjectID *processes = list.bytes;
-        NSMutableArray<NSNumber *> *found = [NSMutableArray array];
-        for (UInt32 i = 0; i < bytes / sizeof(AudioObjectID); i++) {
-            AudioObjectPropertyAddress of = {kAudioProcessPropertyIsRunningOutput, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-            UInt32 running = 0, length = sizeof running;
-            AudioObjectGetPropertyData(processes[i], &of, 0, NULL, &length, &running);
-            if (!running) continue;
-            of.mSelector = kAudioProcessPropertyPID;
-            pid_t pid = 0;
-            length = sizeof pid;
-            AudioObjectGetPropertyData(processes[i], &of, 0, NULL, &length, &pid);
-            if (pid > 0 && pid != getpid()) [found addObject:@(pid)];
-        }
-        return found;
-    }
-    return nil;
-}
-// Writes the names of the other apps that play sound, one on each line. Returns false when macOS
-// does not tell.
 bool conch_media_players(char *names, size_t size) {
     @autoreleasepool {
         names[0] = 0;
-        NSArray<NSNumber *> *sounding = conch_sounding();
-        if (!sounding) return false;
-        NSMutableOrderedSet<NSString *> *found = [NSMutableOrderedSet orderedSet];
-        for (NSNumber *pid in sounding) [found addObject:[conch_process_app(pid.intValue) stringByReplacingOccurrencesOfString:@"\n" withString:@" "]];
-        // A list that does not fit is worse than none, because a rule could be missed.
-        return [[found.array componentsJoinedByString:@"\n"] getCString:names maxLength:size encoding:NSUTF8StringEncoding];
-    }
-}
-// 1 when an app other than Conch plays sound, 0 when none does, and -1 when macOS does not
-// tell. A process of no app does not count: macOS's own speech service plays along whenever
-// the microphone takes out the sound of the Mac.
-int conch_sound_elsewhere(void) {
-    @autoreleasepool {
-        NSArray<NSNumber *> *sounding = conch_sounding();
-        if (!sounding) return -1;
-        for (NSNumber *pid in sounding) {
-            if (conch_process_bundle(pid.intValue)) return 1;
+        if (@available(macOS 14.4, *)) {
+            AudioObjectPropertyAddress address = {kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+            UInt32 bytes = 0;
+            if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, NULL, &bytes)) return false;
+            NSMutableData *list = [NSMutableData dataWithLength:bytes];
+            if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL, &bytes, list.mutableBytes)) return false;
+            const AudioObjectID *processes = list.bytes;
+            NSMutableOrderedSet<NSString *> *found = [NSMutableOrderedSet orderedSet];
+            for (UInt32 i = 0; i < bytes / sizeof(AudioObjectID); i++) {
+                AudioObjectPropertyAddress of = {kAudioProcessPropertyPID, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+                pid_t pid = 0;
+                UInt32 running = 0, length = sizeof pid;
+                AudioObjectGetPropertyData(processes[i], &of, 0, NULL, &length, &pid);
+                of.mSelector = kAudioProcessPropertyIsRunningOutput;
+                length = sizeof running;
+                AudioObjectGetPropertyData(processes[i], &of, 0, NULL, &length, &running);
+                if (running && pid > 0 && pid != getpid()) [found addObject:[conch_process_app(pid) stringByReplacingOccurrencesOfString:@"\n" withString:@" "]];
+            }
+            // A list that does not fit is worse than none, because a rule could be missed.
+            return [[found.array componentsJoinedByString:@"\n"] getCString:names maxLength:size encoding:NSUTF8StringEncoding];
         }
-        return 0;
+        return false;
     }
 }
 
@@ -623,16 +595,6 @@ double conch_ears_resume(void) {
             return conch_ears_run(conch_ears, conch_ears_audio);
         } @catch (NSException *exception) {
             return 0;
-        }
-    }
-}
-// Takes the sound of the Mac out of the microphone, or lets it through, which costs far less.
-void conch_ears_clean(bool on) {
-    @autoreleasepool {
-        @try {
-            AVAudioInputNode *input = conch_ears.inputNode;
-            if (input && input.voiceProcessingBypassed == on) input.voiceProcessingBypassed = !on;
-        } @catch (NSException *exception) {
         }
     }
 }

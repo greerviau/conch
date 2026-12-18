@@ -2,53 +2,26 @@
 //! neither hears its own voice nor a video.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
 
-/// How long the sound stays taken out after the Mac stopped playing, for the pause between two
-/// pieces and for what still echoes in the room.
-const AFTER: Duration = Duration::from_secs(3);
-
-/// Whether macOS takes the sound of the Mac out of the microphone. That costs about a fifth of a
-/// core, so it runs only while something plays, and for a while after.
-#[derive(Default)]
-struct Cleaning {
-    /// When something last played.
-    played: Option<Instant>,
-}
-impl Cleaning {
-    /// `playing` is whether an app or Conch plays sound now, or None when macOS does not tell.
-    fn wanted(&mut self, playing: Option<bool>, now: Instant) -> bool {
-        if playing != Some(false) {
-            self.played = Some(now);
-        }
-        self.played.is_some_and(|played| now < played + AFTER)
-    }
-}
-
-/// Passes audio at the rate of the recognizer to `heard` until `stop`. `speaking` tells whether
-/// Conch itself speaks.
+/// Passes audio at the rate of the recognizer to `heard` until `stop`.
 #[cfg(target_os = "macos")]
 pub fn listen(
     device: &str,
     stop: &Receiver<bool>,
-    speaking: impl Fn() -> bool,
     mut heard: impl FnMut(&[f32]),
 ) -> Result<(), String> {
     use crate::{audio::Resampler, lock::Locked};
     use std::sync::Mutex;
+    use std::time::{Duration, Instant};
     unsafe extern "C" {
         fn conch_ears_start(device: *const std::ffi::c_char) -> f64;
         fn conch_ears_read(samples: *mut f32, most: usize) -> usize;
         fn conch_ears_changed() -> bool;
         fn conch_ears_resume() -> f64;
-        fn conch_ears_clean(on: bool);
-        fn conch_sound_elsewhere() -> i32;
         fn conch_ears_stop();
     }
     /// The longest wait for audio before the microphone is opened again.
     const SILENT: Duration = Duration::from_secs(3);
-    /// How often Conch looks whether something plays. A look costs a few milliseconds.
-    const LOOK: Duration = Duration::from_millis(300);
     const ATTEMPTS: usize = 4;
     /// Who uses the one microphone that macOS code holds. The next one waits for the last to let
     /// go of it.
@@ -63,16 +36,7 @@ pub fn listen(
         let mut rate = unsafe { conch_ears_start(name.as_ptr()) };
         let mut resampler = Resampler::new(rate);
         let mut last = Instant::now();
-        // A new engine takes the sound out until the first look.
-        let (mut cleaning, mut looked) = (Cleaning::default(), None::<Instant>);
         while rate > 0.0 && last.elapsed() < SILENT {
-            if looked.is_none_or(|looked| looked.elapsed() >= LOOK) {
-                let elsewhere = unsafe { conch_sound_elsewhere() };
-                let playing = (elsewhere >= 0).then_some(elsewhere > 0 || speaking());
-                let now = Instant::now();
-                unsafe { conch_ears_clean(cleaning.wanted(playing, now)) };
-                looked = Some(now);
-            }
             match stop.recv_timeout(Duration::from_millis(50)) {
                 Err(RecvTimeoutError::Timeout) => {}
                 _ => break 'open,
@@ -117,31 +81,8 @@ pub fn listen(
     result
 }
 #[cfg(not(target_os = "macos"))]
-pub fn listen(
-    _: &str,
-    _: &Receiver<bool>,
-    _: impl Fn() -> bool,
-    _: impl FnMut(&[f32]),
-) -> Result<(), String> {
+pub fn listen(_: &str, _: &Receiver<bool>, _: impl FnMut(&[f32])) -> Result<(), String> {
     Err("Keep mic open needs a Mac".into())
-}
-
-#[cfg(test)]
-mod cleaning {
-    use super::*;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn the_sound_of_the_mac_is_taken_out_while_something_plays_and_for_a_while_after() {
-        let start = Instant::now();
-        let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
-        let mut cleaning = Cleaning::default();
-        assert!(!cleaning.wanted(Some(false), at(0.0)), "nothing plays");
-        assert!(cleaning.wanted(None, at(0.3)), "macOS does not tell");
-        assert!(cleaning.wanted(Some(true), at(1.0)), "something plays");
-        assert!(cleaning.wanted(Some(false), at(1.0) + AFTER - Duration::from_millis(1)));
-        assert!(!cleaning.wanted(Some(false), at(1.0) + AFTER));
-    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -164,7 +105,7 @@ mod tests {
                 let _ = stop.send(true);
             });
             let mut heard = 0;
-            let result = listen(name, &stopped, || false, |samples| heard += samples.len());
+            let result = listen(name, &stopped, |samples| heard += samples.len());
             println!("{name}: {:.1} s of audio", heard as f32 / 16_000.0);
             assert_eq!(result, Ok(()), "{name}");
             assert!(heard > 3 * 16_000, "{name}: {heard}");
