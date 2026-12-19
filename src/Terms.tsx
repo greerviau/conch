@@ -91,10 +91,6 @@ export function RepositoryTerms({
         <span aria-hidden="true">/</span>
         <b>{name}</b>
       </button>
-      <p className="intro">
-        These are the names Conch uses to correct your dictation: file paths,
-        file names, and function, class and type names.
-      </p>
       <div className="terms-tools">
         <label className="search">
           <Search />
@@ -105,7 +101,7 @@ export function RepositoryTerms({
             onChange={(e) => setInput(e.target.value)}
           />
         </label>
-        <div className="segmented">
+        <div className="segmented" role="group" aria-label="Term type">
           {KINDS.map(([value, label]) => (
             <button
               key={value}
@@ -139,7 +135,9 @@ export function RepositoryTerms({
                   <code>
                     <Highlight text={term.text} query={query} />
                   </code>
-                  <span className="path">{term.file}</span>
+                  <span className="path" title={term.file}>
+                    {term.file}
+                  </span>
                 </div>
               ))}
             </div>

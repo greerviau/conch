@@ -104,8 +104,10 @@ export function History({
                 ? "Conch still saves each result. Save changes to turn history off."
                 : "New results are not saved yet. Save changes to turn history on."
               : enabled
-                ? "Conch saves each delivered result and its raw transcript on this device, up to 500. The file is not encrypted."
-                : "New results are not saved. Conch keeps only the latest one, in memory."
+                ? "Stores up to 500 results and raw transcripts on this device, unencrypted."
+                : total || filtered
+                  ? "New results are not saved. Existing entries stay here."
+                  : "Conch keeps only the latest result in memory."
           }
         >
           <Toggle
@@ -126,9 +128,14 @@ export function History({
         </Banner>
       )}
       {page && total === 0 && !filtered ? (
-        <p className="empty-note">
-          {enabled ? "No results saved yet" : "History is off"}
-        </p>
+        <div className="empty">
+          <h2>{enabled ? "No results saved yet" : "History is off"}</h2>
+          <p>
+            {enabled
+              ? "Your next dictation will appear here."
+              : "Turn on Keep history to save results on this device."}
+          </p>
+        </div>
       ) : (
         <>
           <div className="terms-tools">
@@ -168,21 +175,32 @@ export function History({
                   <div className="entry" key={entry.id}>
                     <div className="entry-head">
                       <time
+                        id={`delivery-${entry.id}`}
                         dateTime={new Date(entry.created * 1000).toISOString()}
                       >
                         {new Date(entry.created * 1000).toLocaleString()}
                       </time>
-                      <span className="actions">
-                        <button onClick={() => void copy(entry.id, false)}>
+                      <span
+                        className="actions"
+                        role="group"
+                        aria-labelledby={`delivery-${entry.id}`}
+                      >
+                        <button
+                          className="link"
+                          onClick={() => void copy(entry.id, false)}
+                        >
                           Copy
                         </button>
                         {entry.raw !== entry.text && (
-                          <button onClick={() => void copy(entry.id, true)}>
+                          <button
+                            className="link"
+                            onClick={() => void copy(entry.id, true)}
+                          >
                             Copy raw
                           </button>
                         )}
                         <button
-                          className="ghost"
+                          className="ghost danger-text"
                           onClick={() => void remove(entry.id)}
                         >
                           Delete

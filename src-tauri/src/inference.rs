@@ -312,7 +312,7 @@ fn acquire(
         );
     }
     if !model.is_file() || (kind == Kind::Whisper && !vad_path(model).is_file()) {
-        return Err("Download the required model on the Profiles page first".into());
+        return Err("Download the required model under Dictation > Profiles first".into());
     }
     if worker.locked().cancelled {
         return Err("Cancelled".into());
@@ -2341,7 +2341,7 @@ Server(("127.0.0.1", port), Handler).serve_forever()
         let model = dir.path().join("ggml-tiny.en.bin");
         assert_eq!(
             preload(dir.path(), &model, Kind::Whisper, &new_worker(), true).unwrap_err(),
-            "Download the required model on the Profiles page first"
+            "Download the required model under Dictation > Profiles first"
         );
     }
     #[cfg(unix)]
