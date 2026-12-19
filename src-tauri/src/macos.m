@@ -3,6 +3,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 int conch_microphone_status(void) {
     return (int)[AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
@@ -35,6 +36,26 @@ void conch_bundle_path(int pid, char *buffer, int size) {
     if (size > 0) buffer[0] = 0;
     if (path) [path getCString:buffer maxLength:size encoding:NSUTF8StringEncoding];
 }
+// Fades a window in or out. One that comes back while it fades out stays. It takes no clicks
+// while it goes, and its owner decides about them when it comes.
+static void conch_fade(NSWindow *window, bool visible) {
+    static char conch_fade_turn;
+    NSNumber *turn = @([objc_getAssociatedObject(window, &conch_fade_turn) integerValue] + 1);
+    objc_setAssociatedObject(window, &conch_fade_turn, turn, OBJC_ASSOCIATION_RETAIN);
+    if (visible) {
+        if (!window.isVisible) window.alphaValue = 0;
+        [window orderFrontRegardless];
+    } else {
+        window.ignoresMouseEvents = YES;
+    }
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = visible ? 0.16 : 0.2;
+        window.animator.alphaValue = visible ? 1 : 0;
+    } completionHandler:^{
+        bool last = [turn isEqual:objc_getAssociatedObject(window, &conch_fade_turn)];
+        if (!visible && last) [window orderOut:nil];
+    }];
+}
 void conch_overlay_visibility(void *window, bool visible) {
     NSWindow *panel = (__bridge NSWindow *)window;
     panel.ignoresMouseEvents = YES;
@@ -48,7 +69,7 @@ void conch_overlay_visibility(void *window, bool visible) {
     content.wantsLayer = YES;
     content.layer.cornerRadius = NSHeight(content.bounds) / 2.0;
     content.layer.masksToBounds = YES;
-    if (visible) [panel orderFrontRegardless]; else [panel orderOut:nil];
+    conch_fade(panel, visible);
 }
 
 // Lets the indicator take clicks while it lists profiles. Clicks must not

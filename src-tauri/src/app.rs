@@ -707,7 +707,7 @@ fn warm_cleanup(state: &AppState, snapshot: &Snapshot, worker: &Worker) {
 /// on disk.
 fn recognition_model(data: &std::path::Path, recognizer: &str) -> Result<PathBuf, String> {
     let model = inference::recognizer(recognizer)
-        .ok_or("Choose a recognition model on the Profiles page")?;
+        .ok_or("Choose a recognition model under Dictation > Profiles")?;
     if !inference::missing(data, model.id)?.is_empty() {
         return Err("Download the recognition model before recording".into());
     }
@@ -1811,7 +1811,7 @@ mod tests {
         assert!(recognition_model(dir.path(), recognizer).is_err());
         assert_eq!(
             recognition_model(dir.path(), "unknown").unwrap_err(),
-            "Choose a recognition model on the Profiles page"
+            "Choose a recognition model under Dictation > Profiles"
         );
     }
     #[test]

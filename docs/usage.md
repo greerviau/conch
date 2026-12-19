@@ -6,7 +6,7 @@ The Dictation page shows the setup checklist. Its first step has a Language menu
 English and Small (Whisper small.en, 487.6 MB) are the defaults for a new install. Picking another language or model there saves it to the active profile at once.
 Once a model is installed the step names it and offers Change model.
 Enable microphone access and automatic paste from the same checklist.
-While Automatic paste is off under Recording in Settings, the paste step becomes Clipboard delivery and asks for nothing.
+While Automatic paste is off under Options on the Dictation page, the paste step becomes Clipboard delivery and asks for nothing.
 Conch reports permission status when you return from System Settings.
 The optional S1-mini by Superwhisper download enables managed Enhanced cleanup.
 Conch verifies model size and SHA-256 before installation.
@@ -15,24 +15,25 @@ Model files remain in Conch's local application data directory.
 ## Profiles
 
 A profile holds the choices a recording uses: the recognition language and model, Enhanced cleanup, the repositories that supply context, and Auto-accept.
-A new install has one profile, Default, and with one profile Conch shows its name only on the Profiles page.
-Open the Profiles page with Edit profiles on the Dictation page; Back to Dictation returns.
+A new install has one profile, Default, and with one profile Conch shows its name only on the Profiles tab.
+Profiles is a tab of the Dictation page, next to Dictate and Options.
 Settings saved before profiles existed load as the Default profile with the language, model, Enhanced cleanup, selected repositories, and Auto-accept they held.
-On the Profiles page, click Add profile, then set its name, language, model, cleanup, repositories, and Auto-accept, and click Save changes. Duplicate copies a profile, Make active makes it the one recordings use, and Delete profile removes it. The last profile cannot be deleted.
-The shortcut, activation mode, microphone, and Automatic paste in Settings, and the hesitation tokens and excluded terms in Vocabulary, apply to every profile. The local cleanup endpoint is on the Profiles page and also applies to every profile.
+On the Profiles tab, click Add profile, then set its name, language, model, cleanup, repositories, and Auto-accept, and click Save changes. Duplicate copies a profile, Make active makes it the one recordings use, and Delete profile removes it. The last profile cannot be deleted.
+The shortcut, activation mode, Automatic paste, and floating indicator under Options on the Dictation page, the microphone in Settings, and the hesitation tokens and excluded terms in Vocabulary, apply to every profile. The local cleanup endpoint is on the Profiles tab and also applies to every profile.
 With more than one profile, switch the active profile from any of these:
+
 - The Active profile menu on the Dictation page.
-- Profile in the menu bar icon's menu. Its submenu lists the profiles with a check on the active one and ends with Edit Profiles..., which opens the Profiles page.
+- Profile in the menu bar icon's menu. Its submenu lists the profiles with a check on the active one and ends with Edit Profiles..., which opens the Profiles tab.
 - The recording indicator while you record. Click the profile name after the time to list the profiles, then click one.
-A switch during a recording applies to that recording: Conch recognizes what you already said again with the new profile while you keep speaking, so the result is the same as if you had started with it. Switching late in a long recording can add a few seconds after you stop.
-A profile whose model is not downloaded cannot be chosen during a recording. Choose it between recordings and the Dictation page asks for the download.
-Once you stop, the profile cannot change until the result is ready.
-The Dictation page also shows the active profile's model, cleanup, and number of repositories, and whether the transcript leaves this device. Ticking a repository under Context there changes that profile's repositories.
-A repository you add supplies context to the active profile only. Tick it in other profiles on the Profiles page.
+  A switch during a recording applies to that recording: Conch recognizes what you already said again with the new profile while you keep speaking, so the result is the same as if you had started with it. Switching late in a long recording can add a few seconds after you stop.
+  A profile whose model is not downloaded cannot be chosen during a recording. Choose it between recordings and the Dictation page asks for the download.
+  Once you stop, the profile cannot change until the result is ready.
+  The Dictation page also shows the active profile's model, cleanup, and number of repositories, and whether the transcript leaves this device. Ticking a repository under Context there changes that profile's repositories.
+  A repository you add supplies context to the active profile only. Tick it in other profiles on the Profiles tab.
 
 ## Choosing a recognition language
 
-Each profile has a Language menu on the Profiles page, with English first and then every language in the Whisper language table (100 entries including English), sorted by name.
+Each profile has a Language menu on the Profiles tab, with English first and then every language in the Whisper language table (100 entries including English), sorted by name.
 English is the default, and settings saved before the menu existed load as English.
 Auto-detect is the first entry of the menu. It lets the recognizer detect the language, and the menu offers it while a multilingual model exists. Choosing it keeps a multilingual model, and otherwise selects Small.
 With Auto-detect, the first chunk of a recording that has speech is recognized with detection, and the rest of that recording reuses the language it found, because short chunks are often misdetected. The next recording detects again.
@@ -94,19 +95,19 @@ If cleaning any part fails, the whole result gets Basic cleanup and the status l
 
 Microphone in Settings starts at System default, which follows the input your system uses, including when you switch it.
 Choose a device to always record from it. If it is unplugged, Settings says so and Conch records from the system input.
-Recording in Settings lists the devices when you open it, so open it again after plugging one in.
+Audio input under General in Settings lists the devices when you open it, so open it again after plugging one in.
 On macOS, Conch keeps the microphone open and paused between recordings, so a recording starts as you press the shortcut.
 A Bluetooth headset is the exception: measured on Sony WH-1000XM4 headphones, its microphone sent only silence for 0.6 to 1.2 seconds after each recording started, so speech in that time is lost. The recording indicator shows when audio arrives. A wired or USB microphone started in about 0.1 seconds.
 The system shows the microphone as in use only while you record, and for a moment when Conch opens it at launch, after you grant access, or after you change the Microphone setting.
 If a kept microphone sends only silence for 2 seconds, Conch opens the microphone again during the recording. A kept stream may stop sending audio without an error, for example after the Mac sleeps or a headset reconnects. A recording that got only silence does not keep its microphone for the next one.
-Automatic paste is on by default. Turn it off and Conch only copies each result; paste it yourself.
+Automatic paste, under Options on the Dictation page, is on by default. Turn it off and Conch only copies each result; paste it yourself.
 With Automatic paste off, Conch does not ask for the Accessibility permission.
 
 ## Repositories, mappings, and the shortcut
 
-The sidebar switches between Dictation, Vocabulary, History, and Settings, and shows whether Conch is ready. In a narrow window it moves to the top.
-Vocabulary holds Mappings, Repositories, and Cleanup words. Settings holds Recording, General, and Logs.
-Only the list or the settings on a page scroll; the heading, tabs, and buttons around them stay in view. In a window too short for both, the page scrolls too.
+The sidebar switches between Dictation, Vocabulary, History, and Settings, and shows whether Conch is ready. In a narrow window it moves to the top. When the names no longer fit, point at an icon to see its name.
+Dictation holds Dictate, Profiles, and Options. Vocabulary holds Mappings, Repositories, and Cleanup words. Settings holds what the whole app shares: General, with the microphone, permissions, and updates, and Logs.
+Only the list, result, or settings on a page scroll; the heading, tabs, and buttons around them stay in view. In a window too short for both, the page scrolls too.
 On Repositories, click Add repository to choose a folder, or Enter a path instead to type one.
 Changes to repositories, mappings, and settings stay in a draft until you click Save changes in the bar that appears at the bottom.
 A choice that applies at once, such as a repository under Context or Accept and always replace, leaves your unsaved changes in the draft, even when both change the same setting. An edit you make while a save runs stays unsaved.
@@ -115,7 +116,7 @@ Each repository shows Ready, Partial index, or Folder not found, its term count,
 Click Terms to browse what Conch indexed for a repository: file paths, file names, and function, class, and type names.
 Search the terms, filter them to Files or Symbols, and move through them 100 at a time with Previous and Next.
 Click Exclusions to add ignore patterns, one per line.
-The active profile's repositories supply context. Change them under Context on the Dictation page or on the Profiles page.
+The active profile's repositories supply context. Change them under Context on the Dictation page or on the Profiles tab.
 Define global or repository mappings for recurring transcription errors on Mappings. Add mapping puts the cursor in the new row.
 Each mapping has an enable switch, the spoken phrase, the replacement text, and a scope.
 After you remove a repository, its mappings stay and show Removed repository as their scope. They apply nowhere until you choose another scope.
@@ -126,7 +127,7 @@ Spelled-letter matching, which turns "pod gee see" into `podGC`, uses English le
 If a repository suggestion appears for a phrase you say often, choose Accept and always replace. Conch saves a mapping for that phrase and applies it from the next recording.
 To skip the review step, turn on Auto-accept in a profile. Conch then replaces a heard phrase with the identifier it sounds like whenever the words match one indexed spelling, so the pasted text contains the symbol name. A phrase that matches several different spellings, overlaps another suggestion, or conflicts with mappings still waits for review. Each replacement is listed under Accepted edits with an Undo button; Undo changes the result in Conch only, so copy it again to replace text that was already pasted. Auto-accept is off by default, and a wrong match is possible because the matching is by sound.
 The default shortcut is Command-or-Control + Shift + Space in push-to-talk mode.
-Under Recording in Settings, click Change shortcut and press a key, such as F5, or a key combination.
+Under Options on the Dictation page, click Change shortcut and press a key, such as F5, or a key combination.
 Keys that type or edit text (letters, digits, punctuation, Space, Enter, Tab, and Backspace) need Command, Control, or Alt, because Conch takes the shortcut's key from every other app. So do Caps Lock, Num Lock, and the number pad's Enter and = keys. The other number pad keys work alone.
 A modifier key alone, such as Right Option or Fn, cannot be the shortcut.
 On a Mac keyboard, hold Fn with F1 to F12 unless "Use F1, F2, etc. keys as standard function keys" is on in System Settings.
@@ -154,14 +155,14 @@ A small dark pill floats above other apps while you dictate.
 Until the microphone sends its first audio, the bars are flat and grey and fade in and out together, and the time stays at 0:00; speech in that time is not recorded.
 If a newly opened microphone still sends only silence after 6 seconds, the recording ends and the pill says the microphone sent no audio.
 When audio arrives, the bars turn green and follow your voice, and the time starts.
-While Conch prepares the result, the bars become a single line that draws the conch spiral from its center, then erases from the center.
+While Conch prepares the result, the bars become circles that rise and fall as a wave, and the time dims. The pill then fades out, and the text does not wait for that.
 When Conch pastes the result, the pill disappears without a message.
 It shows text only when the result was copied but not pasted, when there was no text to copy, or when something failed.
 With more than one profile, a person icon and the active profile's name follow the time while you record. Clicking them lists the profiles above the pill; click one to switch. The list closes when you choose a profile, click the name again, or stop.
 With one profile, and while Conch prepares the result, the indicator ignores pointer input. It is built not to activate Conch when clicked, so the app you dictate into keeps its focused field; this is untested on an installed build.
 It uses the monitor work area to stay above the Dock or taskbar, with 24 logical pixels of bottom clearance when space permits.
 It refreshes its bounds while visible to follow work-area changes.
-Recording in Settings can turn the indicator off.
+Floating indicator under Options on the Dictation page can turn it off.
 Minimize Conch to leave it available while dictating in other apps.
 
 ## Background operation

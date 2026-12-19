@@ -301,3 +301,12 @@ it("states that logs never hold transcripts", async () => {
     await screen.findByText(/never contain audio, transcripts, result text/),
   ).toBeTruthy();
 });
+
+it("keeps the log actions together outside the scrolling entries", async () => {
+  open();
+  const actions = await screen.findByRole("group", { name: "Log actions" });
+  expect(actions.closest(".scroll")).toBeNull();
+  expect(
+    within(actions).getByRole("button", { name: "Show log file" }),
+  ).toBeTruthy();
+});

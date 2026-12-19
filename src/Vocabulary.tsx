@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Mappings } from "./Mappings";
 import { Repositories } from "./Repositories";
 import { languageMenu } from "./models";
-import { PageHead, Row, Scroll, SubPages } from "./ui";
+import { Group, PageHead, Row, Scroll, SubPages } from "./ui";
 import {
   activeProfile,
   withRepositories,
@@ -41,13 +41,14 @@ export function Vocabulary({
 }) {
   return (
     <>
-      <PageHead title="Vocabulary" />
-      <SubPages
-        label="Vocabulary pages"
-        names={VOCABULARY_TABS}
-        value={tab}
-        onChange={onTab}
-      />
+      <PageHead title="Vocabulary">
+        <SubPages
+          label="Vocabulary pages"
+          names={VOCABULARY_TABS}
+          value={tab}
+          onChange={onTab}
+        />
+      </PageHead>
       {tab === "Mappings" && (
         <Mappings
           mappings={draft.mappings}
@@ -86,13 +87,8 @@ function CleanupWords({
     onChange({ ...draft, cleanup: { ...cleanup, ...patch } });
   return (
     <>
-      <p className="intro">
-        Basic cleanup removes hesitation tokens from every transcript. Each
-        language has its own list, because hesitation words differ by language.
-        Auto-detect removes none.
-      </p>
       <Scroll>
-        <div className="rows">
+        <Group title="Basic cleanup">
           <Row title="Language">
             <select
               aria-label="Language"
@@ -108,7 +104,7 @@ function CleanupWords({
           </Row>
           <Row
             title="Hesitation tokens"
-            note="Comma separated. Leave blank to remove nothing."
+            note="Separate words with commas. Leave blank to remove nothing. Auto-detect removes none."
           >
             <input
               aria-label="Hesitation tokens"
@@ -123,9 +119,11 @@ function CleanupWords({
               }
             />
           </Row>
+        </Group>
+        <Group title="All languages">
           <Row
             title="Excluded literal terms"
-            note="Comma separated. Conch keeps these exactly as dictated, in every language."
+            note="Conch keeps these terms as dictated. Separate them with commas."
           >
             <input
               aria-label="Excluded literal terms"
@@ -135,7 +133,7 @@ function CleanupWords({
               }
             />
           </Row>
-        </div>
+        </Group>
       </Scroll>
     </>
   );

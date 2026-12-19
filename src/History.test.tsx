@@ -246,3 +246,11 @@ it("starts the matches of a search at the top", async () => {
   await screen.findByText("1-1 of 1 matches");
   expect(list().scrollTop).toBe(0);
 });
+
+it("groups the copy and delete actions by delivery time", async () => {
+  open();
+  const stamp = new Date((BASE + 120) * 1000).toLocaleString();
+  const actions = within(await screen.findByRole("group", { name: stamp }));
+  expect(actions.getByRole("button", { name: "Copy raw" })).toBeTruthy();
+  expect(actions.getByRole("button", { name: "Delete" })).toBeTruthy();
+});
