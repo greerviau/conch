@@ -1,29 +1,148 @@
-//! The microphone in open mic. macOS takes what the Mac itself plays out of the sound, so Conch
-//! neither hears its own voice nor a video.
+//! The microphone in open mic. Conch takes what the Mac itself plays out of the sound, so it hears
+//! the user over a video and not its own voice. What the Mac plays stays as it is.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-/// How long the sound stays taken out after the Mac stopped playing, for the pause between two
+/// How long the sound of the Mac stays taken out after it stopped, for the pause between two
 /// pieces and for what still echoes in the room.
 const AFTER: Duration = Duration::from_secs(3);
 
-/// Whether macOS takes the sound of the Mac out of the microphone. That costs about a fifth of a
-/// core, so it runs only while something plays, and for a while after.
+/// Whether Conch listens to what the Mac plays. It does that only while something plays, because
+/// macOS shows the user that it does.
 #[derive(Default)]
 struct Cleaning {
     /// When something last played.
     played: Option<Instant>,
 }
 impl Cleaning {
-    /// `playing` is whether an app or Conch plays sound now, or None when macOS does not tell.
-    fn wanted(&mut self, playing: Option<bool>, now: Instant) -> bool {
-        if playing != Some(false) {
+    /// `playing` is whether an app or Conch plays sound now.
+    fn wanted(&mut self, playing: bool, now: Instant) -> bool {
+        if playing {
             self.played = Some(now);
         }
         self.played.is_some_and(|played| now < played + AFTER)
     }
 }
+
+/// Whether Conch may hear what the Mac plays.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    Allowed,
+    Denied,
+    /// macOS asks the user when Conch first listens.
+    Unasked,
+    /// This Mac cannot do it, or does not tell.
+    Unknown,
+}
+
+/// Whether the sound that `open` gives is what the Mac plays. Before the user said yes, macOS gives
+/// silence. `open` is the access that Conch had when it began to listen to the Mac.
+fn hears_the_mac(open: Option<Access>) -> bool {
+    matches!(open, Some(Access::Allowed | Access::Unknown))
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::Access;
+    use std::ffi::{CStr, c_char, c_void};
+
+    unsafe extern "C" {
+        fn conch_stream_microphone(name: *const c_char, rate: *mut f64) -> *mut c_void;
+        fn conch_stream_mac(rate: *mut f64) -> *mut c_void;
+        fn conch_stream_read(
+            stream: *mut c_void,
+            samples: *mut f32,
+            most: usize,
+            at: *mut f64,
+        ) -> usize;
+        fn conch_stream_changed(stream: *mut c_void) -> bool;
+        fn conch_stream_close(stream: *mut c_void);
+        fn conch_sound_elsewhere() -> i32;
+        fn conch_sound_access() -> i32;
+        fn conch_open_sound_settings();
+    }
+    /// The sound of a device while it is open.
+    pub struct Stream {
+        handle: *mut c_void,
+        pub rate: f64,
+        samples: Vec<f32>,
+    }
+    impl Stream {
+        /// The microphone with this name, or the one of macOS.
+        pub fn microphone(name: &CStr) -> Option<Self> {
+            Self::open(|rate| unsafe { conch_stream_microphone(name.as_ptr(), rate) })
+        }
+        /// What all apps play, left and right in turn.
+        pub fn mac() -> Option<Self> {
+            Self::open(|rate| unsafe { conch_stream_mac(rate) })
+        }
+        fn open(open: impl FnOnce(*mut f64) -> *mut c_void) -> Option<Self> {
+            let mut rate = 0.0;
+            let handle = open(&mut rate);
+            (!handle.is_null()).then(|| Self {
+                handle,
+                rate,
+                samples: vec![0.0; 32_768],
+            })
+        }
+        /// The next piece, and the time when it began.
+        pub fn read(&mut self) -> Option<(&[f32], f64)> {
+            let (samples, mut at) = (&mut self.samples, 0.0);
+            let most = samples.len();
+            let count =
+                unsafe { conch_stream_read(self.handle, samples.as_mut_ptr(), most, &mut at) };
+            (count > 0).then(|| (&self.samples[..count], at))
+        }
+        /// Whether it has to be opened again.
+        pub fn changed(&self) -> bool {
+            unsafe { conch_stream_changed(self.handle) }
+        }
+    }
+    impl Drop for Stream {
+        fn drop(&mut self) {
+            unsafe { conch_stream_close(self.handle) }
+        }
+    }
+    /// Whether an app other than Conch plays sound.
+    pub fn sounding() -> bool {
+        unsafe { conch_sound_elsewhere() > 0 }
+    }
+    pub fn access() -> Access {
+        match unsafe { conch_sound_access() } {
+            1 => Access::Allowed,
+            0 => Access::Denied,
+            -1 => Access::Unasked,
+            _ => Access::Unknown,
+        }
+    }
+    /// Lets the user decide whether Conch may hear what the Mac plays.
+    pub fn ask() {
+        if access() == Access::Unasked {
+            // macOS asks while the sound is open.
+            std::thread::spawn(|| {
+                let _open = Stream::mac();
+                for _ in 0..120 {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    if access() != Access::Unasked {
+                        break;
+                    }
+                }
+            });
+        } else {
+            unsafe { conch_open_sound_settings() }
+        }
+    }
+}
+#[cfg(target_os = "macos")]
+pub use mac::{access, ask};
+#[cfg(not(target_os = "macos"))]
+pub fn access() -> Access {
+    Access::Unknown
+}
+#[cfg(not(target_os = "macos"))]
+pub fn ask() {}
 
 /// Passes audio at the rate of the recognizer to `heard` until `stop`. `speaking` tells whether
 /// Conch itself speaks.
@@ -34,76 +153,88 @@ pub fn listen(
     speaking: impl Fn() -> bool,
     mut heard: impl FnMut(&[f32]),
 ) -> Result<(), String> {
-    use crate::{audio::Resampler, lock::Locked};
+    use super::echo::Cleaner;
+    use crate::{lock::Locked, log};
+    use mac::Stream;
     use std::sync::Mutex;
-    unsafe extern "C" {
-        fn conch_ears_start(device: *const std::ffi::c_char) -> f64;
-        fn conch_ears_read(samples: *mut f32, most: usize) -> usize;
-        fn conch_ears_changed() -> bool;
-        fn conch_ears_resume() -> f64;
-        fn conch_ears_clean(on: bool);
-        fn conch_sound_elsewhere() -> i32;
-        fn conch_ears_stop();
-    }
     /// The longest wait for audio before the microphone is opened again.
     const SILENT: Duration = Duration::from_secs(3);
     /// How often Conch looks whether something plays. A look costs a few milliseconds.
     const LOOK: Duration = Duration::from_millis(300);
+    /// How long Conch waits after macOS did not let it hear what the Mac plays.
+    const AGAIN: Duration = Duration::from_secs(10);
     const ATTEMPTS: usize = 4;
-    /// Who uses the one microphone that macOS code holds. The next one waits for the last to let
-    /// go of it.
+    /// Who uses the microphone. The next one waits for the last to let go of it.
     static OWNER: Mutex<()> = Mutex::new(());
     let name = std::ffi::CString::new(device).map_err(|_| "The microphone is unavailable")?;
     let _owner = OWNER.locked();
     let mut worked = false;
     let mut failures = 0;
-    let mut samples = vec![0.0; 48_000];
     let mut result = Ok(());
     'open: while result.is_ok() {
-        let mut rate = unsafe { conch_ears_start(name.as_ptr()) };
-        let mut resampler = Resampler::new(rate);
-        let mut last = Instant::now();
-        // A new engine takes the sound out until the first look.
-        let (mut cleaning, mut looked) = (Cleaning::default(), None::<Instant>);
-        while rate > 0.0 && last.elapsed() < SILENT {
-            if looked.is_none_or(|looked| looked.elapsed() >= LOOK) {
-                let elsewhere = unsafe { conch_sound_elsewhere() };
-                let playing = (elsewhere >= 0).then_some(elsewhere > 0 || speaking());
-                let now = Instant::now();
-                unsafe { conch_ears_clean(cleaning.wanted(playing, now)) };
-                looked = Some(now);
-            }
-            match stop.recv_timeout(Duration::from_millis(50)) {
-                Err(RecvTimeoutError::Timeout) => {}
-                _ => break 'open,
-            }
-            if unsafe { conch_ears_changed() } {
-                let next = unsafe { conch_ears_resume() };
-                if next != rate {
-                    resampler = Resampler::new(next);
+        if let Some(mut microphone) = Stream::microphone(&name) {
+            let mut cleaner = Cleaner::new(microphone.rate);
+            let mut last = Instant::now();
+            let (mut cleaning, mut looked) = (Cleaning::default(), None::<Instant>);
+            let (mut playing, mut refused) = (None::<(Stream, Access)>, None::<Instant>);
+            while last.elapsed() < SILENT {
+                if looked.is_none_or(|looked| looked.elapsed() >= LOOK) {
+                    let now = Instant::now();
+                    looked = Some(now);
+                    if microphone.changed() {
+                        break;
+                    }
+                    let access = access();
+                    let wanted = cleaning.wanted(mac::sounding() || speaking(), now)
+                        && !matches!(access, Access::Denied);
+                    // A yes of the user counts for what is opened after it.
+                    let holds =
+                        |(open, then): &(Stream, Access)| *then == access && !open.changed();
+                    if playing.is_some() && !(wanted && playing.as_ref().is_some_and(holds)) {
+                        playing = None;
+                        cleaner.stop();
+                    }
+                    let rested = refused.is_none_or(|refused| refused.elapsed() >= AGAIN);
+                    if wanted && playing.is_none() && rested {
+                        playing = Stream::mac().map(|open| (open, access));
+                        match &playing {
+                            Some((open, _)) => cleaner.start(open.rate),
+                            None => {
+                                refused = Some(now);
+                                log::warn("computer use", "Cannot hear what the Mac plays");
+                            }
+                        }
+                    }
                 }
-                rate = next;
-                continue;
-            }
-            let count = unsafe { conch_ears_read(samples.as_mut_ptr(), samples.len()) };
-            if count > 0 {
-                (last, failures, worked) = (Instant::now(), 0, true);
-                let mut audio = vec![];
-                for frame in &samples[..count] {
-                    resampler.push(*frame, |sample| audio.push(sample));
+                match stop.recv_timeout(Duration::from_millis(50)) {
+                    Err(RecvTimeoutError::Timeout) => {}
+                    _ => break 'open,
                 }
-                heard(&audio);
+                while let Some((samples, at)) = playing.as_mut().and_then(|(open, _)| open.read()) {
+                    let (sides, _) = samples.as_chunks::<2>();
+                    cleaner.play(sides, at);
+                }
+                while let Some((samples, at)) = microphone.read() {
+                    (last, failures, worked) = (Instant::now(), 0, true);
+                    cleaner.hear(samples, at);
+                }
+                let mut ready = cleaner.take();
+                if speaking() && !hears_the_mac(playing.as_ref().map(|(_, access)| *access)) {
+                    // Conch would take its own voice for the user's.
+                    ready.fill(0.0);
+                }
+                if !ready.is_empty() {
+                    heard(&ready);
+                }
             }
         }
         // Another microphone was chosen, or this one was unplugged or went silent.
-        unsafe { conch_ears_stop() };
         failures += 1;
         if failures >= ATTEMPTS {
-            // Without that, Conch would take its own voice or a video for the user's.
             result = Err(if worked {
                 "The microphone stopped working. Press the shortcut to try again"
             } else {
-                "macOS cannot take the sound of this Mac out of this microphone, so it cannot stay on. Choose another one in Settings"
+                "The microphone does not start. Choose another one in Settings"
             }
             .into());
         } else if !matches!(
@@ -113,7 +244,6 @@ pub fn listen(
             break;
         }
     }
-    unsafe { conch_ears_stop() };
     result
 }
 #[cfg(not(target_os = "macos"))]
@@ -129,18 +259,23 @@ pub fn listen(
 #[cfg(test)]
 mod cleaning {
     use super::*;
-    use std::time::{Duration, Instant};
 
     #[test]
-    fn the_sound_of_the_mac_is_taken_out_while_something_plays_and_for_a_while_after() {
+    fn conch_listens_to_the_mac_while_something_plays_and_for_a_while_after() {
         let start = Instant::now();
         let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
         let mut cleaning = Cleaning::default();
-        assert!(!cleaning.wanted(Some(false), at(0.0)), "nothing plays");
-        assert!(cleaning.wanted(None, at(0.3)), "macOS does not tell");
-        assert!(cleaning.wanted(Some(true), at(1.0)), "something plays");
-        assert!(cleaning.wanted(Some(false), at(1.0) + AFTER - Duration::from_millis(1)));
-        assert!(!cleaning.wanted(Some(false), at(1.0) + AFTER));
+        assert!(!cleaning.wanted(false, at(0.0)), "nothing plays");
+        assert!(cleaning.wanted(true, at(1.0)), "something plays");
+        assert!(cleaning.wanted(false, at(1.0) + AFTER - Duration::from_millis(1)));
+        assert!(!cleaning.wanted(false, at(1.0) + AFTER));
+    }
+    #[test]
+    fn what_macos_gives_before_the_user_said_yes_is_not_the_sound_of_the_mac() {
+        assert!(hears_the_mac(Some(Access::Allowed)));
+        assert!(hears_the_mac(Some(Access::Unknown)));
+        assert!(!hears_the_mac(Some(Access::Unasked)));
+        assert!(!hears_the_mac(None));
     }
 }
 
@@ -151,8 +286,7 @@ mod tests {
     use std::time::Duration;
 
     /// Opens each of the microphones in `CONCH_MICROPHONES`, separated by commas. An empty name is
-    /// the one of macOS. Name at least one that macOS does not use now, because macOS stops that
-    /// one once.
+    /// the one of macOS.
     #[test]
     #[ignore]
     fn every_microphone_stays_on() {

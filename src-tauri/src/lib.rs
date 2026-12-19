@@ -60,6 +60,7 @@ pub fn run() {
             computer::computer_needs,
             computer::computer_driver,
             computer::computer_grant,
+            computer::computer_sound,
             computer::computer_enable,
             computer::computer_shortcut,
             computer::computer_open,

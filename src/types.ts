@@ -267,6 +267,8 @@ export type Needs = {
   accessibility: boolean;
   screen: boolean;
   assistant: boolean;
+  /** Whether Conch may hear what the Mac plays, to hear the user over it. */
+  sound: "allowed" | "denied" | "unasked" | "unknown";
   /** Why the assistant cannot work. */
   problem: string;
 };

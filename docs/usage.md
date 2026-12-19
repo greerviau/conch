@@ -235,7 +235,7 @@ In the sidebar, choose Computer use and open Setup.
    - Codex, installed and signed in.
    - [Hermes](https://hermesagent.com/docs/user-guide/features/api-server), running on this Mac or on your network with its API server on. Enter its address. The key is `API_SERVER_KEY` in `~/.hermes/.env` on the server. Add `export HERMES_API_KEY=<key>` to your shell's startup file, such as `~/.zshrc`, and restart Conch. Conch never saves the key.
 2. Under Mac access, install [Cua Driver](https://github.com/trycua/cua), a free app that reads windows and sends clicks and keys. Download gets version 0.76.3 (73 MB), checks its hash and its publisher's signature, and puts it in Applications. Conch uses a copy that is already there if its publisher signed it.
-3. Grant Accessibility and Screen Recording to Cua Driver. Allow opens its guide to the two switches. Conch's own permissions do not change.
+3. Grant Accessibility and Screen Recording to Cua Driver. Allow opens its guide to the two switches. The two belong to Cua Driver. System audio is for Conch itself and optional: with it, Conch hears you over a video when you [keep the mic open](#keep-mic-open).
 
 Save a new assistant, then click Turn on computer use.
 
@@ -277,7 +277,10 @@ Hide in full screen, on by default, takes the widget off the screen while an app
 With Keep mic open, the microphone stays on after you used the shortcut or the wake word, so you can go on talking. It turns off when you click the stop button in the widget, close the widget, or say "stop listening" or "close".
 While a task runs or you speak, Esc and "stop" end only that and leave the microphone on.
 
-The assistant gets what the microphone hears as overheard and ignores what is not for it. The widget then shows those words for seven seconds, so you can say it again when they were for Conch. Say the wake word first when you want no doubt. Echo cancellation takes out what the Mac plays, so neither a video nor Conch's own voice counts. It costs about a fifth of a processor core, so it runs only while an app or Conch plays sound and for three seconds after. Conch refuses to keep a microphone open that macOS cannot do this for.
+The assistant gets what the microphone hears as overheard and ignores what is not for it. The widget then shows those words for seven seconds, so you can say it again when they were for Conch. Say the wake word first when you want no doubt.
+
+Conch hears you over a video: it takes what the Mac plays out of the microphone, so neither a video nor Conch's own voice counts. The sound of your apps stays as it is, at its full volume. For this, Conch listens to what the Mac plays while the microphone stays open and something plays, and for three seconds after. macOS asks for System Audio Recording the first time, and System audio under Mac access in Setup shows whether you allowed it. It needs macOS 14.4 or later.
+Without that access, the microphone also hears the video, so Conch can take words of it for yours, and Conch does not listen while it speaks. A video much louder than your voice at the microphone still makes words hard to recognize. The first second of sound after the microphone opens can get through, because Conch first has to learn how the room sounds.
 
 Judge speech with Jev adds a second model that answers in about a tenth of a second. Jev decides which words are for Conch, so the others never reach the assistant, and it notices sooner that you have finished. Make a key at [TypeSafe](https://typesafe.ai), add `export JEV_API_KEY=<key>` to your shell's startup file, and restart Conch. Conch never saves the key. When Jev does not answer, Conch works as it does without it.
 

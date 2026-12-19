@@ -30,6 +30,7 @@ const all: Needs = {
   accessibility: true,
   screen: true,
   assistant: true,
+  sound: "allowed",
   problem: "",
 };
 const offered: Choices = {
@@ -148,6 +149,7 @@ it("offers each missing part in turn and cannot turn on before all are there", a
     accessibility: false,
     screen: false,
     assistant: false,
+    sound: "unasked",
     problem: "Install Claude Code first",
   };
   await open();
@@ -185,6 +187,25 @@ it("notices a permission that is allowed in System Settings", async () => {
   const before = asked().length;
   await act(() => vi.advanceTimersByTimeAsync(30_000));
   expect(asked()).toHaveLength(before);
+});
+it("turns on without access to the sound of the Mac, and notices when it comes", async () => {
+  vi.useFakeTimers();
+  needs = { ...all, sound: "unasked" };
+  await open();
+  expect(button("Turn on computer use").disabled).toBe(false);
+  const before = asked().length;
+  await act(() => vi.advanceTimersByTimeAsync(30_000));
+  expect(asked()).toHaveLength(before);
+  await act(async () => fireEvent.click(button("Allow System audio")));
+  expect(command).toHaveBeenLastCalledWith("computer_sound");
+  needs = all;
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(screen.queryByRole("button", { name: /System audio/ })).toBeNull();
+});
+it("says nothing of the sound on a Mac that cannot share it", async () => {
+  needs = { ...all, sound: "unknown" };
+  await open();
+  expect(screen.queryByText("System audio")).toBeNull();
 });
 it("asks once at a time and offers another check when one fails", async () => {
   vi.useFakeTimers();

@@ -4,6 +4,8 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <CoreAudio/CoreAudio.h>
+#import <CoreAudio/AudioHardwareTapping.h>
+#import <CoreAudio/CATapDescription.h>
 #import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 #import <libproc.h>
@@ -441,8 +443,7 @@ bool conch_media_players(char *names, size_t size) {
     }
 }
 // 1 when an app other than Conch plays sound, 0 when none does, and -1 when macOS does not
-// tell. A process of no app does not count: macOS's own speech service plays along whenever
-// the microphone takes out the sound of the Mac.
+// tell. A process of no app does not count, such as the speech service of macOS.
 int conch_sound_elsewhere(void) {
     @autoreleasepool {
         NSArray<NSNumber *> *sounding = conch_sounding();
@@ -518,13 +519,20 @@ void conch_sound_stop(void) {
     }
 }
 
-// The microphone in open mic, with what the Mac plays taken out of the sound.
-static AVAudioEngine *conch_ears;
-static id conch_ears_observer;
-static NSMutableData *conch_ears_audio;
-static _Atomic bool conch_ears_stale;
-// Whether the microphone was chosen by name and does not follow the one of macOS.
-static bool conch_ears_named;
+// The sound of one device, in the pieces that macOS sends, each with the time it began. Nothing
+// here uses the voice processing of macOS, because that turns down every other app while it is on.
+@interface ConchStream : NSObject
+@property AudioDeviceID device;
+@property AudioDeviceIOProcID proc;
+// Only for what the Mac plays: the tap that the device reads.
+@property AudioObjectID tap;
+@property double rate;
+// Whether the device is the microphone of macOS, and follows it.
+@property bool follows;
+@property(strong) NSMutableArray<NSData *> *pieces;
+@end
+@implementation ConchStream
+@end
 static AudioDeviceID conch_input_named(NSString *name) {
     AudioObjectPropertyAddress address = {kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
     UInt32 size = 0;
@@ -544,109 +552,178 @@ static AudioDeviceID conch_input_named(NSString *name) {
     }
     return 0;
 }
-void conch_ears_stop(void) {
-    @autoreleasepool {
-        if (conch_ears_observer) [NSNotificationCenter.defaultCenter removeObserver:conch_ears_observer];
-        conch_ears_observer = nil;
-        [conch_ears.inputNode removeTapOnBus:0];
-        [conch_ears stop];
-        conch_ears = nil;
+static bool conch_device_value(AudioObjectID device, AudioObjectPropertySelector selector, AudioObjectPropertyScope scope, void *value, UInt32 size) {
+    AudioObjectPropertyAddress address = {selector, scope, kAudioObjectPropertyElementMain};
+    return !AudioObjectGetPropertyData(device, &address, 0, NULL, &size, value);
+}
+static AudioDeviceID conch_input_default(void) {
+    AudioDeviceID device = 0;
+    conch_device_value(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, &device, sizeof device);
+    return device;
+}
+static void conch_stream_end(ConchStream *stream) {
+    if (stream.proc) {
+        AudioDeviceStop(stream.device, stream.proc);
+        AudioDeviceDestroyIOProcID(stream.device, stream.proc);
+        stream.proc = NULL;
+    }
+    if (stream.tap) {
+        AudioHardwareDestroyAggregateDevice(stream.device);
+        if (@available(macOS 14.2, *)) AudioHardwareDestroyProcessTap(stream.tap);
+        stream.tap = 0;
     }
 }
-// Starts `engine` and returns the rate of its audio, or 0.
-static double conch_ears_run(AVAudioEngine *engine, NSMutableData *audio) {
-    AVAudioInputNode *input = engine.inputNode;
-    AVAudioFormat *format = [input outputFormatForBus:0];
-    if (format.sampleRate <= 0 || !format.channelCount) return 0;
-    [input removeTapOnBus:0];
-    // The replacement needs macOS 27.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    [input installTapOnBus:0 bufferSize:1024 format:format block:^(AVAudioPCMBuffer *buffer, AVAudioTime *when) {
-        (void)when;
-        if (!buffer.floatChannelData) return;
-        // With voice processing only the first channel is the cleaned voice.
-        const float *samples = buffer.floatChannelData[0];
-        NSUInteger stride = buffer.stride;
-        @synchronized(audio) {
-            // Nobody reads while the app is suspended, and old audio is of no use then.
-            if (audio.length > 4 * 1024 * 1024) audio.length = 0;
-            for (AVAudioFrameCount i = 0; i < buffer.frameLength; i++) [audio appendBytes:&samples[i * stride] length:sizeof(float)];
-        }
-    }];
-#pragma clang diagnostic pop
-    [engine prepare];
-    return [engine startAndReturnError:nil] ? format.sampleRate : 0;
-}
-// Returns the rate of the audio, or 0 when the microphone does not start.
-double conch_ears_start(const char *device) {
-    @autoreleasepool {
-        conch_ears_stop();
-        conch_ears_stale = false;
-        NSMutableData *audio = [NSMutableData new];
-        conch_ears_audio = audio;
-        AVAudioEngine *engine = [AVAudioEngine new];
-        @try {
-            AVAudioInputNode *input = engine.inputNode;
-            if (![input setVoiceProcessingEnabled:YES error:nil]) return 0;
-            if (@available(macOS 14.0, *)) {
-                AVAudioVoiceProcessingOtherAudioDuckingConfiguration ducking = {NO, AVAudioVoiceProcessingOtherAudioDuckingLevelMin};
-                input.voiceProcessingOtherAudioDuckingConfiguration = ducking;
+// Starts to keep the sound of the device, as `sides` channels. A microphone with more becomes one.
+static bool conch_stream_begin(ConchStream *stream, UInt32 sides) {
+    AudioStreamBasicDescription format = {0};
+    if (!conch_device_value(stream.device, kAudioDevicePropertyStreamFormat, kAudioObjectPropertyScopeInput, &format, sizeof format)) return false;
+    bool floats = format.mFormatID == kAudioFormatLinearPCM && (format.mFormatFlags & kAudioFormatFlagIsFloat) && format.mBitsPerChannel == 32;
+    if (!floats || format.mSampleRate <= 0) return false;
+    stream.rate = format.mSampleRate;
+    NSMutableArray<NSData *> *pieces = [NSMutableArray array];
+    stream.pieces = pieces;
+    AudioDeviceIOProcID proc = NULL;
+    dispatch_queue_t queue = dispatch_queue_create("app.conch.sound", DISPATCH_QUEUE_SERIAL);
+    OSStatus made = AudioDeviceCreateIOProcIDWithBlock(&proc, stream.device, queue, ^(const AudioTimeStamp *now, const AudioBufferList *input, const AudioTimeStamp *at, AudioBufferList *output, const AudioTimeStamp *until) {
+        (void)output;
+        (void)until;
+        if (!input || !input->mNumberBuffers) return;
+        UInt32 channels = 0;
+        for (UInt32 i = 0; i < input->mNumberBuffers; i++) channels += input->mBuffers[i].mNumberChannels;
+        const AudioBuffer *first = &input->mBuffers[0];
+        if (!channels || !first->mNumberChannels) return;
+        UInt32 frames = first->mDataByteSize / sizeof(float) / first->mNumberChannels;
+        const AudioTimeStamp *time = at && (at->mFlags & kAudioTimeStampHostTimeValid) ? at : now;
+        NSMutableData *piece = [NSMutableData dataWithLength:sizeof(double) + frames * sides * sizeof(float)];
+        *(double *)piece.mutableBytes = AudioConvertHostTimeToNanos(time->mHostTime) / 1e9;
+        float *samples = (float *)((char *)piece.mutableBytes + sizeof(double));
+        UInt32 channel = 0;
+        for (UInt32 i = 0; i < input->mNumberBuffers; i++) {
+            const AudioBuffer *buffer = &input->mBuffers[i];
+            const float *from = buffer->mData;
+            for (UInt32 c = 0; c < buffer->mNumberChannels; c++, channel++) {
+                if (!from || buffer->mDataByteSize < frames * buffer->mNumberChannels * sizeof(float)) continue;
+                // Two sides take the first two channels, and one channel goes to both of them.
+                if (sides == 2 && channel > 1) continue;
+                for (UInt32 f = 0; f < frames; f++) {
+                    float sample = from[f * buffer->mNumberChannels + c];
+                    if (sides == 1) samples[f] += sample / channels;
+                    else if (channels == 1) samples[f * 2] = samples[f * 2 + 1] = sample;
+                    else samples[f * 2 + channel] = sample;
+                }
             }
-            NSString *name = @(device);
-            AudioDeviceID chosen = name.length ? conch_input_named(name) : 0;
-            conch_ears_named = chosen != 0;
-            if (chosen) {
-                OSStatus set = AudioUnitSetProperty(input.audioUnit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 1, &chosen, sizeof(chosen));
-                if (set) return 0;
+        }
+        @synchronized(pieces) {
+            // Nobody reads while the app is suspended, and old sound is of no use then.
+            if (pieces.count > 1000) [pieces removeAllObjects];
+            [pieces addObject:piece];
+        }
+    });
+    if (made || !proc) return false;
+    stream.proc = proc;
+    return !AudioDeviceStart(stream.device, proc);
+}
+// Opens the microphone with this name, or the one of macOS for an empty name. NULL when it does
+// not start.
+void *conch_stream_microphone(const char *name, double *rate) {
+    @autoreleasepool {
+        ConchStream *stream = [ConchStream new];
+        AudioDeviceID chosen = name[0] ? conch_input_named(@(name)) : 0;
+        stream.follows = !chosen;
+        stream.device = chosen ?: conch_input_default();
+        if (!stream.device || !conch_stream_begin(stream, 1)) {
+            conch_stream_end(stream);
+            return NULL;
+        }
+        *rate = stream.rate;
+        return (void *)CFBridgingRetain(stream);
+    }
+}
+// Opens what all apps play together, Conch too. It only listens: the sound goes on to the speakers
+// as it is. macOS asks the user for access the first time.
+void *conch_stream_mac(double *rate) {
+    if (@available(macOS 14.4, *)) {
+        @autoreleasepool {
+            CATapDescription *all = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
+            all.name = @"Conch";
+            all.privateTap = YES;
+            all.muteBehavior = CATapUnmuted;
+            ConchStream *stream = [ConchStream new];
+            AudioObjectID tap = 0;
+            if (AudioHardwareCreateProcessTap(all, &tap) || !tap) return NULL;
+            stream.tap = tap;
+            AudioDeviceID device = 0;
+            NSDictionary *reader = @{
+                @kAudioAggregateDeviceNameKey: @"Conch",
+                @kAudioAggregateDeviceUIDKey: [@"app.conch.sound." stringByAppendingString:NSUUID.UUID.UUIDString],
+                @kAudioAggregateDeviceIsPrivateKey: @YES,
+                @kAudioAggregateDeviceTapAutoStartKey: @NO,
+                @kAudioAggregateDeviceTapListKey: @[@{@kAudioSubTapUIDKey: all.UUID.UUIDString, @kAudioSubTapDriftCompensationKey: @YES}],
+            };
+            OSStatus made = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)reader, &device);
+            stream.device = device;
+            if (made || !device) {
+                AudioHardwareDestroyProcessTap(tap);
+                return NULL;
             }
-            conch_ears_observer = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification object:engine queue:nil usingBlock:^(NSNotification *note) {
-                (void)note;
-                conch_ears_stale = true;
-            }];
-            conch_ears = engine;
-            return conch_ears_run(engine, audio);
-        } @catch (NSException *exception) {
-            return 0;
+            if (!conch_stream_begin(stream, 2)) {
+                conch_stream_end(stream);
+                return NULL;
+            }
+            *rate = stream.rate;
+            return (void *)CFBridgingRetain(stream);
         }
     }
+    return NULL;
 }
-// Goes on after a change of the sound devices and returns the rate, or 0 when the microphone has
-// to be opened again. The choice of another microphone than the one of macOS is such a change
-// itself: it stops the engine once, right after the start, and a new engine would stop the same way.
-double conch_ears_resume(void) {
+// Copies the next piece, up to `most` samples, and the time in seconds when it began.
+size_t conch_stream_read(void *handle, float *samples, size_t most, double *at) {
     @autoreleasepool {
-        conch_ears_stale = false;
-        if (!conch_ears || !conch_ears_named) return 0;
-        @try {
-            if (conch_ears.running) return [conch_ears.inputNode outputFormatForBus:0].sampleRate;
-            return conch_ears_run(conch_ears, conch_ears_audio);
-        } @catch (NSException *exception) {
-            return 0;
+        ConchStream *stream = (__bridge ConchStream *)handle;
+        NSData *piece;
+        @synchronized(stream.pieces) {
+            piece = stream.pieces.firstObject;
+            if (piece) [stream.pieces removeObjectAtIndex:0];
         }
+        if (!piece) return 0;
+        *at = *(const double *)piece.bytes;
+        size_t count = MIN(most, (piece.length - sizeof(double)) / sizeof(float));
+        memcpy(samples, (const char *)piece.bytes + sizeof(double), count * sizeof(float));
+        return count;
     }
 }
-// Takes the sound of the Mac out of the microphone, or lets it through, which costs far less.
-void conch_ears_clean(bool on) {
+// Whether the device is gone, has another rate, or is no longer the microphone of macOS.
+bool conch_stream_changed(void *handle) {
     @autoreleasepool {
-        @try {
-            AVAudioInputNode *input = conch_ears.inputNode;
-            if (input && input.voiceProcessingBypassed == on) input.voiceProcessingBypassed = !on;
-        } @catch (NSException *exception) {
-        }
+        ConchStream *stream = (__bridge ConchStream *)handle;
+        UInt32 alive = 0;
+        AudioStreamBasicDescription format = {0};
+        if (!conch_device_value(stream.device, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, &alive, sizeof alive) || !alive) return true;
+        if (!conch_device_value(stream.device, kAudioDevicePropertyStreamFormat, kAudioObjectPropertyScopeInput, &format, sizeof format)) return true;
+        return format.mSampleRate != stream.rate || (stream.follows && conch_input_default() != stream.device);
     }
 }
-// Whether the sound devices changed. The engine can stop a moment after it said so.
-bool conch_ears_changed(void) { return conch_ears_stale || (conch_ears && !conch_ears.running); }
-size_t conch_ears_read(float *samples, size_t most) {
-    NSMutableData *audio = conch_ears_audio;
-    @synchronized(audio) {
-        size_t bytes = MIN(audio.length, most * sizeof(float));
-        if (!bytes) return 0;
-        memcpy(samples, audio.bytes, bytes);
-        [audio replaceBytesInRange:NSMakeRange(0, bytes) withBytes:NULL length:0];
-        return bytes / sizeof(float);
+void conch_stream_close(void *handle) {
+    @autoreleasepool { conch_stream_end((ConchStream *)CFBridgingRelease(handle)); }
+}
+// Whether Conch may hear what the Mac plays: 1 when it may, 0 when not, -1 when the user was not
+// asked yet, and -2 when macOS does not tell or cannot do it. macOS has no public call for this.
+int conch_sound_access(void) {
+    if (@available(macOS 14.4, *)) {
+        static int (*preflight)(CFStringRef, CFDictionaryRef);
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            void *library = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_LAZY);
+            if (library) preflight = dlsym(library, "TCCAccessPreflight");
+        });
+        if (!preflight) return -2;
+        int access = preflight(CFSTR("kTCCServiceAudioCapture"), NULL);
+        return access == 0 ? 1 : access == 1 ? 0 : -1;
     }
+    return -2;
+}
+void conch_open_sound_settings(void) {
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"]];
 }
 
 // Drawings, notes, and answers on the screen.

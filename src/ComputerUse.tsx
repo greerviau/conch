@@ -115,7 +115,10 @@ export function ComputerUsePage({
     return () => window.removeEventListener("focus", focused);
   }, [check]);
   // System Settings tells nobody when a switch there changes.
-  const waiting = !!needs?.driver && !(needs.accessibility && needs.screen);
+  const [soundAsked, setSoundAsked] = useState(false);
+  const waiting =
+    (!!needs?.driver && !(needs.accessibility && needs.screen)) ||
+    (soundAsked && needs?.sound !== "allowed");
   useEffect(() => {
     if (!waiting) return;
     const timer = window.setInterval(() => void check(), RECHECK);
@@ -168,6 +171,10 @@ export function ComputerUsePage({
             enabled={enabled}
             ready={ready}
             busy={busy}
+            onSound={() => {
+              setSoundAsked(true);
+              void command("computer_sound");
+            }}
             onEnable={() => void enable(true)}
           />
         )}
@@ -214,6 +221,7 @@ function Setup({
   enabled,
   ready,
   busy,
+  onSound,
   onEnable,
 }: {
   view: View;
@@ -230,6 +238,8 @@ function Setup({
   enabled: boolean;
   ready: boolean;
   busy: boolean;
+  /** Asks for access to what the Mac plays. */
+  onSound: () => void;
   onEnable: () => void;
 }) {
   const [percent, setPercent] = useState<number>();
@@ -357,6 +367,20 @@ function Setup({
         <Row title="Screen Recording">
           {access(needs?.screen, "Screen Recording")}
         </Row>
+        {needs && needs.sound !== "unknown" && (
+          <Row
+            title="System audio"
+            note="Optional. Conch hears you over a video when the mic stays open. It listens only while something plays and keeps nothing."
+          >
+            {needs.sound === "allowed" ? (
+              <Done>Allowed</Done>
+            ) : (
+              <button aria-label="Allow System audio" onClick={onSound}>
+                Allow
+              </button>
+            )}
+          </Row>
+        )}
       </Group>
       {!enabled && (
         <div className="actions setup-end">

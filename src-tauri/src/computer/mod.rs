@@ -10,6 +10,7 @@ pub mod codex;
 pub mod desktop;
 pub mod driver;
 pub mod ears;
+mod echo;
 #[cfg(test)]
 mod fake;
 pub mod hand;
@@ -931,7 +932,9 @@ pub struct Needs {
     pub screen: bool,
     /// Whether the assistant that the user chose can work.
     pub assistant: bool,
-    /// Why it cannot.
+    /// Whether Conch may hear what the Mac plays. Nothing needs it but an open microphone.
+    pub sound: ears::Access,
+    /// Why the assistant cannot work.
     pub problem: String,
 }
 /// Why the Hermes server at `address` cannot do the work. The key goes only to the address that
@@ -968,6 +971,7 @@ impl Needs {
             accessibility,
             screen,
             assistant: problem.is_none(),
+            sound: ears::access(),
             problem: problem.unwrap_or_default(),
         }
     }
@@ -1032,6 +1036,11 @@ pub async fn computer_driver(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn computer_grant() -> Result<(), String> {
     driver::grant()
+}
+/// Asks for access to what the Mac plays, or opens its place in System Settings.
+#[tauri::command]
+pub fn computer_sound() {
+    ears::ask();
 }
 /// Turns computer use on or off.
 #[tauri::command]
@@ -1552,6 +1561,7 @@ mod tests {
             accessibility: false,
             screen: false,
             assistant: false,
+            sound: ears::Access::Denied,
             problem: "Install Claude Code first".into(),
         };
         let mut named = vec![];
