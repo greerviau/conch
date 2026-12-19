@@ -2,7 +2,7 @@
 
 ## Sub-features
 
-Setup (the assistant and its model, your context, Cua Driver, its two permissions, the switch), Controls (the widget shortcut, Keep mic open, while you speak, Jev, wake words and their files, pointing, spoken answers, the widget's position, Clear answers), Permissions (access for all apps and rules for one), and the widget.
+Setup (the assistant and its model, your context, Cua Driver, its two permissions, the switch), Controls (the widget shortcut, Keep mic open, while you speak, Jev, wake words and their files, the size of answers, pointing, spoken answers, the widget's position, Clear answers), Permissions (access for all apps and rules for one), and the widget.
 
 ## How to reach it
 

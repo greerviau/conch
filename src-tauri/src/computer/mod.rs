@@ -97,6 +97,16 @@ pub enum Answers {
     Widget,
 }
 
+/// How large the answers on the screen are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerSize {
+    #[default]
+    Small,
+    Medium,
+    Large,
+}
+
 /// What Conch listens for as a wake word. Only one of the two runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -140,6 +150,7 @@ pub struct ComputerUse {
     pub judge: bool,
     pub early: Early,
     pub answers: Answers,
+    pub answer_size: AnswerSize,
     /// Whether an answer can draw on the screen.
     pub draw: bool,
     /// Whether answers are spoken too.
@@ -186,6 +197,7 @@ impl Default for ComputerUse {
             judge: false,
             early: Early::default(),
             answers: Answers::default(),
+            answer_size: AnswerSize::default(),
             draw: true,
             speak: false,
             voice: speech::VOICES[0].id.into(),
@@ -213,6 +225,10 @@ impl ComputerUse {
             careful: self.careful,
             apps: self.apps.clone(),
         }
+    }
+    /// The size of an answer on the screen, or nothing when answers are in the widget.
+    pub fn answer_size(&self) -> Option<AnswerSize> {
+        (self.answers == Answers::Screen).then_some(self.answer_size)
     }
     /// What happens while the user still speaks. Conch cannot stop Hermes from using its own
     /// tools, so Hermes gets only whole requests.
@@ -788,8 +804,8 @@ pub fn setup(app: &AppHandle) {
             }),
             answer: Box::new(move |window, text, go| {
                 let state = answered.state::<AppState>();
-                let answers = state.inner.locked().settings.computer_use.answers;
-                marks::answer(&answered, window, text, answers == Answers::Screen, go)
+                let size = state.inner.locked().settings.computer_use.answer_size();
+                marks::answer(&answered, window, text, size, go)
             }),
             own: Box::new(move |own| own_widget(&owned, own)),
             memory: Box::new(move || {
@@ -1608,6 +1624,16 @@ mod tests {
                 "nothing"
             ]
         );
+    }
+    #[test]
+    fn answers_are_small_until_the_user_chooses_another_size() {
+        let read = |text: &str| serde_json::from_str::<ComputerUse>(text).unwrap();
+        assert_eq!(read("{}").answer_size(), Some(AnswerSize::Small));
+        let chosen = read(r#"{"answer_size": "large"}"#);
+        assert_eq!(chosen.answer_size(), Some(AnswerSize::Large));
+        // In the widget, they have the size of its other words.
+        let widget = read(r#"{"answer_size": "large", "answers": "widget"}"#);
+        assert_eq!(widget.answer_size(), None);
     }
     #[test]
     fn settings_drop_an_unknown_model_and_a_rule_without_a_name() {

@@ -34,6 +34,7 @@
 - Position: where the widget opens: a corner, the middle of an edge, or the center of the screen. Bottom right by default.
 - Show answers: where an answer appears: on the screen, at the bottom of the window that it is about, or in the widget. On the screen by default.
 - Quick actions: the choice, on by default, that lets actions in a row skip Cua Driver's wait after each one. Conch waits once, before it reads the screen again.
+- Answer size: how large an answer on the screen is: Small, Medium, or Large. Small by default.
 - Clear answers: the choice of how long an answer stays, 30 seconds by default.
 - Hermes: an agent server that the user runs, which Computer use can use as its assistant. It keeps tools of its own, which run on its server and pass none of Conch's checks. Conch reads its key from `HERMES_API_KEY` and never saves it.
 - Keep mic open: the choice, off by default, that leaves the microphone on after a request until the user clicks the stop button, closes the widget, or says so. What it hears without a wake word is Overheard.

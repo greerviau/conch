@@ -66,6 +66,7 @@ const saved: ComputerUse = {
   judge: false,
   early: "prepare",
   answers: "screen",
+  answer_size: "small",
   draw: true,
   speak: false,
   voice: "F1",
@@ -453,6 +454,8 @@ it("turns each way to listen and to answer on and off", async () => {
   const answers = screen.getByRole("group", { name: "Show answers" });
   fireEvent.click(within(answers).getByText("In the widget"));
   expect(changed).toHaveBeenLastCalledWith({ answers: "widget" });
+  // The widget has a size of its own.
+  expect(screen.queryByRole("group", { name: "Answer size" })).toBeNull();
   choose("While you speak", "act");
   expect(changed).toHaveBeenLastCalledWith({ early: "act" });
   expect(screen.getByText(/as you talk/)).toBeTruthy();
@@ -561,8 +564,9 @@ it("opens the widget at one of nine places", async () => {
 it("shows the widget small or full", async () => {
   await open();
   fireEvent.click(button("Controls"));
+  const sizes = within(screen.getByRole("group", { name: "Size" }));
   const pressed = (name: string) =>
-    button(name).getAttribute("aria-pressed") === "true";
+    sizes.getByRole("button", { name }).getAttribute("aria-pressed") === "true";
   expect([pressed("Small"), pressed("Full")]).toEqual([true, false]);
   fireEvent.click(button("Full"));
   expect(changed).toHaveBeenLastCalledWith({ size: "full" });
@@ -591,6 +595,21 @@ it("says that a wake word file is missing while it should listen for one", async
   expect(missing()).toBeTruthy();
   choose("Wake with", "phrase");
   expect(missing()).toBeNull();
+});
+it("offers three sizes for the answers on the screen", async () => {
+  await open();
+  fireEvent.click(button("Controls"));
+  const sizes = within(screen.getByRole("group", { name: "Answer size" }));
+  const chosen = () => sizes.getByRole("button", { pressed: true }).textContent;
+  expect(sizes.getAllByRole("button").map((it) => it.textContent)).toEqual([
+    "Small",
+    "Medium",
+    "Large",
+  ]);
+  expect(chosen()).toBe("Small");
+  fireEvent.click(sizes.getByText("Large"));
+  expect(changed).toHaveBeenLastCalledWith({ answer_size: "large" });
+  expect(chosen()).toBe("Large");
 });
 it("keeps an answer in the widget for a while or until the next one", async () => {
   await open();

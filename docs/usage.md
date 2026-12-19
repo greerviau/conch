@@ -267,7 +267,7 @@ Quick actions, on by default, lets actions in a row follow each other without a 
 
 Size under Controls chooses between two:
 
-- Small, the default, is one line that says what goes on. It grows for an answer and for a question, and becomes one line again. Point at it for the close button. Drag it by any part but its buttons, also by the empty field, which a click without a move opens for typing.
+- Small, the default, is one line that says what goes on. It grows for an answer and for a question, and becomes one line again. Point at it for the close button. Drag it by the shell, where the pointer becomes a hand, or by any part but its buttons, also by the empty field, which a click without a move opens for typing.
 - Full also lists each step and shows your words while you speak, in gray.
 
 Hide in full screen, on by default, takes the widget off the screen while an app or a video fills it. The shortcut and the wake word still work there and bring the small widget, which leaves again when Conch is done. The answer shows on the screen without it. A question always brings it back.
@@ -329,6 +329,8 @@ Show answers decides where an answer appears:
 
 - On the screen, the default: a short answer shows at the bottom of the window that it is about, like a subtitle. An answer of more than 240 characters, a failure, and a question show in the widget.
 - In the widget: every answer shows there.
+
+Answer size makes the answers on the screen Small, the default, Medium, or Large. An answer that has no room in its window at that size shows at the bottom of the screen. The notes beside drawings keep their size.
 
 With Draw on the screen, Conch also draws on what it talks about and writes a note beside it, where there is room. It draws a loop around a button or a field, and in a picture, a chart, or a map it draws outlines of any shape and arrows by hand. Conch brings a covered window to the front to draw on it.
 

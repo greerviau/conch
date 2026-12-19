@@ -15,6 +15,9 @@
   --warn: #7d5208;
   --danger: #a03331;
   --danger-soft: #f8eae8;
+  --danger-hover: #f0d5d2;
+  /* Under the pointer on a control without a fill or a border. */
+  --hover: #e2e8e4;
   --gap: 24px;
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
   color-scheme: light dark;
@@ -44,6 +47,8 @@
     --warn: #e3c87b;
     --danger: #ff9993;
     --danger-soft: #392624;
+    --danger-hover: #4d312e;
+    --hover: #35413c;
   }
 }
 * {
@@ -128,7 +133,10 @@ button {
 button svg {
   flex: none;
 }
-button:hover:not(:disabled) {
+/* In the widget, macOS says what the pointer is over. WebKit hears nothing of the pointer while
+   Conch is in back, and :hover keeps the place of the last click. */
+:where(html:not(.widget-surface)) button:hover:not(:disabled),
+button[data-hover]:not(:disabled) {
   background: var(--soft);
 }
 button:disabled {
@@ -146,7 +154,8 @@ button.primary:not(:disabled) {
   border-color: transparent;
   color: var(--accent-ink);
 }
-button.primary:hover:not(:disabled) {
+:where(html:not(.widget-surface)) button.primary:hover:not(:disabled),
+button.primary[data-hover]:not(:disabled) {
   filter: brightness(1.09);
 }
 button.ghost,
@@ -155,7 +164,7 @@ button.icon {
   border-color: transparent;
 }
 button.ghost:hover:not(:disabled),
-button.icon:hover:not(:disabled) {
+:where(html:not(.widget-surface)) button.icon:hover:not(:disabled) {
   background: var(--soft);
 }
 button.danger,
@@ -183,7 +192,8 @@ button.link {
   padding: 0;
   color: var(--accent);
 }
-button.link:hover:not(:disabled) {
+:where(html:not(.widget-surface)) button.link:hover:not(:disabled),
+button.link[data-hover]:not(:disabled) {
   background: none;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -1500,10 +1510,10 @@ html.widget-surface body {
 .small > .icon {
   position: absolute;
   z-index: 1;
-  top: -11px;
-  right: -11px;
-  width: 26px;
-  min-height: 26px;
+  top: -12px;
+  right: -12px;
+  width: 24px;
+  min-height: 24px;
   background: var(--surface);
   border-color: var(--edge);
   border-radius: 50%;
@@ -1527,11 +1537,19 @@ html.widget-surface body {
   cursor: default;
 }
 .shell {
+  position: relative;
   flex: none;
   width: 24px;
   height: 24px;
   background: var(--shell);
   mask: url("/logo.svg") center / contain no-repeat;
+  cursor: grab;
+}
+/* The shell can be grabbed a little outside of its drawing too. */
+.shell::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
 }
 .widget header h1 {
   font-size: 15px;
@@ -1688,6 +1706,7 @@ html.widget-surface body {
   color: var(--muted);
   font-size: 16px;
   white-space: nowrap;
+  cursor: text;
 }
 form:has(.waves.on) .hint {
   right: 90px;
@@ -1746,6 +1765,11 @@ form:has(.waves.on) .hint {
 .widget .control {
   position: relative;
   background: none;
+  transition: background-color 120ms ease-out;
+}
+.widget .control[data-hover],
+.small > .icon[data-hover] {
+  background: var(--hover);
 }
 .control span {
   position: absolute;
@@ -1758,7 +1782,8 @@ form:has(.waves.on) .hint {
   transform: scale(0.4);
   transition:
     opacity 180ms ease-out,
-    transform 220ms ease-out;
+    transform 220ms ease-out,
+    background-color 120ms ease-out;
 }
 .control .shown {
   opacity: 1;
@@ -1770,6 +1795,9 @@ form:has(.waves.on) .hint {
 .control .stop {
   background: var(--danger-soft);
   color: var(--danger);
+}
+.control[data-hover] .stop {
+  background: var(--danger-hover);
 }
 /* They come out of the place that the microphone leaves. */
 .waves {
@@ -1823,6 +1851,7 @@ form:has(.waves.on) .hint {
   .spinner {
     animation: none;
   }
+  .widget .control,
   .control span,
   .waves {
     transition: none;

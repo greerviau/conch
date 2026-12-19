@@ -147,34 +147,83 @@ static void conch_widget_place(NSWindow *panel, NSRect frame, NSScreen *screen) 
     frame.origin.y = MAX(NSMinY(area), MIN(NSMinY(frame), NSMaxY(area) - NSHeight(frame)));
     [panel setFrame:frame display:YES];
 }
-// Whether the pointer is over the widget, for its page. WebKit follows the pointer only while
-// Conch is the app in front, and afterwards keeps the place where it was.
+// Lets Conch set the pointer's shape over the widget while another app is in front. macOS
+// ignores `set` of an app in back otherwise. Without the private call, the shape stays an arrow.
+static void conch_cursor_in_back(void) {
+    int (*connection)(void) = dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
+    int (*allow)(int, int, CFStringRef, CFTypeRef) = dlsym(RTLD_DEFAULT, "CGSSetConnectionProperty");
+    if (connection && allow) allow(connection(), connection(), CFSTR("SetsCursorInBackground"), kCFBooleanTrue);
+}
+// Where the pointer is over the widget, for its page, and the shape that it has there. WebKit
+// follows the pointer only while Conch is the app in front, and afterwards keeps the place where
+// it was.
 @interface ConchHover : NSObject
 @property(nonatomic, weak) NSView *page;
 @property(nonatomic) BOOL near;
+// Whether the pointer moves the widget.
+@property(nonatomic) BOOL dragging;
+// The shape that Conch set last, or nothing while the pointer is elsewhere.
+@property(nonatomic) NSCursor *shape;
+// Whether the page has not answered yet, and whether the pointer moved meanwhile.
+@property(nonatomic) BOOL asking, again;
 @end
 @implementation ConchHover
-- (void)run:(NSString *)script {
-    ((void (*)(id, SEL, NSString *, id))objc_msgSend)(self.page, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), script, nil);
+- (void)run:(NSString *)script then:(void (^)(id found, NSError *error))then {
+    ((void (*)(id, SEL, NSString *, id))objc_msgSend)(self.page, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), script, then);
 }
-- (void)tell:(BOOL)near {
-    if (near == self.near) return;
-    self.near = near;
-    [self run:[NSString stringWithFormat:@"window.dispatchEvent(new CustomEvent('conch-near', {detail: %@}))", near ? @"true" : @"false"]];
+- (void)show:(NSCursor *)shape {
+    // The app below may have set its own shape by now, so an arrow stays as it is.
+    if (shape || (self.shape && self.shape != NSCursor.arrowCursor)) [shape ?: NSCursor.arrowCursor set];
+    self.shape = shape;
+}
+// Tells the page where the pointer is now and shows the shape that its styles want there.
+- (void)look {
+    self.near = YES;
+    if (self.asking) {
+        self.again = YES;
+        return;
+    }
+    NSPoint at = [self.page convertPoint:self.page.window.mouseLocationOutsideOfEventStream fromView:nil];
+    if (!self.page.isFlipped) at.y = NSHeight(self.page.bounds) - at.y;
+    self.asking = YES;
+    NSString *script = [NSString stringWithFormat:@"(() => { const at = [%f, %f]; window.dispatchEvent(new CustomEvent('conch-near', {detail: at})); const under = document.elementFromPoint(...at); return under ? getComputedStyle(under).cursor : ''; })()", at.x, at.y];
+    [self run:script then:^(id found, NSError *error) {
+        (void)error;
+        self.asking = NO;
+        bool again = self.again;
+        self.again = NO;
+        if (!self.near || self.dragging) return;
+        NSDictionary<NSString *, NSCursor *> *shapes = @{@"grab": NSCursor.openHandCursor, @"pointer": NSCursor.pointingHandCursor, @"text": NSCursor.IBeamCursor};
+        [self show:([found isKindOfClass:NSString.class] ? shapes[found] : nil) ?: NSCursor.arrowCursor];
+        if (again) [self look];
+    }];
 }
 // Only a move of the pointer counts, not a widget that appears under it.
 - (void)forget {
-    self.near = YES;
-    [self tell:NO];
+    self.near = NO;
+    [self run:@"window.dispatchEvent(new CustomEvent('conch-near', {detail: null}))" then:nil];
+    if (!self.dragging) [self show:nil];
+}
+- (void)drag {
+    self.dragging = YES;
+    [self show:NSCursor.closedHandCursor];
+}
+- (void)drop {
+    self.dragging = NO;
+    if (self.near) [self look];
+    else [self show:nil];
 }
 - (void)mouseEntered:(NSEvent *)event {
-    [self tell:YES];
+    (void)event;
+    [self look];
 }
 - (void)mouseMoved:(NSEvent *)event {
-    [self tell:YES];
+    (void)event;
+    [self look];
 }
 - (void)mouseExited:(NSEvent *)event {
-    [self tell:NO];
+    (void)event;
+    [self forget];
 }
 @end
 static ConchHover *conch_hover;
@@ -199,6 +248,7 @@ void conch_widget_setup(void *window) {
     panel.animationBehavior = NSWindowAnimationBehaviorNone;
     // The page draws the shape, because its close button lies on the corner.
     [conch_web_view(panel.contentView) setValue:@NO forKey:@"drawsBackground"];
+    conch_cursor_in_back();
     conch_hover = [ConchHover new];
     conch_hover.page = conch_web_view(panel.contentView);
     NSTrackingAreaOptions follow = NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect;
@@ -309,16 +359,22 @@ void conch_widget_drag(void *window) {
     static NSTimer *dragging;
     NSWindow *panel = (__bridge NSWindow *)window;
     [dragging invalidate];
-    if (!(NSEvent.pressedMouseButtons & 1)) return;
+    if (!(NSEvent.pressedMouseButtons & 1)) {
+        if (conch_hover.dragging) [conch_hover drop];
+        return;
+    }
     NSPoint from = NSEvent.mouseLocation, origin = panel.frame.origin;
     __weak NSWindow *weak = panel;
     __block bool went = false;
+    // A press on the shell grabs it. Elsewhere it can also be a click, until the widget moves.
+    if (conch_hover.shape == NSCursor.openHandCursor) [conch_hover drag];
     dragging = [NSTimer timerWithTimeInterval:1.0 / 120 repeats:YES block:^(NSTimer *timer) {
         NSWindow *moved = weak;
         if (!moved || !moved.isVisible || !(NSEvent.pressedMouseButtons & 1)) {
             [timer invalidate];
             // The button can go up outside, where the page sees no click.
-            if (went) [conch_hover run:@"window.dispatchEvent(new CustomEvent('conch-dragged'))"];
+            if (went) [conch_hover run:@"window.dispatchEvent(new CustomEvent('conch-dragged'))" then:nil];
+            [conch_hover drop];
             return;
         }
         NSPoint at = NSEvent.mouseLocation;
@@ -332,6 +388,8 @@ void conch_widget_drag(void *window) {
         NSPoint before = moved.frame.origin;
         conch_widget_place(moved, frame, screen);
         went = went || !NSEqualPoints(before, moved.frame.origin);
+        // WebKit shows the shape of what was pressed.
+        if (went || conch_hover.dragging) [conch_hover drag];
     }];
     // The common modes go on while AppKit tracks the press.
     [NSRunLoop.mainRunLoop addTimer:dragging forMode:NSRunLoopCommonModes];
@@ -349,6 +407,8 @@ void conch_widget_fit(void *window, double width, double height) {
     [panel invalidateShadow];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         [panel invalidateShadow];
+        // Something else can lie under the pointer now.
+        if (conch_hover.near) [conch_hover look];
     });
 }
 
@@ -748,33 +808,41 @@ static id conch_touch_monitor;
 static _Atomic uint64_t conch_touch_count;
 // How often the user clicked or scrolled in another app while something was on the screen.
 uint64_t conch_touches(void) { return conch_touch_count; }
-static const CGFloat conch_card_across = 12, conch_card_down = 8;
-static NSAttributedString *conch_card_text(const char *text, bool answer) {
+// How much larger than a small answer, which has words of 17 points, a card is. `answer` is the
+// size of the words of an answer, or 0 for a note.
+static CGFloat conch_card_scale(double answer) { return answer > 0 ? answer / 17 : 1; }
+static NSSize conch_card_space(double answer) {
+    CGFloat scale = conch_card_scale(answer);
+    return NSMakeSize(round(12 * scale), round(8 * scale));
+}
+static NSAttributedString *conch_card_text(const char *text, double answer) {
     NSMutableParagraphStyle *lines = [NSMutableParagraphStyle new];
     lines.lineHeightMultiple = 1.1;
-    lines.alignment = answer ? NSTextAlignmentCenter : NSTextAlignmentLeft;
+    lines.alignment = answer > 0 ? NSTextAlignmentCenter : NSTextAlignmentLeft;
     return [[NSAttributedString alloc] initWithString:@(text) ?: @"" attributes:@{
-        NSFontAttributeName: [NSFont systemFontOfSize:answer ? 17 : 15],
+        NSFontAttributeName: [NSFont systemFontOfSize:answer > 0 ? answer : 15],
         NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:0.925 green:0.945 blue:0.929 alpha:1],
         NSParagraphStyleAttributeName: lines,
     }];
 }
-void conch_sheet_size(const char *text, double widest, bool answer, double *size) {
+void conch_sheet_size(const char *text, double widest, double answer, double *size) {
     @autoreleasepool {
-        NSSize room = NSMakeSize(MAX(widest - 2 * conch_card_across, 40), CGFLOAT_MAX);
+        NSSize space = conch_card_space(answer);
+        NSSize room = NSMakeSize(MAX(widest - 2 * space.width, 40), CGFLOAT_MAX);
         NSSize found = [conch_card_text(text, answer) boundingRectWithSize:room options:NSStringDrawingUsesLineFragmentOrigin].size;
-        size[0] = ceil(found.width) + 2 * conch_card_across;
-        size[1] = ceil(found.height) + 2 * conch_card_down;
+        size[0] = ceil(found.width) + 2 * space.width;
+        size[1] = ceil(found.height) + 2 * space.height;
     }
 }
 @interface ConchCard : NSView
 @property NSAttributedString *text;
+@property NSSize space;
 @end
 @implementation ConchCard
 - (BOOL)isFlipped { return YES; }
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
-    [self.text drawWithRect:NSInsetRect(self.bounds, conch_card_across, conch_card_down) options:NSStringDrawingUsesLineFragmentOrigin];
+    [self.text drawWithRect:NSInsetRect(self.bounds, self.space.width, self.space.height) options:NSStringDrawingUsesLineFragmentOrigin];
 }
 @end
 static CAShapeLayer *conch_ink(CGPathRef path, CGFloat width, NSColor *color, double start, double length) {
@@ -808,7 +876,7 @@ void conch_sheet_remove(uint64_t number) {
 }
 // Draws `lines` lines, whose points follow each other in `points`, and a card with `text` unless
 // its frame is empty. Places count from the top left of the main display.
-void conch_sheet_draw(uint64_t number, const double *points, const int *counts, int lines, const double *card, const char *text, bool answer) {
+void conch_sheet_draw(uint64_t number, const double *points, const int *counts, int lines, const double *card, const char *text, double answer) {
     if (!conch_sheets) conch_sheets = [NSMutableDictionary new];
     if (!conch_touch_monitor) {
         conch_touch_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskScrollWheel | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown handler:^(NSEvent *event) {
@@ -862,19 +930,20 @@ void conch_sheet_draw(uint64_t number, const double *points, const int *counts, 
         NSRect place = NSOffsetRect(words, -NSMinX(frame), -NSMinY(frame));
         CALayer *back = [CALayer layer];
         back.frame = place;
-        back.backgroundColor = [NSColor colorWithSRGBRed:0.11 green:0.133 blue:0.125 alpha:answer ? 0.92 : 1].CGColor;
+        back.backgroundColor = [NSColor colorWithSRGBRed:0.11 green:0.133 blue:0.125 alpha:answer > 0 ? 0.92 : 1].CGColor;
         back.borderColor = [NSColor colorWithSRGBRed:0.925 green:0.945 blue:0.929 alpha:0.13].CGColor;
         back.borderWidth = 1;
-        back.cornerRadius = 10;
+        back.cornerRadius = 10 * conch_card_scale(answer);
         back.shadowOpacity = 0.35;
         back.shadowRadius = 8;
         back.shadowOffset = CGSizeMake(0, -4);
         [content.layer addSublayer:back];
         ConchCard *note = [[ConchCard alloc] initWithFrame:place];
         note.text = conch_card_text(text, answer);
+        note.space = conch_card_space(answer);
         [content addSubview:note];
     }
-    if (answer) objc_setAssociatedObject(panel, &conch_sheet_answer, @YES, OBJC_ASSOCIATION_RETAIN);
+    if (answer > 0) objc_setAssociatedObject(panel, &conch_sheet_answer, @YES, OBJC_ASSOCIATION_RETAIN);
     conch_sheets[@(number)] = panel;
     conch_fade(panel, true);
 }

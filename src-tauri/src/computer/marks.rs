@@ -2,6 +2,7 @@
 //! answers. Clicks go through all of it.
 
 use super::{
+    AnswerSize,
     agent::{Answer, Mark},
     desktop::Window,
     ink::{self, Point},
@@ -17,7 +18,7 @@ use tauri::{AppHandle, Manager};
 const MOST: usize = 8;
 /// The longest answer that goes on the screen, in characters. The widget shows a longer one.
 const LONGEST: usize = 240;
-/// The widest note and the widest answer, in points.
+/// The widest note and the widest small answer, in points.
 const NOTE: f64 = 260.0;
 const ANSWER: f64 = 640.0;
 /// How far a note stays from the edge of its window.
@@ -28,13 +29,27 @@ const EDGE: f64 = 16.0;
 const READ: Duration = Duration::from_millis(50);
 const GLANCE: Duration = Duration::from_secs(2);
 
+impl AnswerSize {
+    /// The size of the words, in points.
+    fn font(self) -> f64 {
+        match self {
+            Self::Small => 17.0,
+            Self::Medium => 22.0,
+            Self::Large => 28.0,
+        }
+    }
+    /// The widest answer. It grows with the words, so that the lines stay as long.
+    fn widest(self) -> f64 {
+        ANSWER * self.font() / Self::Small.font()
+    }
+}
 /// Words on the screen.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Card {
     frame: Frame,
     text: String,
-    /// Whether it is an answer, which looks like a subtitle, instead of a note.
-    answer: bool,
+    /// The size of an answer, which looks like a subtitle, or nothing for a note.
+    answer: Option<AnswerSize>,
 }
 /// One thing on the screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,11 +71,14 @@ impl Sheet {
     }
     /// Whether it goes when the user clicked or scrolled.
     fn gives_way(&self, now: Instant) -> bool {
-        self.card.as_ref().filter(|c| c.answer).is_none_or(|card| {
-            let letters = u32::try_from(card.text.chars().count()).unwrap_or(u32::MAX);
-            let read = READ.saturating_mul(letters).max(GLANCE);
-            now.saturating_duration_since(self.since) >= read
-        })
+        self.card
+            .as_ref()
+            .filter(|c| c.answer.is_some())
+            .is_none_or(|card| {
+                let letters = u32::try_from(card.text.chars().count()).unwrap_or(u32::MAX);
+                let read = READ.saturating_mul(letters).max(GLANCE);
+                now.saturating_duration_since(self.since) >= read
+            })
     }
 }
 
@@ -116,7 +134,12 @@ impl Shown {
             return false;
         }
         if answer {
-            self.remove(|sheet| sheet.card.as_ref().is_some_and(|card| card.answer));
+            self.remove(|sheet| {
+                sheet
+                    .card
+                    .as_ref()
+                    .is_some_and(|card| card.answer.is_some())
+            });
         }
         true
     }
@@ -125,7 +148,9 @@ impl Shown {
     }
     fn notes(&self) -> String {
         let cards = self.sheets.iter().filter_map(|sheet| sheet.card.as_ref());
-        let texts = cards.filter(|card| !card.answer).map(|card| &*card.text);
+        let texts = cards
+            .filter(|card| card.answer.is_none())
+            .map(|card| &*card.text);
         texts.map(sentence).collect::<Vec<_>>().join(" ")
     }
 }
@@ -237,7 +262,7 @@ pub fn show(app: &AppHandle, mark: Option<Mark>, go: &dyn Fn() -> bool) -> Resul
         since: Instant::now(),
     };
     if !mark.note.is_empty() {
-        let size = native::size(&mark.note, NOTE, false);
+        let size = native::size(&mark.note, NOTE, None);
         let mut kept = shown.kept();
         kept.extend(sheet.kept());
         kept.extend(widget);
@@ -253,7 +278,7 @@ pub fn show(app: &AppHandle, mark: Option<Mark>, go: &dyn Fn() -> bool) -> Resul
         sheet.card = Some(Card {
             frame,
             text: mark.note,
-            answer: false,
+            answer: None,
         });
     }
     add(app, &mut shown, sheet);
@@ -262,13 +287,13 @@ pub fn show(app: &AppHandle, mark: Option<Mark>, go: &dyn Fn() -> bool) -> Resul
     Ok(true)
 }
 /// Shows the last words of a request over `window`. Without words, what the notes say is the
-/// answer. A long one is in the widget, and so is any when the user wants that. `go` tells
-/// whether the request still runs.
+/// answer. A long one is in the widget, and so is any without a `size`. `go` tells whether the
+/// request still runs.
 pub fn answer(
     app: &AppHandle,
     window: Option<&Window>,
     text: &str,
-    wanted: bool,
+    size: Option<AnswerSize>,
     go: &dyn Fn() -> bool,
 ) -> Answer {
     let text = text.trim();
@@ -276,7 +301,7 @@ pub fn answer(
     if text.is_empty() {
         let notes = state.0.locked().notes();
         return Answer {
-            onscreen: wanted && !notes.is_empty(),
+            onscreen: size.is_some() && !notes.is_empty(),
             text: notes,
         };
     }
@@ -289,9 +314,7 @@ pub fn answer(
         };
     }
     let place = || {
-        if !wanted || text.chars().count() > LONGEST {
-            return None;
-        }
+        let chosen = size.filter(|_| text.chars().count() <= LONGEST)?;
         // The window can be behind another one.
         let seen = window.map(|window| window.bounds).filter(|bounds| {
             let bottom = (center(bounds).0, bounds.y + bounds.height - 3.0 * EDGE);
@@ -302,8 +325,8 @@ pub fn answer(
         let mut kept = shown.kept();
         kept.extend(widget);
         [area, Some(screen)].into_iter().flatten().find_map(|area| {
-            let size = native::size(text, ANSWER.min(area.width - 4.0 * EDGE), true);
-            low(size, &area, &kept)
+            let widest = chosen.widest().min(area.width - 4.0 * EDGE);
+            low(native::size(text, widest, size), &area, &kept)
         })
     };
     let Some(frame) = place() else {
@@ -318,7 +341,7 @@ pub fn answer(
     let card = Card {
         frame,
         text: text.into(),
-        answer: true,
+        answer: size,
     };
     let sheet = Sheet {
         id: 0,
@@ -385,7 +408,7 @@ fn watch(app: &AppHandle) {
 
 #[cfg(target_os = "macos")]
 mod native {
-    use super::{Card, Frame, Point, Sheet};
+    use super::{AnswerSize, Card, Frame, Point, Sheet};
     use std::ffi::{CString, c_char, c_int};
     unsafe extern "C" {
         fn conch_sheet_draw(
@@ -395,16 +418,20 @@ mod native {
             lines: c_int,
             card: *const f64,
             text: *const c_char,
-            answer: bool,
+            answer: f64,
         );
         fn conch_sheet_remove(id: u64);
-        fn conch_sheet_size(text: *const c_char, widest: f64, answer: bool, size: *mut f64);
+        fn conch_sheet_size(text: *const c_char, widest: f64, answer: f64, size: *mut f64);
         fn conch_touches() -> u64;
         fn conch_window_at(x: f64, y: f64) -> i64;
         fn conch_window_bounds(window: i64, bounds: *mut f64) -> bool;
     }
     fn words(text: &str) -> CString {
         CString::new(text.replace('\0', "")).unwrap_or_default()
+    }
+    /// The size of the words of an answer, or 0 for a note.
+    fn font(answer: Option<AnswerSize>) -> f64 {
+        answer.map_or(0.0, AnswerSize::font)
     }
     pub fn draw(sheet: &Sheet) {
         let points: Vec<f64> = sheet
@@ -432,7 +459,7 @@ mod native {
                 count(counts.len()),
                 frame.as_ptr(),
                 text.as_ptr(),
-                card.answer,
+                font(card.answer),
             );
         }
     }
@@ -440,9 +467,10 @@ mod native {
         unsafe { conch_sheet_remove(id) }
     }
     /// The size of a card with `text`, which breaks its lines at `widest`.
-    pub fn size(text: &str, widest: f64, answer: bool) -> (f64, f64) {
+    pub fn size(text: &str, widest: f64, answer: Option<AnswerSize>) -> (f64, f64) {
         let mut size = [0.0; 2];
-        unsafe { conch_sheet_size(words(text).as_ptr(), widest, answer, size.as_mut_ptr()) };
+        let text = words(text);
+        unsafe { conch_sheet_size(text.as_ptr(), widest, font(answer), size.as_mut_ptr()) };
         (size[0], size[1])
     }
     /// How often the user scrolled or clicked while something was drawn.
@@ -473,10 +501,10 @@ mod native {
 }
 #[cfg(not(target_os = "macos"))]
 mod native {
-    use super::{Frame, Point, Sheet};
+    use super::{AnswerSize, Frame, Point, Sheet};
     pub fn draw(_: &Sheet) {}
     pub fn remove(_: u64) {}
-    pub fn size(_: &str, _: f64, _: bool) -> (f64, f64) {
+    pub fn size(_: &str, _: f64, _: Option<AnswerSize>) -> (f64, f64) {
         (0.0, 0.0)
     }
     pub fn touches() -> u64 {
@@ -512,7 +540,7 @@ mod tests {
         let card = Card {
             frame: at(100.0, 100.0, 200.0, 40.0),
             text: text.into(),
-            answer,
+            answer: answer.then_some(AnswerSize::Small),
         };
         Sheet {
             id: 0,
@@ -589,6 +617,28 @@ mod tests {
         shown.add(sheet("Then save it.", false));
         shown.add(sheet("An answer", true));
         assert_eq!(shown.notes(), "Pick a font here. Then save it.");
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_larger_answer_has_larger_words_and_breaks_its_lines_at_the_same_ones() {
+        use AnswerSize::{Large, Medium, Small};
+        let one = "Tuesday at 3.";
+        let long = "The export is under File, below Share. ".repeat(5);
+        let line = |text: &str, size: AnswerSize| native::size(text, size.widest(), Some(size));
+        let small = line(one, Small);
+        // Small is what answers were before they had a size.
+        assert_eq!((Small.font(), Small.widest()), (17.0, 640.0));
+        for size in [Medium, Large] {
+            let times = size.font() / Small.font();
+            let near = |a: f64, b: f64| (a / b - times).abs() < 0.1;
+            let now = line(one, size);
+            assert!(near(now.0, small.0) && near(now.1, small.1), "{now:?}");
+            let (now, before) = (line(&long, size), line(&long, Small));
+            assert!(near(now.1, before.1), "{now:?} {before:?}");
+        }
+        assert!(Medium.font() < Large.font());
+        // A note beside a drawing keeps its size.
+        assert!(native::size(one, NOTE, None).1 < small.1);
     }
     #[test]
     fn an_answer_lies_low_in_the_middle_and_above_what_is_there() {

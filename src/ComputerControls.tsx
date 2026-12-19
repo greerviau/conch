@@ -43,6 +43,11 @@ const ANSWERS: [ComputerUse["answers"], string][] = [
   ["screen", "On the screen"],
   ["widget", "In the widget"],
 ];
+const ANSWER_SIZES: [ComputerUse["answer_size"], string][] = [
+  ["small", "Small"],
+  ["medium", "Medium"],
+  ["large", "Large"],
+];
 const SIZES: [ComputerUse["size"], string][] = [
   ["small", "Small"],
   ["full", "Full"],
@@ -198,6 +203,16 @@ export function Controls({
             onChange={(answers) => onChange({ answers })}
           />
         </Row>
+        {draft.answers === "screen" && (
+          <Row title="Answer size">
+            <Segmented
+              label="Answer size"
+              value={draft.answer_size}
+              options={ANSWER_SIZES}
+              onChange={(answer_size) => onChange({ answer_size })}
+            />
+          </Row>
+        )}
         <Row title="Draw on the screen">
           <Toggle
             label="Draw on the screen"

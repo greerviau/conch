@@ -237,6 +237,8 @@ export type ComputerUse = {
   early: "nothing" | "prepare" | "act";
   /** Where answers show. */
   answers: "screen" | "widget";
+  /** How large the answers on the screen are. */
+  answer_size: "small" | "medium" | "large";
   /** Whether an answer can draw on the screen. */
   draw: boolean;
   speak: boolean;

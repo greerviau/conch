@@ -42,6 +42,11 @@ beforeEach(() => {
           : undefined,
   );
 });
+/** Which part of the small widget lies at a place, which jsdom cannot tell without a layout. */
+document.elementFromPoint = (x) =>
+  document.querySelector(
+    x > 350 ? ".icon svg" : x > 320 ? ".control svg" : ".shell",
+  );
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -442,7 +447,7 @@ it("keeps an answer while the user reads, types, or hears it", async () => {
   linger = 15;
   tell({ ...EMPTY, state: "done", reply: "Tuesday." });
   const holds: [() => void, () => void][] = [
-    [() => pointer(true), () => pointer(false)],
+    [() => pointer([0, 0]), () => pointer(null)],
     [() => type("and"), () => type("")],
     [
       () => act(() => screen.getByLabelText("Request details").focus()),
@@ -693,9 +698,9 @@ it("moves with the pointer from all of it but its controls and text", async () =
   expect(moves()).toBe(1);
 });
 /** What macOS tells the page about the pointer, which WebKit misses while Conch is in back. */
-const pointer = (near: boolean) =>
+const pointer = (at: [number, number] | null) =>
   act(() => {
-    window.dispatchEvent(new CustomEvent("conch-near", { detail: near }));
+    window.dispatchEvent(new CustomEvent("conch-near", { detail: at }));
   });
 it("shows its close button only while macOS has the pointer over it", async () => {
   await startSmall(EMPTY);
@@ -705,11 +710,30 @@ it("shows its close button only while macOS has the pointer over it", async () =
   fireEvent.pointerEnter(document.querySelector("main")!);
   fireEvent.mouseMove(document.querySelector("main")!);
   expect(near()).toBe(false);
-  pointer(true);
+  pointer([0, 0]);
   expect(near()).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Hide widget" }));
   expect(near()).toBe(false);
-  pointer(true);
-  pointer(false);
+  pointer([0, 0]);
+  pointer(null);
   expect(near()).toBe(false);
+});
+it("marks the button that macOS has the pointer over, and no other", async () => {
+  await startSmall(EMPTY);
+  const speak = screen.getByRole("button", { name: "Speak" });
+  const hide = screen.getByRole("button", { name: "Hide widget" });
+  const marked = () => [...document.querySelectorAll("[data-hover]")];
+  pointer([340, 34]);
+  expect(marked()).toEqual([speak]);
+  pointer([358, 12]);
+  expect(marked()).toEqual([hide]);
+  // The shell is no button.
+  pointer([24, 34]);
+  expect(marked()).toEqual([]);
+  // A press turns the microphone into a stop under the pointer.
+  pointer([340, 34]);
+  see({ state: "listening", on: true });
+  expect(marked()).toEqual([screen.getByRole("button", { name: "Stop" })]);
+  pointer(null);
+  expect(marked()).toEqual([]);
 });

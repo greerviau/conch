@@ -428,6 +428,8 @@ export function Widget() {
   /** Whether the pointer is over the widget. macOS tells, because WebKit hears nothing of the
    * pointer while Conch is not the app in front, and keeps where it was. */
   const [near, setNear] = useState(false);
+  /** The button under the pointer, which looks so through its `data-hover`. */
+  const hovered = useRef<Element>(null);
   /** Whether the last press moved the widget, which macOS tells after the button went up. */
   const dragged = useRef(false);
   /** Whether the keyboard is in the answer, which then scrolls with the keys. */
@@ -474,7 +476,14 @@ export function Widget() {
     const talked = listen<boolean>("computer-talking", (e) =>
       setTalking(e.payload),
     );
-    const pointer = (e: Event) => setNear((e as CustomEvent<boolean>).detail);
+    const pointer = (e: Event) => {
+      const at = (e as CustomEvent<[number, number] | null>).detail;
+      setNear(at !== null);
+      const under = at && document.elementFromPoint(...at)?.closest("button");
+      hovered.current?.removeAttribute("data-hover");
+      under?.setAttribute("data-hover", "");
+      hovered.current = under ?? null;
+    };
     window.addEventListener("conch-near", pointer);
     // The button can go up outside, where the page sees no click that gives the keyboard back.
     const moved = () => {
