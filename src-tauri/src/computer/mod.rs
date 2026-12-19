@@ -10,6 +10,7 @@ pub mod codex;
 pub mod desktop;
 pub mod driver;
 pub mod ears;
+#[cfg(target_os = "macos")]
 mod echo;
 #[cfg(test)]
 mod fake;
@@ -345,6 +346,8 @@ pub struct Computer {
     begun: Mutex<String>,
     /// Whether Conch speaks.
     talking: AtomicBool,
+    /// When it last stopped to speak.
+    quiet: Mutex<Option<Instant>>,
     fetching: AtomicBool,
     /// Whether the assistant closed the widget in this request.
     closed: AtomicBool,
@@ -366,6 +369,7 @@ impl Computer {
             last: Mutex::default(),
             begun: Mutex::default(),
             talking: AtomicBool::new(false),
+            quiet: Mutex::default(),
             fetching: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         };
@@ -382,6 +386,16 @@ impl Computer {
     }
     pub fn talking(&self) -> bool {
         self.talking.load(SeqCst)
+    }
+    /// Whether Conch spoke at any time after `since`.
+    fn talked(&self, since: Instant) -> bool {
+        self.talking() || self.quiet.locked().is_some_and(|quiet| quiet >= since)
+    }
+    fn talks(&self, yes: bool) {
+        if !yes {
+            *self.quiet.locked() = Some(Instant::now());
+        }
+        self.talking.store(yes, SeqCst);
     }
     /// Ends what Conch says.
     fn hush(&self) {
@@ -716,7 +730,7 @@ pub fn setup(app: &AppHandle) {
         let computer = speaks.state::<Computer>();
         *escape.locked() = yes.then(|| listen::hold_escape(&speaks));
         let _ = speaks.emit("computer-talking", yes);
-        computer.talking.store(yes, SeqCst);
+        computer.talks(yes);
         let board = computer.board.locked().clone();
         let hearing = computer.sight.locked().hearing();
         stir(&speaks, board.needs(), hearing, board.unread());
@@ -1293,6 +1307,16 @@ mod tests {
     use super::*;
 
     /// The end of the request would bring back a widget that the user asked to close.
+    #[test]
+    fn what_conch_said_between_two_looks_counts() {
+        let (computer, _orders) = Computer::new();
+        let before = Instant::now();
+        assert!(!computer.talked(before));
+        computer.talks(true);
+        computer.talks(false);
+        assert!(!computer.talking() && computer.talked(before));
+        assert!(!computer.talked(Instant::now() + Duration::from_millis(1)));
+    }
     #[test]
     fn a_widget_that_the_assistant_closed_stays_closed_until_the_next_request() {
         let (computer, _orders) = Computer::new();

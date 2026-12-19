@@ -1,6 +1,7 @@
 //! The microphone in open mic. Conch takes what the Mac itself plays out of the sound, so it hears
 //! the user over a video and not its own voice. What the Mac plays stays as it is.
 
+use super::listen::Heard;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -37,12 +38,6 @@ pub enum Access {
     Unknown,
 }
 
-/// Whether the sound that `open` gives is what the Mac plays. Before the user said yes, macOS gives
-/// silence. `open` is the access that Conch had when it began to listen to the Mac.
-fn hears_the_mac(open: Option<Access>) -> bool {
-    matches!(open, Some(Access::Allowed | Access::Unknown))
-}
-
 #[cfg(target_os = "macos")]
 mod mac {
     use super::Access;
@@ -59,8 +54,10 @@ mod mac {
         ) -> usize;
         fn conch_stream_changed(stream: *mut c_void) -> bool;
         fn conch_stream_close(stream: *mut c_void);
+        fn conch_stream_now() -> f64;
         fn conch_sound_elsewhere() -> i32;
         fn conch_sound_access() -> i32;
+        fn conch_sound_ask() -> bool;
         fn conch_open_sound_settings();
     }
     /// The sound of a device while it is open.
@@ -105,6 +102,10 @@ mod mac {
             unsafe { conch_stream_close(self.handle) }
         }
     }
+    /// The time now, by the clock of the streams.
+    pub fn now() -> f64 {
+        unsafe { conch_stream_now() }
+    }
     /// Whether an app other than Conch plays sound.
     pub fn sounding() -> bool {
         unsafe { conch_sound_elsewhere() > 0 }
@@ -119,18 +120,8 @@ mod mac {
     }
     /// Lets the user decide whether Conch may hear what the Mac plays.
     pub fn ask() {
-        if access() == Access::Unasked {
-            // macOS asks while the sound is open.
-            std::thread::spawn(|| {
-                let _open = Stream::mac();
-                for _ in 0..120 {
-                    std::thread::sleep(std::time::Duration::from_millis(500));
-                    if access() != Access::Unasked {
-                        break;
-                    }
-                }
-            });
-        } else {
+        // This only asks. Conch listens to the Mac when something plays.
+        if access() != Access::Unasked || unsafe { !conch_sound_ask() } {
             unsafe { conch_open_sound_settings() }
         }
     }
@@ -144,14 +135,14 @@ pub fn access() -> Access {
 #[cfg(not(target_os = "macos"))]
 pub fn ask() {}
 
-/// Passes audio at the rate of the recognizer to `heard` until `stop`. `speaking` tells whether
-/// Conch itself speaks.
+/// Passes what the microphone hears to `heard` until `stop`. `speaking` tells whether Conch itself
+/// spoke since the last time it was asked.
 #[cfg(target_os = "macos")]
 pub fn listen(
     device: &str,
     stop: &Receiver<bool>,
     speaking: impl Fn() -> bool,
-    mut heard: impl FnMut(&[f32]),
+    mut heard: impl FnMut(Heard),
 ) -> Result<(), String> {
     use super::echo::Cleaner;
     use crate::{lock::Locked, log};
@@ -171,9 +162,20 @@ pub fn listen(
     let mut worked = false;
     let mut failures = 0;
     let mut result = Ok(());
+    let (mut until, mut speaks) = (None, false);
+    let mut give = |samples: Vec<f32>, cleaner: &Cleaner| {
+        if let Some(until) = cleaner.until().filter(|_| !samples.is_empty()) {
+            let ago = Duration::try_from_secs_f64(mac::now() - until).unwrap_or_default();
+            heard(Heard {
+                samples,
+                until: Instant::now() - ago,
+                partial: cleaner.partial(),
+            });
+        }
+    };
     'open: while result.is_ok() {
         if let Some(mut microphone) = Stream::microphone(&name) {
-            let mut cleaner = Cleaner::new(microphone.rate);
+            let mut cleaner = Cleaner::new(microphone.rate, until);
             let mut last = Instant::now();
             let (mut cleaning, mut looked) = (Cleaning::default(), None::<Instant>);
             let (mut playing, mut refused) = (None::<(Stream, Access)>, None::<Instant>);
@@ -185,7 +187,7 @@ pub fn listen(
                         break;
                     }
                     let access = access();
-                    let wanted = cleaning.wanted(mac::sounding() || speaking(), now)
+                    let wanted = cleaning.wanted(mac::sounding() || speaks, now)
                         && !matches!(access, Access::Denied);
                     // A yes of the user counts for what is opened after it.
                     let holds =
@@ -206,10 +208,8 @@ pub fn listen(
                         }
                     }
                 }
-                match stop.recv_timeout(Duration::from_millis(50)) {
-                    Err(RecvTimeoutError::Timeout) => {}
-                    _ => break 'open,
-                }
+                let wait = stop.recv_timeout(Duration::from_millis(50));
+                let stopped = !matches!(wait, Err(RecvTimeoutError::Timeout));
                 while let Some((samples, at)) = playing.as_mut().and_then(|(open, _)| open.read()) {
                     let (sides, _) = samples.as_chunks::<2>();
                     cleaner.play(sides, at);
@@ -218,14 +218,16 @@ pub fn listen(
                     (last, failures, worked) = (Instant::now(), 0, true);
                     cleaner.hear(samples, at);
                 }
-                let mut ready = cleaner.take();
-                if speaking() && !hears_the_mac(playing.as_ref().map(|(_, access)| *access)) {
-                    // Conch would take its own voice for the user's.
-                    ready.fill(0.0);
+                speaks = speaking();
+                cleaner.speaks(speaks, mac::now());
+                if stopped {
+                    // The end of a request can still wait.
+                    give(cleaner.rest(), &cleaner);
+                    break 'open;
                 }
-                if !ready.is_empty() {
-                    heard(&ready);
-                }
+                let samples = cleaner.take();
+                until = cleaner.until();
+                give(samples, &cleaner);
             }
         }
         // Another microphone was chosen, or this one was unplugged or went silent.
@@ -251,7 +253,7 @@ pub fn listen(
     _: &str,
     _: &Receiver<bool>,
     _: impl Fn() -> bool,
-    _: impl FnMut(&[f32]),
+    _: impl FnMut(Heard),
 ) -> Result<(), String> {
     Err("Keep mic open needs a Mac".into())
 }
@@ -269,13 +271,6 @@ mod cleaning {
         assert!(cleaning.wanted(true, at(1.0)), "something plays");
         assert!(cleaning.wanted(false, at(1.0) + AFTER - Duration::from_millis(1)));
         assert!(!cleaning.wanted(false, at(1.0) + AFTER));
-    }
-    #[test]
-    fn what_macos_gives_before_the_user_said_yes_is_not_the_sound_of_the_mac() {
-        assert!(hears_the_mac(Some(Access::Allowed)));
-        assert!(hears_the_mac(Some(Access::Unknown)));
-        assert!(!hears_the_mac(Some(Access::Unasked)));
-        assert!(!hears_the_mac(None));
     }
 }
 
@@ -298,7 +293,12 @@ mod tests {
                 let _ = stop.send(true);
             });
             let mut heard = 0;
-            let result = listen(name, &stopped, || false, |samples| heard += samples.len());
+            let result = listen(
+                name,
+                &stopped,
+                || false,
+                |piece| heard += piece.samples.len(),
+            );
             println!("{name}: {:.1} s of audio", heard as f32 / 16_000.0);
             assert_eq!(result, Ok(()), "{name}");
             assert!(heard > 3 * 16_000, "{name}: {heard}");

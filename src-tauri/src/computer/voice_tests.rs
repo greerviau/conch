@@ -22,6 +22,8 @@ struct Room {
     verdict: Option<Verdict>,
     judged: Vec<(u64, String)>,
     silent_judge: bool,
+    /// Whether the sound can lack words, because Conch itself speaks.
+    partial: bool,
 }
 fn options(keep_open: bool, wake: bool) -> Options {
     Options {
@@ -48,6 +50,7 @@ fn room((keep_open, wake): (bool, bool), texts: &[&'static str]) -> Room {
         verdict: None,
         judged: vec![],
         silent_judge: false,
+        partial: false,
     };
     let acts = room.voice.configure(options(keep_open, wake));
     room.take(acts);
@@ -100,7 +103,7 @@ impl Room {
     fn hear(&mut self, audio: Vec<f32>) {
         for part in audio.chunks(RATE / 10) {
             self.now += Duration::from_millis(100);
-            let acts = self.voice.feed(part);
+            let acts = self.voice.feed(part, self.partial);
             self.take(acts);
         }
     }
@@ -243,11 +246,11 @@ fn audio_that_arrives_after_the_release_still_counts() {
     let mut voice = Voice::default();
     voice.button();
     for part in [quiet(0.4), speech_for(0.4)].concat().chunks(1600) {
-        voice.feed(part);
+        voice.feed(part, false);
     }
     assert_eq!(voice.button(), [Act::Microphone(false)]);
     assert_eq!(voice.sight().state, State::Finishing);
-    voice.feed(&speech_for(0.1));
+    voice.feed(&speech_for(0.1), false);
     let acts = voice.closed(None);
     let [Act::Recognize(job)] = &acts[..] else {
         panic!("{acts:?}");
@@ -389,7 +392,7 @@ fn a_wake_word_model_decides_without_words_and_marks_where_the_request_begins() 
     room.hear(quiet(8.0));
     assert_eq!(room.acts(), [Act::Speaking(false)]);
     // While something runs, the words are needed for "stop".
-    room.voice.situation(true, None);
+    room.voice.situation(true, None, 0);
     room.hear([speech_for(0.5), quiet(0.5)].concat());
     assert!(room.jobs.last().unwrap().words);
 }
@@ -399,7 +402,7 @@ fn stop_works_without_the_wake_word_only_while_something_runs() {
     room.acts();
     room.hear([quiet(1.0), speech_for(0.4), quiet(1.0)].concat());
     assert_eq!(room.acts(), []);
-    room.voice.situation(true, None);
+    room.voice.situation(true, None, 0);
     room.hear([speech_for(0.4), quiet(1.0)].concat());
     assert_eq!(room.acts(), [Act::Stop]);
     room.texts = vec!["Stop by the store on the way."];
@@ -567,7 +570,7 @@ fn mute_sends_nothing_until_unmute_the_wake_word_or_the_shortcut() {
 #[test]
 fn mute_and_stop_in_one_breath_does_both() {
     let mut room = live(&["Mute and stop yourself."]);
-    room.voice.situation(true, None);
+    room.voice.situation(true, None, 0);
     room.hear([speech_for(1.2), quiet(1.0)].concat());
     let acts = room.acts();
     assert!(acts.contains(&Act::Stop), "{acts:?}");
@@ -586,7 +589,7 @@ fn the_assistant_can_mute_an_open_microphone_and_never_unmutes_it() {
 #[test]
 fn stop_ends_the_request_sooner_than_other_words() {
     let mut room = live(&["Stop."]);
-    room.voice.situation(true, None);
+    room.voice.situation(true, None, 0);
     room.hear([speech_for(0.4), quiet(0.5)].concat());
     assert_eq!(
         room.acts(),
@@ -904,7 +907,7 @@ fn a_slow_judge_is_waited_for_and_its_old_answers_do_not_count() {
 fn a_spoken_yes_never_answers_a_question_and_a_spoken_no_does() {
     let mut room = room(HAND, &["Yes."]);
     let ask = |room: &mut Room, asking| {
-        room.voice.situation(true, asking);
+        room.voice.situation(true, asking, 0);
         room.key(true);
         room.hear([quiet(0.4), speech_for(0.5), quiet(0.4)].concat());
         room.acts();
@@ -927,9 +930,9 @@ fn a_no_needs_no_wake_word_and_answers_only_the_question_it_followed() {
         }
         let mut say_no = |before, after| {
             room.acts();
-            room.voice.situation(true, before);
+            room.voice.situation(true, before, 0);
             room.hear([quiet(1.0), speech_for(0.4)].concat());
-            room.voice.situation(true, after);
+            room.voice.situation(true, after, 0);
             room.hear(quiet(1.0));
             let refuses = |act: Act| match act {
                 Act::Answer(question, false) => Some(question),
@@ -960,7 +963,7 @@ fn approving(approval: Approval, (keep_open, wake): (bool, bool), text: &'static
 }
 impl Room {
     fn ask(&mut self, question: Option<u64>) {
-        let acts = self.voice.situation(true, question);
+        let acts = self.voice.situation(true, question, 0);
         self.take(acts);
     }
     fn answers(&mut self) -> Vec<Act> {
@@ -995,6 +998,251 @@ fn the_setting_decides_which_spoken_yes_allows_an_action() {
             assert_eq!(room.answers(), expected, "{approval:?} {mode:?} {words}");
         }
     }
+}
+#[test]
+fn a_yes_that_was_on_its_way_when_the_question_came_is_no_answer() {
+    for mode in [WAKE, OPEN] {
+        // The question came 0.4 seconds after the last sound that Conch has.
+        for (before, counts) in [(0.35, false), (0.45, false), (0.8, true)] {
+            let mut room = approving(Approval::Yes, mode, "Yes.");
+            room.hear(quiet(1.0));
+            let acts = room.voice.situation(true, Some(7), 6_400);
+            room.take(acts);
+            room.hear([quiet(before), speech_for(0.8), quiet(1.5)].concat());
+            let allowed = room.answers().contains(&Act::Answer(7, true));
+            assert_eq!(allowed, counts, "{mode:?} {before}");
+        }
+    }
+}
+#[test]
+fn a_yes_during_the_voice_of_conch_is_none_and_a_no_is_one() {
+    for mode in [WAKE, OPEN] {
+        for (words, when, expected) in [
+            ("Yes.", 0.5, None),
+            ("Yes.", 1.2, None),
+            ("Yes.", 2.4, Some(Act::Answer(7, true))),
+            ("No.", 0.5, Some(Act::Answer(7, false))),
+        ] {
+            let mut room = approving(Approval::Yes, mode, words);
+            room.ask(Some(7));
+            // Conch speaks for 1.5 seconds. The words begin before, during, or after the end.
+            let audio = [quiet(when), speech_for(0.8), quiet(1.5)].concat();
+            let (during, after) = audio.split_at(RATE * 3 / 2);
+            room.partial = true;
+            room.hear(during.to_vec());
+            room.partial = false;
+            room.hear(after.to_vec());
+            let answer = room.answers().into_iter().next();
+            assert_eq!(answer, expected, "{mode:?} {words} {when}");
+            if words == "Yes." && expected.is_none() {
+                let notice = room.voice.sight().notice;
+                assert!(notice.contains("start of that"), "{notice}");
+            }
+        }
+    }
+}
+/// How much sound is on its way: 0.9 seconds.
+const WAY: usize = RATE * 9 / 10;
+impl Room {
+    fn late(&mut self, question: Option<u64>, late: usize) {
+        let acts = self.voice.situation(true, question, late);
+        self.take(acts);
+    }
+}
+#[test]
+fn what_was_said_while_muted_stays_unheard_after_the_mute() {
+    for unmute in [
+        |room: &mut Room| room.key(true),
+        |room: &mut Room| {
+            let acts = room.voice.button();
+            room.take(acts);
+        },
+        // Dictation ended.
+        |room: &mut Room| room.voice.skip(),
+    ] {
+        let mut room = approving(Approval::Yes, OPEN, "Yes.");
+        room.ask(Some(7));
+        room.hear(quiet(1.0));
+        let acts = room.voice.mute();
+        room.take(acts);
+        room.late(Some(7), WAY);
+        unmute(&mut room);
+        room.acts();
+        // It was said before, and comes only now.
+        room.hear([speech_for(0.8), quiet(1.6)].concat());
+        assert_eq!(room.answers(), []);
+    }
+    let mut room = approving(Approval::Yes, OPEN, "Yes.");
+    room.ask(Some(7));
+    room.hear(quiet(1.0));
+    let acts = [room.voice.button(), room.voice.button()].concat();
+    room.take(acts);
+    room.hear([quiet(0.3), speech_for(0.8), quiet(1.5)].concat());
+    assert_eq!(room.answers(), [Act::Answer(7, true)]);
+}
+#[test]
+fn a_yes_counts_right_after_what_was_dropped() {
+    let mut room = approving(Approval::Yes, OPEN, "Yes.");
+    room.hear(quiet(1.0));
+    // The question appears as the user unmutes.
+    let acts = room.voice.mute();
+    room.take(acts);
+    room.late(Some(7), WAY);
+    let acts = room.voice.button();
+    room.take(acts);
+    room.late(Some(7), WAY);
+    room.hear([speech_for(0.9), quiet(0.4), speech_for(0.8), quiet(1.5)].concat());
+    assert_eq!(room.answers(), [Act::Answer(7, true)]);
+}
+#[test]
+fn what_follows_a_request_is_whole_also_when_it_comes_late() {
+    let mut room = approving(Approval::Phrase, OPEN, "Okay.");
+    room.ask(Some(7));
+    room.hear(quiet(1.0));
+    room.late(Some(7), RATE * 3 / 10);
+    // The request ends 0.9 seconds after its last word, and the next words follow at once.
+    room.hear([speech_for(0.5), quiet(1.0), speech_for(0.8), quiet(1.5)].concat());
+    let loud = |job: &Job| {
+        let frames = frame_energy(&job.audio).into_iter();
+        frames.filter(|level| *level > LOUD).count() * FRAME
+    };
+    let spoken = loud(room.jobs.last().unwrap());
+    assert!(spoken > RATE * 7 / 10, "{spoken} samples");
+}
+#[test]
+fn the_rest_of_a_sentence_that_was_called_off_is_no_request() {
+    let way = RATE * 3 / 10;
+    for (before, late) in [(0.6, 0), (0.6, way), (0.1, way), (0.0, way)] {
+        let mut room = live(&["Open Mail."]);
+        room.hear([quiet(1.0), speech_for(before)].concat());
+        room.late(None, late);
+        let acts = room.voice.cancel();
+        room.take(acts);
+        room.acts();
+        room.hear([speech_for(1.2), quiet(1.6)].concat());
+        assert!(!submits(&room.acts()), "{before} {late}");
+        // The next sentence counts.
+        room.hear([speech_for(0.8), quiet(1.6)].concat());
+        assert!(submits(&room.acts()), "{before} {late}");
+    }
+    // A sound that never ends does not close Conch's ears for good.
+    let mut room = live(&["Open Mail."]);
+    room.hear([quiet(1.0), speech_for(0.6)].concat());
+    let acts = room.voice.cancel();
+    room.take(acts);
+    room.hear([speech_for(8.0), quiet(1.6)].concat());
+    assert!(submits(&room.acts()));
+}
+#[test]
+fn a_second_press_waits_for_words_that_are_on_their_way() {
+    let press = |sound: Vec<f32>| {
+        let mut room = approving(Approval::Yes, OPEN, "Yes.");
+        room.ask(Some(7));
+        room.hear(quiet(1.0));
+        room.late(Some(7), WAY);
+        room.key(true);
+        room.acts();
+        room.hear(sound);
+        room.acts()
+    };
+    let spoken = press([speech_for(0.8), quiet(0.6)].concat());
+    assert!(spoken.contains(&Act::Answer(7, true)), "{spoken:?}");
+    assert!(!spoken.contains(&Act::Hide), "{spoken:?}");
+    // Nothing was said, so the press closes the widget.
+    let silent = press(quiet(1.4));
+    assert!(silent.contains(&Act::Hide), "{silent:?}");
+    assert!(!submits(&silent), "{silent:?}");
+}
+/// What a recognizer makes of "don't approve it" when Conch lost the "don't".
+#[test]
+fn a_yes_without_silence_before_it_can_have_lost_a_word() {
+    for mode in [WAKE, OPEN] {
+        for (pause, counts) in [(0.0, false), (0.15, false), (0.6, true)] {
+            // Conch spoke until then, and nothing of that time is left.
+            let mut room = approving(Approval::Phrase, mode, "Approve it.");
+            room.ask(Some(7));
+            room.partial = true;
+            room.hear(quiet(1.0));
+            room.partial = false;
+            room.hear([quiet(pause), speech_for(0.8), quiet(1.6)].concat());
+            let allowed = room.answers().contains(&Act::Answer(7, true));
+            assert_eq!(allowed, counts, "{mode:?} after its voice, {pause}");
+            if !counts {
+                let notice = room.voice.sight().notice;
+                assert!(notice.contains("start of that"), "{notice}");
+            }
+        }
+    }
+    for (pause, counts) in [(0.0, false), (0.15, false), (0.6, true)] {
+        // The user unmutes, and what was on its way is dropped.
+        let mut room = approving(Approval::Phrase, OPEN, "Approve it.");
+        room.ask(Some(7));
+        room.hear(quiet(1.0));
+        let acts = room.voice.mute();
+        room.take(acts);
+        room.late(Some(7), WAY);
+        let acts = room.voice.button();
+        room.take(acts);
+        room.late(Some(7), 0);
+        room.hear([quiet(0.9 + pause), speech_for(0.8), quiet(1.6)].concat());
+        let allowed = room.answers().contains(&Act::Answer(7, true));
+        assert_eq!(allowed, counts, "after the mute, {pause}");
+    }
+}
+#[test]
+fn a_yes_right_after_the_microphone_opened_can_have_lost_a_word() {
+    for (pause, counts) in [(0.1, false), (0.6, true)] {
+        let mut room = approving(Approval::Phrase, HAND, "Approve it.");
+        // The microphone opens for the question, while someone speaks.
+        room.ask(Some(7));
+        room.hear([quiet(pause), speech_for(0.8), quiet(1.6)].concat());
+        let allowed = room.answers().contains(&Act::Answer(7, true));
+        assert_eq!(allowed, counts, "{pause}");
+    }
+}
+#[test]
+fn a_sentence_that_began_right_before_esc_is_called_off_too() {
+    let mut room = live(&["Open Mail."]);
+    room.hear(quiet(1.0));
+    room.late(None, RATE / 25);
+    let acts = room.voice.cancel();
+    room.take(acts);
+    room.acts();
+    room.hear([speech_for(1.2), quiet(1.6)].concat());
+    assert!(!submits(&room.acts()));
+    // A click of the keyboard is no sentence.
+    let mut room = live(&["Open Mail."]);
+    room.hear(quiet(1.0));
+    room.late(None, RATE / 25);
+    let acts = room.voice.cancel();
+    room.take(acts);
+    room.acts();
+    room.hear([speech_for(0.04), quiet(0.1), speech_for(1.2), quiet(1.6)].concat());
+    assert!(submits(&room.acts()));
+}
+#[test]
+fn a_second_press_waits_for_a_word_of_which_little_came() {
+    let mut room = approving(Approval::Yes, OPEN, "No.");
+    room.ask(Some(7));
+    room.hear([quiet(1.0), speech_for(0.06)].concat());
+    room.late(Some(7), RATE * 14 / 100);
+    room.key(true);
+    room.hear([speech_for(0.14), quiet(0.6)].concat());
+    let acts = room.acts();
+    assert!(acts.contains(&Act::Answer(7, false)), "{acts:?}");
+    assert!(!acts.contains(&Act::Hide), "{acts:?}");
+}
+#[test]
+fn a_released_shortcut_waits_for_the_sound_that_is_on_its_way() {
+    let mut room = approving(Approval::Yes, WAKE, "Yes, don't.");
+    room.ask(Some(7));
+    room.hear(quiet(1.0));
+    room.key(true);
+    room.hear([quiet(0.3), speech_for(0.5)].concat());
+    room.late(Some(7), WAY);
+    room.key(false);
+    room.hear([speech_for(0.8), quiet(0.6)].concat());
+    assert!(room.length() > 1.25, "{} seconds", room.length());
 }
 #[test]
 fn a_short_pause_inside_a_yes_does_not_split_it() {

@@ -530,6 +530,8 @@ void conch_sound_stop(void) {
 // Whether the device is the microphone of macOS, and follows it.
 @property bool follows;
 @property(strong) NSMutableArray<NSData *> *pieces;
+// How many seconds wait at most for someone who reads them.
+@property double most;
 @end
 @implementation ConchStream
 @end
@@ -582,6 +584,7 @@ static bool conch_stream_begin(ConchStream *stream, UInt32 sides) {
     stream.rate = format.mSampleRate;
     NSMutableArray<NSData *> *pieces = [NSMutableArray array];
     stream.pieces = pieces;
+    double most = stream.most;
     AudioDeviceIOProcID proc = NULL;
     dispatch_queue_t queue = dispatch_queue_create("app.conch.sound", DISPATCH_QUEUE_SERIAL);
     OSStatus made = AudioDeviceCreateIOProcIDWithBlock(&proc, stream.device, queue, ^(const AudioTimeStamp *now, const AudioBufferList *input, const AudioTimeStamp *at, AudioBufferList *output, const AudioTimeStamp *until) {
@@ -614,9 +617,9 @@ static bool conch_stream_begin(ConchStream *stream, UInt32 sides) {
             }
         }
         @synchronized(pieces) {
-            // Nobody reads while the app is suspended, and old sound is of no use then.
-            if (pieces.count > 1000) [pieces removeAllObjects];
             [pieces addObject:piece];
+            double latest = *(const double *)piece.bytes;
+            while (latest - *(const double *)pieces.firstObject.bytes > most) [pieces removeObjectAtIndex:0];
         }
     });
     if (made || !proc) return false;
@@ -630,6 +633,7 @@ void *conch_stream_microphone(const char *name, double *rate) {
         ConchStream *stream = [ConchStream new];
         AudioDeviceID chosen = name[0] ? conch_input_named(@(name)) : 0;
         stream.follows = !chosen;
+        stream.most = 10;
         stream.device = chosen ?: conch_input_default();
         if (!stream.device || !conch_stream_begin(stream, 1)) {
             conch_stream_end(stream);
@@ -652,6 +656,7 @@ void *conch_stream_mac(double *rate) {
             AudioObjectID tap = 0;
             if (AudioHardwareCreateProcessTap(all, &tap) || !tap) return NULL;
             stream.tap = tap;
+            stream.most = 1;
             AudioDeviceID device = 0;
             NSDictionary *reader = @{
                 @kAudioAggregateDeviceNameKey: @"Conch",
@@ -692,6 +697,8 @@ size_t conch_stream_read(void *handle, float *samples, size_t most, double *at) 
         return count;
     }
 }
+// The time now, by the clock of the pieces.
+double conch_stream_now(void) { return AudioConvertHostTimeToNanos(AudioGetCurrentHostTime()) / 1e9; }
 // Whether the device is gone, has another rate, or is no longer the microphone of macOS.
 bool conch_stream_changed(void *handle) {
     @autoreleasepool {
@@ -708,19 +715,27 @@ void conch_stream_close(void *handle) {
 }
 // Whether Conch may hear what the Mac plays: 1 when it may, 0 when not, -1 when the user was not
 // asked yet, and -2 when macOS does not tell or cannot do it. macOS has no public call for this.
+static void *conch_tcc(const char *name) {
+    void *library = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_LAZY);
+    return library ? dlsym(library, name) : NULL;
+}
 int conch_sound_access(void) {
     if (@available(macOS 14.4, *)) {
         static int (*preflight)(CFStringRef, CFDictionaryRef);
         static dispatch_once_t once;
-        dispatch_once(&once, ^{
-            void *library = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_LAZY);
-            if (library) preflight = dlsym(library, "TCCAccessPreflight");
-        });
+        dispatch_once(&once, ^{ preflight = conch_tcc("TCCAccessPreflight"); });
         if (!preflight) return -2;
         int access = preflight(CFSTR("kTCCServiceAudioCapture"), NULL);
         return access == 0 ? 1 : access == 1 ? 0 : -1;
     }
     return -2;
+}
+// Lets macOS ask the user, without listening to anything. False when it cannot.
+bool conch_sound_ask(void) {
+    void (*request)(CFStringRef, CFDictionaryRef, void (^)(BOOL)) = conch_tcc("TCCAccessRequest");
+    if (!request) return false;
+    request(CFSTR("kTCCServiceAudioCapture"), NULL, ^(BOOL allowed) { (void)allowed; });
+    return true;
 }
 void conch_open_sound_settings(void) {
     [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"]];

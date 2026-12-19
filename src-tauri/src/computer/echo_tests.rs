@@ -27,6 +27,7 @@ fn speech(seed: u64, rate: usize, seconds: f64) -> Vec<f32> {
         .collect()
 }
 fn decibels(samples: &[f32]) -> f32 {
+    assert!(samples.iter().all(|x| x.is_finite()));
     let power = samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32;
     10.0 * power.max(1e-12).log10()
 }
@@ -67,7 +68,7 @@ fn clean(
     late: f64,
     drift: f64,
 ) -> Vec<f32> {
-    let mut cleaner = Cleaner::new(rate);
+    let mut cleaner = Cleaner::new(rate, None);
     cleaner.start(from);
     let (mut out, mut given) = (vec![], 0);
     for (i, piece) in heard.chunks(512).enumerate() {
@@ -138,7 +139,7 @@ fn the_voice_of_the_user_stays() {
 }
 #[test]
 fn nothing_is_lost_when_the_mac_starts_and_stops_to_play() {
-    let mut cleaner = Cleaner::new(48_000.0);
+    let mut cleaner = Cleaner::new(48_000.0, None);
     let heard = speech(5, 48_000, 6.0);
     let mut out = vec![];
     for (i, piece) in heard.chunks(480).enumerate() {
@@ -175,7 +176,7 @@ fn a_pause_in_what_the_mac_plays_does_not_move_it() {
     let mut track = Track::new(1_000.0);
     track.push(&[[1.0, 1.0]; 100], 5.0);
     track.push(&[[2.0, 2.0]; 100], 5.1);
-    let at = |track: &Track, time| track.at(time, 1)[0][0];
+    let at = |track: &Track, time| track.at(time, 1, 1_000.0)[0][0];
     assert_eq!((at(&track, 5.05), at(&track, 5.15)), (1.0, 2.0));
     // Nothing for a second. What came before is over.
     track.push(&[[3.0, 3.0]; 100], 6.2);
@@ -184,4 +185,242 @@ fn a_pause_in_what_the_mac_plays_does_not_move_it() {
         (0.0, 0.0, 3.0)
     );
     assert!(track.knows(6.3) && !track.knows(6.31));
+}
+
+#[test]
+fn sound_that_the_microphone_lost_is_silence_of_the_same_length() {
+    for (playing, lost, kept) in [(true, 1.0, true), (false, 1.0, true), (true, 60.0, false)] {
+        let mut cleaner = Cleaner::new(16_000.0, None);
+        if playing {
+            cleaner.start(48_000.0);
+        }
+        // Nothing of what the Mac plays comes, so a short piece waits for it.
+        cleaner.hear(&speech(3, 16_000, 0.2), 10.0);
+        let mut out = cleaner.take();
+        cleaner.hear(&[0.0; 16_000], 10.2 + lost);
+        out.extend(cleaner.take());
+        assert!(cleaner.partial(), "{lost}");
+        let until = cleaner.until().unwrap();
+        assert!((until - 11.2 - lost).abs() < PATIENCE + 0.02, "{until}");
+        if kept {
+            let wanted = ((until - 10.0) * 16_000.0) as usize;
+            assert!(out.len().abs_diff(wanted) < 200, "{} {wanted}", out.len());
+            // The filters of the canceller fade out for a moment.
+            let after = decibels(&out[4_000..]);
+            assert!(after < -60.0, "{after} dB after {lost} seconds, {playing}");
+        } else {
+            assert!(out.len() <= 19_200, "{}", out.len());
+            assert!(decibels(&out) < -60.0, "old sound came late");
+        }
+    }
+}
+#[test]
+fn every_rate_gives_a_second_for_a_second() {
+    for rate in [8_000.0, 11_025.0, 16_000.0, 22_050.0, 44_100.0, 48_000.0] {
+        for from in [None, Some(48_000.0), Some(22_050.0)] {
+            let mut cleaner = Cleaner::new(rate, None);
+            if let Some(from) = from {
+                cleaner.start(from);
+            }
+            let mut out = vec![];
+            for i in 0..1_000 {
+                let place = |i: usize| (i as f64 * rate / 100.0) as usize;
+                let piece = vec![0.1; place(i + 1) - place(i)];
+                cleaner.hear(&piece, 5.0 + place(i) as f64 / rate);
+                out.extend(cleaner.take());
+            }
+            let wanted = ((cleaner.until().unwrap() - 5.0) * 16_000.0) as usize;
+            assert!(wanted > 154_000, "{rate} {from:?}: {wanted}");
+            assert!(
+                out.len().abs_diff(wanted) < 32,
+                "{rate} {from:?}: {} for {wanted}",
+                out.len()
+            );
+        }
+    }
+}
+#[test]
+fn a_new_microphone_goes_on_where_the_last_one_ended() {
+    let mut cleaner = Cleaner::new(16_000.0, Some(20.0));
+    cleaner.hear(&[0.1; 1_600], 22.0);
+    assert!(cleaner.take().len().abs_diff(33_600) < 2);
+    assert!((cleaner.until().unwrap() - 22.1).abs() < 1e-3);
+}
+
+/// What comes of six seconds in which the microphone hears a steady loud sound and Conch speaks
+/// from the second to the fourth. `plays` gives what the Mac plays at a time, if it is known.
+fn while_conch_speaks(plays: Option<&dyn Fn(f64) -> Option<f32>>) -> Vec<f32> {
+    let mut cleaner = Cleaner::new(16_000.0, None);
+    if plays.is_some() {
+        cleaner.start(48_000.0);
+    }
+    let heard = speech(31, 16_000, 6.0);
+    let sound = speech(77, 48_000, 6.0);
+    let mut out = vec![];
+    for (i, piece) in heard.chunks(800).enumerate() {
+        let at = i as f64 * 0.05;
+        cleaner.hear(piece, 100.0 + at);
+        if let Some(loud) = plays.and_then(|plays| plays(at)) {
+            let first = (at * 48_000.0) as usize;
+            let part: Vec<_> = sound[first..first + 2_400]
+                .iter()
+                .map(|x| [x * loud; 2])
+                .collect();
+            cleaner.play(&part, 100.0 + at);
+        }
+        let now = at + 0.05;
+        cleaner.speaks((2.0..4.0).contains(&now), 100.0 + now);
+        let before = cleaner.until().unwrap() - 100.0;
+        let ready = cleaner.take();
+        if !ready.is_empty() {
+            let until = before + ready.len() as f64 / 16_000.0;
+            let own = until > 2.0 && before < 4.2;
+            assert!(!own || cleaner.partial(), "{before} to {until}");
+            assert!(
+                !cleaner.partial() || until > 1.9 && before < 4.4,
+                "{before} to {until}"
+            );
+        }
+        out.extend(ready);
+    }
+    out
+}
+fn part(out: &[f32], from: f64, to: f64) -> &[f32] {
+    &out[(from * 16_000.0) as usize..(to * 16_000.0) as usize]
+}
+#[test]
+fn conch_hears_nothing_of_itself_without_the_sound_of_the_mac() {
+    let silent = |_: f64| Some(0.0f32);
+    let stalled = |at: f64| (at < 2.0).then_some(1.0);
+    let late = |at: f64| (at < 2.6).then_some(1.0);
+    let turned = |at: f64| Some(if at < 1.9 { 1.0 } else { 0.0 });
+    let none = |_: f64| None;
+    for (what, plays, from) in [
+        ("no sound of the Mac", None, 2.0),
+        (
+            "macOS gives silence",
+            Some(&silent as &dyn Fn(f64) -> Option<f32>),
+            2.0,
+        ),
+        ("the sound stopped to come", Some(&stalled), 2.0),
+        ("it stopped while Conch spoke", Some(&late), 2.6),
+        ("macOS gives silence now", Some(&turned), 2.0),
+        ("the sound never came", Some(&none), 2.0),
+    ] {
+        let out = while_conch_speaks(plays);
+        let own = part(&out, from, 4.25);
+        assert!(own.iter().all(|x| *x == 0.0), "{what}: {}", decibels(own));
+        // What the user says before and after it stays.
+        for (from, to) in [(0.5, 1.9), (4.7, 5.6)] {
+            let voice = decibels(part(&out, from, to));
+            assert!(voice > -40.0, "{what}: {voice} at {from}");
+        }
+    }
+}
+#[test]
+fn the_user_can_talk_over_conch_once_its_sound_is_known() {
+    let playing = |_: f64| Some(1.0);
+    let out = while_conch_speaks(Some(&playing));
+    assert!(decibels(part(&out, 2.2, 3.8)) > -40.0);
+    // Before Conch knows the room, its own voice would get through.
+    let late = |at: f64| Some(if at < 2.0 { 0.0 } else { 1.0 });
+    let out = while_conch_speaks(Some(&late));
+    assert!(part(&out, 2.0, 3.0).iter().all(|x| *x == 0.0));
+    assert!(decibels(part(&out, 3.8, 4.25)) > -40.0);
+}
+#[test]
+fn nothing_is_left_of_the_voice_of_conch() {
+    let rate = 48_000.0;
+    let one = speech(7, 48_000, 6.0);
+    let played: Vec<[f32; 2]> = one.iter().map(|x| [*x, *x]).collect();
+    // Small speakers distort, and no canceller can compute that part of the echo.
+    let loud: Vec<[f32; 2]> = one.iter().map(|x| [(x * 8.0).tanh() / 8.0; 2]).collect();
+    let heard = room(&loud, rate, rate, 0.02, 0.0);
+    let left = |own: bool| {
+        let mut cleaner = Cleaner::new(rate, None);
+        cleaner.start(rate);
+        let mut out = vec![];
+        for (i, (heard, played)) in heard.chunks(480).zip(played.chunks(480)).enumerate() {
+            let at = 100.0 + i as f64 / 100.0;
+            cleaner.hear(heard, at);
+            cleaner.play(played, at);
+            cleaner.speaks(own && i > 200, at + 0.01);
+            out.extend(cleaner.take());
+        }
+        decibels(part(&out, 3.0, 5.9))
+    };
+    let (conch, video) = (left(true), left(false));
+    assert!(conch < video - 10.0, "{conch:.1} dB and {video:.1} dB");
+}
+#[test]
+fn conch_does_not_hear_itself_after_the_microphone_stalled() {
+    let mut cleaner = Cleaner::new(16_000.0, None);
+    let heard = speech(31, 16_000, 5.0);
+    let mut out = vec![];
+    for (i, piece) in heard.chunks(800).enumerate() {
+        let at = i as f64 * 0.05;
+        // Between 2.0 and 3.8 nothing comes. Conch speaks until 2.5.
+        let now = 100.0
+            + if (2.0..3.8).contains(&at) {
+                3.8
+            } else {
+                at + 0.05
+            };
+        if at == 2.0 {
+            for look in 0..36 {
+                cleaner.speaks(look < 10, 102.0 + look as f64 * 0.05);
+            }
+        }
+        cleaner.hear(piece, 100.0 + at);
+        cleaner.speaks(false, now);
+        if now != 103.8 || at > 3.7 {
+            out.extend(cleaner.take());
+        }
+    }
+    assert!(part(&out, 2.01, 2.75).iter().all(|x| *x == 0.0));
+    assert!(decibels(part(&out, 3.0, 5.0)) > -40.0);
+}
+#[test]
+fn what_still_waits_comes_when_the_microphone_is_turned_off() {
+    let mut cleaner = Cleaner::new(16_000.0, None);
+    cleaner.start(48_000.0);
+    cleaner.hear(&speech(3, 16_000, 0.2), 10.0);
+    assert!(cleaner.take().is_empty());
+    assert_eq!(cleaner.rest().len(), 3_200);
+}
+#[test]
+fn sound_from_before_what_is_known_of_the_mac_is_not_trusted() {
+    let mut cleaner = Cleaner::new(16_000.0, None);
+    cleaner.start(48_000.0);
+    let heard = speech(31, 16_000, 6.0);
+    let played = speech(77, 48_000, 6.0);
+    let mut out = vec![];
+    // Conch speaks from the first second on. From the third to the fifth nothing is read.
+    for (i, (heard, played)) in heard.chunks(800).zip(played.chunks(2_400)).enumerate() {
+        let at = i as f64 * 0.05;
+        let played: Vec<_> = played.iter().map(|x| [*x; 2]).collect();
+        cleaner.play(&played, 100.0 + at);
+        cleaner.hear(heard, 100.0 + at);
+        cleaner.speaks(at > 1.0, 100.05 + at);
+        if !(3.0..4.9).contains(&at) {
+            out.extend(cleaner.take());
+        }
+    }
+    let heard = |from, to| part(&out, from, to).iter().any(|x| *x != 0.0);
+    assert!(heard(2.6, 2.9));
+    // Only the last second of what the Mac played is kept.
+    let unknown = part(&out, 3.05, 3.8);
+    assert!(unknown.iter().all(|x| *x == 0.0), "{}", decibels(unknown));
+    assert!(heard(5.0, 5.8));
+}
+#[test]
+fn only_what_the_microphone_lost_is_missing() {
+    let mut cleaner = Cleaner::new(16_000.0, None);
+    let mut partial = vec![];
+    for at in [10.0, 10.1, 10.2, 10.7, 10.8] {
+        cleaner.hear(&[0.1; 1_600], at);
+        cleaner.take();
+        partial.push(cleaner.partial());
+    }
+    assert_eq!(partial, [false, false, false, true, false]);
 }

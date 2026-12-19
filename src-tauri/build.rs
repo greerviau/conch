@@ -3,6 +3,10 @@ fn main() {
         cc::Build::new()
             .file("src/macos.m")
             .flag("-fobjc-arc")
+            // The oldest macOS of tauri.conf.json. Without it, Conch does not start on a Mac that
+            // lacks a newer call, even when that call is never made.
+            .flag("-mmacosx-version-min=11.0")
+            .flag("-Werror=unguarded-availability")
             .compile("conch_macos");
         println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=AppKit");

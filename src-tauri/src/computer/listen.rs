@@ -15,6 +15,8 @@ use crate::{
     session::Phase,
     shortcuts::{Escape, NativeRegistry},
 };
+use std::cell::Cell;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{
@@ -45,8 +47,8 @@ pub enum Note {
     Escape,
     /// The settings now, or nothing while computer use is off.
     Configure(Option<Options>),
-    /// Audio and the end of the capture with this number.
-    Audio(u64, Vec<f32>),
+    /// Audio of the capture with this number, and the end of that capture.
+    Audio(u64, Heard),
     Closed(u64, Option<String>),
     Recognized(u64, Result<Text, String>),
     Judged(u64, Option<Verdict>),
@@ -63,11 +65,23 @@ pub struct Situation {
     pub asking: Option<u64>,
     pub dictating: bool,
 }
+/// A piece of what the microphone heard, at the rate of the recognizer.
+#[derive(Debug)]
+pub struct Heard {
+    pub samples: Vec<f32>,
+    /// The time until which the microphone heard it.
+    pub until: Instant,
+    /// Whether it can lack words of the user, because Conch itself spoke or a part was lost.
+    pub partial: bool,
+}
 /// What listening needs from the rest of Conch.
 pub trait Room {
     fn situation(&self) -> Situation;
-    /// Nobody speaks now. What comes next is called off by what the user does from here on.
-    fn silent(&mut self);
+    /// How often the user called something off.
+    fn withdrawals(&self) -> u64;
+    /// Nobody spoke until `withdrawals` was the number of them. The next one calls off what is said
+    /// from here on.
+    fn silent(&mut self, withdrawals: u64);
     /// The number of the verdict that is still of use.
     fn judging(&mut self, number: Option<u64>);
     /// Starts or stops the microphone. `open` is for one that stays on, which hears while Conch
@@ -80,6 +94,26 @@ pub trait Room {
     fn level(&mut self, level: f32);
 }
 
+/// How often the user called something off, with the times when that changed.
+#[derive(Default)]
+struct Withdrawals(VecDeque<(Instant, u64)>);
+impl Withdrawals {
+    const KEPT: usize = 16;
+    fn note(&mut self, count: u64, now: Instant) {
+        if self.0.back().is_none_or(|(_, last)| *last != count) {
+            if self.0.len() == Self::KEPT {
+                self.0.pop_front();
+            }
+            self.0.push_back((now, count));
+        }
+    }
+    /// The number at `time`, or the oldest one that is known.
+    fn at(&self, time: Instant) -> u64 {
+        let before = self.0.iter().rev().find(|(since, _)| *since <= time);
+        before.or(self.0.front()).map_or(0, |(_, count)| *count)
+    }
+}
+
 /// How much audio each level is of: 50 ms.
 const LEVEL: usize = crate::audio::RATE as usize / 20;
 
@@ -90,6 +124,9 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
     let (mut capture, mut open, mut dictated) = (0, false, false);
     let mut on = false;
     let mut recent = vec![];
+    // What the microphone heard after this is still on its way. None while it is off.
+    let mut heard = None::<Instant>;
+    let mut withdrawals = Withdrawals::default();
     loop {
         let note = if voice.idle() {
             match notes.recv() {
@@ -103,14 +140,22 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         };
-        if !voice.underway() {
-            room.silent();
+        let time = Instant::now();
+        withdrawals.note(room.withdrawals(), time);
+        let silent = !voice.underway();
+        if silent {
+            room.silent(withdrawals.at(heard.unwrap_or(time)));
         }
         let now = room.situation();
-        let mut acts = voice.situation(now.busy, now.asking);
+        let late = heard.map_or(0.0, |heard| heard.elapsed().as_secs_f64());
+        let late = (late * crate::audio::RATE as f64) as usize;
+        let mut acts = voice.situation(now.busy, now.asking, late);
         // Dictation comes first: Conch listens to nothing else meanwhile.
         if now.dictating && !dictated {
             acts.extend(voice.cancel());
+        }
+        if dictated && !now.dictating {
+            voice.skip();
         }
         dictated = now.dictating;
         acts.extend(match note {
@@ -140,10 +185,15 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
                 on = false;
                 voice.quit()
             }
-            Some(Note::Audio(number, samples)) if number == capture && !now.dictating => {
-                let acts = voice.feed(&samples);
+            Some(Note::Audio(number, piece)) if number == capture && now.dictating => {
+                heard = Some(piece.until);
+                vec![]
+            }
+            Some(Note::Audio(number, piece)) if number == capture => {
+                heard = Some(piece.until);
+                let acts = voice.feed(&piece.samples, piece.partial);
                 if shown.on {
-                    recent.extend(samples);
+                    recent.extend(piece.samples);
                     if recent.len() >= LEVEL {
                         room.level(voice.level(&recent));
                         recent.clear();
@@ -151,12 +201,30 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
                 }
                 acts
             }
-            Some(Note::Closed(number, error)) if number == capture => voice.closed(error),
+            Some(Note::Closed(number, error)) if number == capture => {
+                heard = None;
+                voice.closed(error)
+            }
             Some(Note::Recognized(number, text)) => voice.recognized(number, text),
             Some(Note::Judged(number, verdict)) => voice.judged(number, verdict),
             Some(Note::Audio(..) | Note::Closed(..) | Note::Asking) => vec![],
         });
+        if silent && voice.underway() {
+            // It takes a while until speech is told from noise, so it began earlier. What the
+            // shortcut begins has no speech yet and begins now.
+            let began = match (heard, voice.since()) {
+                (Some(heard), Some(ago)) => {
+                    let ago = ago as f64 / crate::audio::RATE as f64;
+                    heard.checked_sub(Duration::from_secs_f64(ago))
+                }
+                _ => None,
+            };
+            room.silent(withdrawals.at(began.unwrap_or(time)));
+        }
         for act in acts {
+            if let Act::Microphone(on) = act {
+                heard = on.then(Instant::now);
+            }
             perform(act, room, &mut capture, open || voice.answering());
         }
         room.judging(voice.judging());
@@ -575,8 +643,11 @@ impl Conch {
     }
 }
 impl Room for Conch {
-    fn silent(&mut self) {
-        self.withdrawals = self.app.state::<Computer>().control.withdrawals();
+    fn withdrawals(&self) -> u64 {
+        self.app.state::<Computer>().control.withdrawals()
+    }
+    fn silent(&mut self, withdrawals: u64) {
+        self.withdrawals = withdrawals;
         self.heard = false;
     }
     fn judging(&mut self, number: Option<u64>) {
@@ -726,12 +797,21 @@ fn hear(
         }
     }
     let device = state.inner.locked().settings.microphone.clone();
-    let send = |samples: &[f32]| {
-        let _ = notes.send(Note::Audio(capture, samples.to_vec()));
+    let send = |piece: Heard| {
+        let _ = notes.send(Note::Audio(capture, piece));
+    };
+    let plain = |samples: &[f32]| {
+        send(Heard {
+            samples: samples.to_vec(),
+            until: Instant::now(),
+            partial: false,
+        });
     };
     if open {
         let computer = app.state::<Computer>();
-        let speaking = || computer.talking();
+        // Speech that begins and ends between two looks counts too.
+        let looked = Cell::new(Instant::now());
+        let speaking = || computer.talked(looked.replace(Instant::now()));
         return ears::listen(&device, &stop, speaking, send);
     }
     let mut sent = 0;
@@ -742,13 +822,13 @@ fn hear(
         || (),
         Arc::new(AtomicU32::new(0)),
         |samples| {
-            send(&samples[sent..]);
+            plain(&samples[sent..]);
             sent = samples.len();
         },
     );
     match captured {
         Ok(Some(captured)) => {
-            send(&captured.samples[sent.min(captured.samples.len())..]);
+            plain(&captured.samples[sent.min(captured.samples.len())..]);
             Ok(())
         }
         Ok(None) => Ok(()),

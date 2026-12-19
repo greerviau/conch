@@ -27,9 +27,11 @@ impl Room for Fake {
     fn situation(&self) -> Situation {
         *self.now.locked()
     }
-    fn silent(&mut self) {
-        let mut withdrawn = self.withdrawn.locked();
-        withdrawn.1 = withdrawn.0;
+    fn withdrawals(&self) -> u64 {
+        self.withdrawn.locked().0
+    }
+    fn silent(&mut self, withdrawals: u64) {
+        self.withdrawn.locked().1 = withdrawals;
     }
     fn judging(&mut self, number: Option<u64>) {
         *self.judging.locked() = number;
@@ -99,11 +101,23 @@ impl Fake {
     fn send(&self, note: Note) {
         self.notes.send(note).unwrap();
     }
+    fn hear(&self, capture: u64, samples: Vec<f32>) {
+        let until = Instant::now();
+        let partial = false;
+        self.send(Note::Audio(
+            capture,
+            Heard {
+                samples,
+                until,
+                partial,
+            },
+        ));
+    }
     fn speak(&self, capture: u64) {
         let part: Vec<f32> = (0..1600).map(|i| 0.1 * (i as f32 * 0.3).sin()).collect();
-        self.send(Note::Audio(capture, vec![0.0; 1600]));
+        self.hear(capture, vec![0.0; 1600]);
         for _ in 0..15 {
-            self.send(Note::Audio(capture, part.clone()));
+            self.hear(capture, part.clone());
         }
     }
     fn wait(&self, for_this: &Seen) {
@@ -161,13 +175,14 @@ fn words_that_are_called_off_while_they_are_recognized_are_not_sent() {
     fake.wait(&microphone(1, true, true));
     let say = || {
         fake.speak(1);
-        fake.send(Note::Audio(1, vec![0.0; 24_000]));
+        fake.hear(1, vec![0.0; 24_000]);
     };
     say();
     fake.wait(&Seen::CalledOff);
     assert_eq!(fake.submitted(), 0);
-    // What the user says afterwards counts again.
-    std::thread::sleep(TICK * 3);
+    // What the user says afterwards counts again. All of it comes at once here, so it seems to have
+    // begun earlier.
+    std::thread::sleep(Duration::from_millis(500));
     say();
     fake.wait(&Seen::Act(Act::Submit {
         words: "open Mail".into(),
@@ -219,6 +234,7 @@ fn dictation_ends_listening_and_nothing_is_heard_meanwhile() {
     assert!(!fake.seen.locked().contains(&Seen::Act(Act::Speaking(true))));
     fake.now.locked().dictating = false;
     std::thread::sleep(TICK * 2);
+    fake.hear(1, vec![0.0; 8_000]);
     fake.speak(1);
     fake.wait(&Seen::Act(Act::Speaking(true)));
 }
@@ -265,7 +281,7 @@ fn the_widget_learns_how_loud_the_user_is_but_nothing_of_the_wait_for_a_wake_wor
     // Small parts are put together, so the widget gets no more than 20 levels a second.
     let say = |loud: f32, parts: usize| {
         for _ in 0..parts {
-            fake.send(Note::Audio(1, vec![loud; 400]));
+            fake.hear(1, vec![loud; 400]);
         }
     };
     // The noise of the room is no speech.
@@ -449,11 +465,185 @@ fn the_microphone_opens_when_conch_asks_and_hears_the_yes() {
     fake.send(Note::Asking);
     // It hears while Conch speaks, so it needs the echo cancellation.
     fake.wait(&microphone(1, true, true));
+    fake.hear(1, vec![0.0; 8_000]);
     fake.speak(1);
     for _ in 0..15 {
-        fake.send(Note::Audio(1, vec![0.0; 1600]));
+        fake.hear(1, vec![0.0; 1600]);
     }
     fake.wait(&Seen::Act(Act::Answer(3, true)));
     fake.now.locked().asking = None;
     fake.wait(&microphone(1, false, false));
+}
+
+/// Sends one second of silence. The speech that begins 0.3 seconds later comes only `late` after
+/// the silence, and `meanwhile` runs right before.
+fn on_its_way(fake: &Fake, late: Duration, meanwhile: impl FnOnce()) {
+    fake.hear(1, vec![0.0; 16_000]);
+    std::thread::sleep(late);
+    meanwhile();
+    std::thread::sleep(TICK * 3);
+    let begun = Instant::now() - late - TICK * 3;
+    let speech: Vec<f32> = (0..1600).map(|i| 0.1 * (i as f32 * 0.3).sin()).collect();
+    for i in 0..25 {
+        let part = if (3..13).contains(&i) {
+            speech.clone()
+        } else {
+            vec![0.0; 1600]
+        };
+        let until = begun + Duration::from_millis(100) * (i + 1);
+        let piece = Heard {
+            samples: part,
+            until,
+            partial: false,
+        };
+        fake.send(Note::Audio(1, piece));
+    }
+}
+#[test]
+fn a_yes_that_was_said_before_the_question_came_is_no_answer() {
+    let options = Options {
+        wake: true,
+        approval: super::super::voice::Approval::Yes,
+        phrases: Phrase::new("Hey Jarvis").into_iter().collect(),
+        ..Options::default()
+    };
+    let fake = room(options, "Yes.", false);
+    fake.wait(&microphone(1, true, true));
+    let now = fake.now.clone();
+    on_its_way(&fake, Duration::from_millis(500), || {
+        *now.locked() = Situation {
+            busy: true,
+            asking: Some(3),
+            dictating: false,
+        };
+    });
+    std::thread::sleep(TICK * 5);
+    let allowed = Seen::Act(Act::Answer(3, true));
+    assert!(!fake.seen.locked().contains(&allowed));
+    // One that is said afterwards counts.
+    fake.speak(1);
+    fake.hear(1, vec![0.0; 24_000]);
+    fake.wait(&allowed);
+}
+#[test]
+fn a_yes_that_was_heard_while_conch_spoke_is_no_answer() {
+    let options = Options {
+        wake: true,
+        approval: super::super::voice::Approval::Yes,
+        phrases: Phrase::new("Hey Jarvis").into_iter().collect(),
+        ..Options::default()
+    };
+    let fake = room(options, "Yes.", false);
+    fake.wait(&microphone(1, true, true));
+    fake.now.locked().asking = Some(3);
+    std::thread::sleep(TICK * 3);
+    let speech: Vec<f32> = (0..16_000).map(|i| 0.1 * (i as f32 * 0.3).sin()).collect();
+    for (partial, samples) in [
+        (true, vec![0.0; 8_000]),
+        (true, speech),
+        (false, vec![0.0; 24_000]),
+    ] {
+        for part in samples.chunks(1_600) {
+            let piece = Heard {
+                samples: part.to_vec(),
+                until: Instant::now(),
+                partial,
+            };
+            fake.send(Note::Audio(1, piece));
+        }
+    }
+    std::thread::sleep(TICK * 5);
+    let allowed = Seen::Act(Act::Answer(3, true));
+    assert!(!fake.seen.locked().contains(&allowed));
+    fake.speak(1);
+    fake.hear(1, vec![0.0; 24_000]);
+    fake.wait(&allowed);
+}
+#[test]
+fn a_stop_calls_off_words_that_were_said_before_it_and_came_after_it() {
+    let fake = waiting("Hey Jarvis, open Mail");
+    let withdrawn = fake.withdrawn.clone();
+    on_its_way(&fake, Duration::from_millis(500), || {
+        withdrawn.locked().0 += 1
+    });
+    fake.wait(&Seen::CalledOff);
+    assert_eq!(fake.submitted(), 0);
+}
+#[test]
+fn a_stop_calls_off_words_that_had_just_begun() {
+    let fake = listening(true, "Open Mail");
+    fake.send(Note::Key(true));
+    fake.send(Note::Key(false));
+    fake.wait(&microphone(1, true, true));
+    fake.hear(1, vec![0.0; 16_000]);
+    fake.send(Note::Cancel);
+    fake.wait(&Seen::State(State::Live));
+    let begun = Instant::now();
+    // The words begin 0.1 seconds after that, and the user stops Conch 0.15 seconds later.
+    std::thread::sleep(Duration::from_millis(250));
+    fake.withdrawn.locked().0 += 1;
+    std::thread::sleep(TICK * 3);
+    let speech: Vec<f32> = (0..1600).map(|i| 0.1 * (i as f32 * 0.3).sin()).collect();
+    for i in 1..25 {
+        let piece = Heard {
+            samples: if (2..11).contains(&i) {
+                speech.clone()
+            } else {
+                vec![0.0; 1600]
+            },
+            until: begun + Duration::from_millis(100) * i,
+            partial: false,
+        };
+        fake.send(Note::Audio(1, piece));
+    }
+    fake.wait(&Seen::CalledOff);
+    assert_eq!(fake.submitted(), 0);
+}
+#[test]
+fn a_request_by_shortcut_right_after_a_stop_counts() {
+    let fake = waiting("Open Mail");
+    fake.hear(1, vec![0.0; 16_000]);
+    std::thread::sleep(Duration::from_millis(200));
+    fake.withdrawn.locked().0 += 1;
+    std::thread::sleep(TICK * 3);
+    fake.send(Note::Key(true));
+    fake.wait(&Seen::Act(Act::Speaking(true)));
+    for _ in 0..4 {
+        fake.hear(1, vec![0.0; 1600]);
+    }
+    fake.speak(1);
+    std::thread::sleep(TAP);
+    fake.send(Note::Key(false));
+    fake.hear(1, vec![0.0; 24_000]);
+    fake.wait(&Seen::Act(Act::Submit {
+        words: "Open Mail".into(),
+        overheard: false,
+    }));
+}
+#[test]
+fn the_end_of_a_dictation_is_no_request() {
+    let fake = waiting("Hey Jarvis, open Mail");
+    fake.now.locked().dictating = true;
+    std::thread::sleep(TICK * 3);
+    fake.hear(1, vec![0.0; 1600]);
+    let begun = Instant::now();
+    std::thread::sleep(Duration::from_millis(600));
+    fake.now.locked().dictating = false;
+    std::thread::sleep(TICK * 3);
+    // The last words of the dictation come only now.
+    let speech: Vec<f32> = (0..1600).map(|i| 0.1 * (i as f32 * 0.3).sin()).collect();
+    for i in 1..25 {
+        let piece = Heard {
+            samples: if i <= 6 {
+                speech.clone()
+            } else {
+                vec![0.0; 1600]
+            },
+            until: begun + Duration::from_millis(100) * i,
+            partial: false,
+        };
+        fake.send(Note::Audio(1, piece));
+    }
+    std::thread::sleep(TICK * 5);
+    assert!(!fake.seen.locked().contains(&Seen::Act(Act::Speaking(true))));
 }
