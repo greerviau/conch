@@ -737,3 +737,22 @@ it("marks the button that macOS has the pointer over, and no other", async () =>
   pointer(null);
   expect(marked()).toEqual([]);
 });
+it("marks what scrolls under a pointer that stands still", async () => {
+  await start(asking);
+  const allow = screen.getByRole("button", { name: "Allow once" });
+  const refuse = screen.getByRole("button", { name: "Do not allow" });
+  const marked = () => [...document.querySelectorAll("[data-hover]")];
+  let under = allow;
+  const found = vi
+    .spyOn(document, "elementFromPoint")
+    .mockImplementation(() => under);
+  pointer([60, 200]);
+  expect(marked()).toEqual([allow]);
+  under = refuse;
+  fireEvent.scroll(screen.getByLabelText("Request details"));
+  expect(marked()).toEqual([refuse]);
+  pointer(null);
+  fireEvent.scroll(screen.getByLabelText("Request details"));
+  expect(marked()).toEqual([]);
+  found.mockRestore();
+});

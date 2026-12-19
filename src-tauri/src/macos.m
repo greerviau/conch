@@ -166,15 +166,22 @@ static void conch_cursor_in_back(void) {
 @property(nonatomic) NSCursor *shape;
 // Whether the page has not answered yet, and whether the pointer moved meanwhile.
 @property(nonatomic) BOOL asking, again;
+// Counts the times that the pointer left. An answer from before that is old.
+@property(nonatomic) NSUInteger left;
 @end
 @implementation ConchHover
 - (void)run:(NSString *)script then:(void (^)(id found, NSError *error))then {
     ((void (*)(id, SEL, NSString *, id))objc_msgSend)(self.page, NSSelectorFromString(@"evaluateJavaScript:completionHandler:"), script, then);
 }
 - (void)show:(NSCursor *)shape {
-    // The app below may have set its own shape by now, so an arrow stays as it is.
-    if (shape || (self.shape && self.shape != NSCursor.arrowCursor)) [shape ?: NSCursor.arrowCursor set];
+    [shape set];
     self.shape = shape;
+}
+// Takes back the last shape, unless the app below has set its own by now.
+- (void)restore {
+    NSCursor *now = NSCursor.currentSystemCursor, *last = self.shape;
+    self.shape = nil;
+    if (last && now && NSEqualPoints(now.hotSpot, last.hotSpot) && NSEqualSizes(now.image.size, last.image.size)) [NSCursor.arrowCursor set];
 }
 // Tells the page where the pointer is now and shows the shape that its styles want there.
 - (void)look {
@@ -186,23 +193,32 @@ static void conch_cursor_in_back(void) {
     NSPoint at = [self.page convertPoint:self.page.window.mouseLocationOutsideOfEventStream fromView:nil];
     if (!self.page.isFlipped) at.y = NSHeight(self.page.bounds) - at.y;
     self.asking = YES;
+    NSUInteger left = self.left;
     NSString *script = [NSString stringWithFormat:@"(() => { const at = [%f, %f]; window.dispatchEvent(new CustomEvent('conch-near', {detail: at})); const under = document.elementFromPoint(...at); return under ? getComputedStyle(under).cursor : ''; })()", at.x, at.y];
     [self run:script then:^(id found, NSError *error) {
         (void)error;
+        if (left != self.left) return;
         self.asking = NO;
         bool again = self.again;
         self.again = NO;
-        if (!self.near || self.dragging) return;
+        if (self.dragging) return;
         NSDictionary<NSString *, NSCursor *> *shapes = @{@"grab": NSCursor.openHandCursor, @"pointer": NSCursor.pointingHandCursor, @"text": NSCursor.IBeamCursor};
         [self show:([found isKindOfClass:NSString.class] ? shapes[found] : nil) ?: NSCursor.arrowCursor];
         if (again) [self look];
     }];
 }
+- (void)leave {
+    self.near = NO;
+    self.left++;
+    self.asking = NO;
+    self.again = NO;
+    [self run:@"window.dispatchEvent(new CustomEvent('conch-near', {detail: null}))" then:nil];
+    if (!self.dragging) [self restore];
+}
 // Only a move of the pointer counts, not a widget that appears under it.
 - (void)forget {
-    self.near = NO;
-    [self run:@"window.dispatchEvent(new CustomEvent('conch-near', {detail: null}))" then:nil];
-    if (!self.dragging) [self show:nil];
+    self.dragging = NO;
+    [self leave];
 }
 - (void)drag {
     self.dragging = YES;
@@ -211,7 +227,7 @@ static void conch_cursor_in_back(void) {
 - (void)drop {
     self.dragging = NO;
     if (self.near) [self look];
-    else [self show:nil];
+    else [self restore];
 }
 - (void)mouseEntered:(NSEvent *)event {
     (void)event;
@@ -223,7 +239,7 @@ static void conch_cursor_in_back(void) {
 }
 - (void)mouseExited:(NSEvent *)event {
     (void)event;
-    [self forget];
+    [self leave];
 }
 @end
 static ConchHover *conch_hover;
@@ -370,7 +386,7 @@ void conch_widget_drag(void *window) {
     if (conch_hover.shape == NSCursor.openHandCursor) [conch_hover drag];
     dragging = [NSTimer timerWithTimeInterval:1.0 / 120 repeats:YES block:^(NSTimer *timer) {
         NSWindow *moved = weak;
-        if (!moved || !moved.isVisible || !(NSEvent.pressedMouseButtons & 1)) {
+        if (!moved || !conch_widget_shown((__bridge void *)moved) || !(NSEvent.pressedMouseButtons & 1)) {
             [timer invalidate];
             // The button can go up outside, where the page sees no click.
             if (went) [conch_hover run:@"window.dispatchEvent(new CustomEvent('conch-dragged'))" then:nil];

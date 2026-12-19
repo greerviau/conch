@@ -636,7 +636,7 @@ mod tests {
             let (now, before) = (line(&long, size), line(&long, Small));
             assert!(near(now.1, before.1), "{now:?} {before:?}");
         }
-        assert!(Medium.font() < Large.font());
+        assert!(Small.font() < Medium.font() && Medium.font() < Large.font());
         // A note beside a drawing keeps its size.
         assert!(native::size(one, NOTE, None).1 < small.1);
     }

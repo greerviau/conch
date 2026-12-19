@@ -476,14 +476,20 @@ export function Widget() {
     const talked = listen<boolean>("computer-talking", (e) =>
       setTalking(e.payload),
     );
-    const pointer = (e: Event) => {
-      const at = (e as CustomEvent<[number, number] | null>).detail;
-      setNear(at !== null);
+    let at: [number, number] | null = null;
+    const mark = () => {
       const under = at && document.elementFromPoint(...at)?.closest("button");
       hovered.current?.removeAttribute("data-hover");
       under?.setAttribute("data-hover", "");
       hovered.current = under ?? null;
     };
+    const pointer = (e: Event) => {
+      at = (e as CustomEvent<typeof at>).detail;
+      setNear(at !== null);
+      mark();
+    };
+    // What scrolls moves under a pointer that stands still. The event does not bubble.
+    document.addEventListener("scroll", mark, true);
     window.addEventListener("conch-near", pointer);
     // The button can go up outside, where the page sees no click that gives the keyboard back.
     const moved = () => {
@@ -512,6 +518,7 @@ export function Widget() {
       void seen.then((stop) => stop());
       void talked.then((stop) => stop());
       window.removeEventListener("conch-near", pointer);
+      document.removeEventListener("scroll", mark, true);
       window.removeEventListener("conch-dragged", moved);
     };
   }, []);
