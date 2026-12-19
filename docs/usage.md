@@ -276,7 +276,7 @@ Hide in full screen, on by default, takes the widget off the screen while an app
 With Keep mic open, the microphone stays on after you used the shortcut or the wake word, so you can go on talking. It turns off when you click the stop button in the widget, close the widget, or say "stop listening" or "close".
 While a task runs or you speak, Esc and "stop" end only that and leave the microphone on.
 
-The assistant gets what the microphone hears as overheard and ignores what is not for it. The widget then shows those words for seven seconds, so you can say it again when they were for Conch. Say the wake word first when you want no doubt. Echo cancellation takes out what the Mac plays, so neither a video nor Conch's own voice counts. Conch refuses to keep a microphone open that macOS cannot do this for.
+The assistant gets what the microphone hears as overheard and ignores what is not for it. The widget then shows those words for seven seconds, so you can say it again when they were for Conch. Say the wake word first when you want no doubt. Echo cancellation takes out what the Mac plays, so neither a video nor Conch's own voice counts. It costs about a fifth of a processor core, so it runs only while an app or Conch plays sound and for three seconds after. Conch refuses to keep a microphone open that macOS cannot do this for.
 
 Judge speech with Jev adds a second model that answers in about a tenth of a second. Jev decides which words are for Conch, so the others never reach the assistant, and it notices sooner that you have finished. Make a key at [TypeSafe](https://typesafe.ai), add `export JEV_API_KEY=<key>` to your shell's startup file, and restart Conch. Conch never saves the key. When Jev does not answer, Conch works as it does without it.
 
