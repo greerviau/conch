@@ -26,12 +26,38 @@
 - Status line: the note under the result that names how the result was cleaned and delivered, including the reason for a Clipboard fallback. It links to Logs for timing and details.
 - Basic cleanup: local deterministic removal of configured hesitation tokens with limited whitespace/punctuation repair. It always runs, and blank tokens leave the transcript unchanged.
 - Enhanced cleanup: optional model-assisted transcript cleanup using managed local S1-mini, an Assistant, or a Local endpoint, with Basic fallback on failure. Each profile chooses it, disabled by default; the endpoint, its model, and the Claude model are shared by every profile.
-- Assistant: a command-line program, Claude Code or Codex, that the user installed and signed in to and that Enhanced cleanup can run. It sends the masked transcript to its provider under the user's account, and Conch holds none of its credentials.
+- Assistant: a command-line program, Claude Code or Codex, that the user installed and signed in to. Enhanced cleanup and Computer use can run either, and Computer use can use Hermes instead. It sends what Conch gives it to its provider under the user's account, and Conch holds none of its credentials.
+- Computer use: the optional Mac feature, off by default, in which an assistant works in other apps at the user's spoken or typed request. It is separate from dictation, and dictation runs first.
+- Widget: the floating window where the user types a request for Computer use and sees what goes on, questions, and answers. It takes the keyboard only after a click in its text field, and the app in front stays in front. The Widget shortcut and a Wake word open it and listen at once. It opens at the chosen Position, and the user can drag it.
+- Size: how much the widget shows. Small is one line that grows for questions and answers, and Full also shows the steps and the words of a spoken request. Small by default.
+- Hide in full screen: the choice, on by default, that takes the widget off the screen while an app fills it, until the user calls it or Conch has a question.
+- Position: where the widget opens: a corner, the middle of an edge, or the center of the screen. Bottom right by default.
+- Show answers: where an answer appears: on the screen, at the bottom of the window that it is about, or in the widget. On the screen by default.
+- Quick actions: the choice, on by default, that lets actions in a row skip Cua Driver's wait after each one. Conch waits once, before it reads the screen again.
+- Clear answers: the choice of how long an answer stays, 30 seconds by default.
+- Hermes: an agent server that the user runs, which Computer use can use as its assistant. It keeps tools of its own, which run on its server and pass none of Conch's checks. Conch reads its key from `HERMES_API_KEY` and never saves it.
+- Keep mic open: the choice, off by default, that leaves the microphone on after a request until the user clicks the stop button, closes the widget, or says so. What it hears without a wake word is Overheard.
+- Overheard: words that reach the assistant without a wake word or the shortcut, so they can be meant for someone else. The assistant ignores them then.
+- Muted: the state in which nothing that is said reaches the assistant or Jev, until the user says "unmute" or a wake word, or uses the shortcut or the microphone button. The microphone stays on to hear that.
+- Wake word: a phrase that opens the widget and begins a request, "Hey Jarvis" unless the user adds others. Wake with chooses typed phrases or openWakeWord files, and only the chosen kind runs. Conch compares a typed phrase by sound with what the smallest installed recognition model wrote, and runs an openWakeWord model from a file on the sound itself.
+- Sensitivity: how far what was heard may be from a wake word: Low, Balanced, or High.
+- Jev: a model of TypeSafe that answers questions with probabilities. With Judge speech with Jev, it decides what is meant for Conch and when a request is finished. Conch reads its key from `JEV_API_KEY` and never saves it.
+- Unfinished request: the words of a request that the user still speaks. With Start working, Claude Code or Codex gets those that are surely meant for Conch and may only open, switch, follow links, select, and scroll, and nothing that needs an Approval.
+- Your context: what the user wrote about themselves for the assistant, which gets it with every request.
+- Memory: what the user asked Conch to remember, which the assistant gets with every request. Off by default.
+- Screenshot: a picture of a window or of the main screen that the user asks for. It goes to the clipboard, and into a file when they want one.
+- Drawing: a loop, an outline, or an arrow that Conch draws by hand over what an answer is about. Clicks go through it, and a click or a scroll clears it.
+- Note: the words beside a drawing. Together, the notes can be the whole answer.
+- Spoken answer: the answer read aloud, off by default, by the Supertonic 3 voice model in a process of its own or by the macOS voice.
+- Request: one task the user speaks or types in the widget. A new request replaces the one that runs.
+- Approval: the user's click on Allow once for one action of a request, or a spoken yes when Approve with allows that. It counts only while nothing that matters changed in the window since Conch asked. A running clock and new lines in a chat do not matter.
+- App access: what Computer use asks about in an app, chosen under Ask before: Nothing, Sending, deleting, paying, Every action, or Blocked. An app's own choice decides for it. Without one, terminals, code editors, and System Settings have theirs, and every other app has the one for any app.
+- Cua Driver: the separate app that reads windows and sends clicks and keys for Computer use. It holds the Accessibility and Screen Recording permissions that Computer use needs.
 - Microphone: the input device Conch records from. System default follows the system input, and a chosen device that is not connected falls back to it.
 - Protected span: transcript text that mappings or exact repository matches identify for preservation through cleanup.
 - Recording indicator: the small, nonactivating overlay above other applications. It shows level bars and the duration while recording, flat grey bars that fade in and out at 0:00 until the microphone sends its first audio or the recording fails because it sent none, circles that move as a wave while processing, and text only when the result was copied without a paste or something failed. With more than one profile, a person icon and the active profile's name follow the duration; clicking them while recording lists the profiles for a Profile switch. Otherwise clicks pass through it.
 - Indexed term: one entry of the vocabulary index. A file term is a relative path or file name; every other term is a declared symbol. Repositories in Vocabulary lists a repository's indexed terms in pages of 100.
-- Shortcut capture: the Settings control that records a pressed key or key combination while Conch pauses its registered recording shortcut.
+- Shortcut capture: the control that records a pressed key or key combination for the recording shortcut or the Widget shortcut while Conch pauses both.
 - Chunk: a span of a recording that ends at a pause and is recognized while recording continues. The recognizer can add a period and a capital at a cut inside a sentence. With English selected, Conch checks for a continuation when joining chunks, both before and after Enhanced cleanup. The audio after the last chunk is the tail.
 - Speculative recognition: recognizing the audio since the last chunk once speech is followed by 0.3 seconds of silence, before the recording stops. If no further speech follows when the recording stops, its text is the tail's text; otherwise it is discarded. It never commits a chunk. It is off in the application: a speculation still running at the stop delays the tail.
 - Stop-to-text time: the time from the end of a recording (hotkey release or Finish) to the delivered result. The logs record it with the time of each stage.

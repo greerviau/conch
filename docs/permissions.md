@@ -23,6 +23,11 @@ When a recording starts, Conch asks the app in front for its accessibility tree:
 Conch turns AXEnhancedUserInterface off again when the recording ends, unless it was already on, for example under VoiceOver.
 A browser takes about 2 s to build its tree, so a shorter dictation into a browser waits for it before the paste.
 Clipboard fallback reports the reason when permission, editability, or stable focus is missing.
+Computer use needs two more permissions, and both belong to Cua Driver, the separate app that does the clicking: Accessibility to click and type, and Screen Recording to see windows.
+Speaking a request needs the microphone access that dictation uses. Listen for a wake word uses it while Conch runs, and Keep mic open until you close the widget.
+With Listen for a wake word or Keep mic open, Conch also asks for System Audio Recording when something first plays, to take that sound out of the microphone. It is optional. Change it in System Settings > Privacy & Security > Screen & System Audio Recording.
+Conch needs neither of Cua Driver's permissions for itself. Turn off Cua Driver's switches in System Settings to end its access.
+The widget takes typing without bringing Conch to the front.
 Windows uses UI Automation Edit controls with a writable Value pattern and excludes password fields.
 Linux uses clipboard fallback for automatic delivery.
 Global shortcuts depend on the desktop session.

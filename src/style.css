@@ -9,6 +9,8 @@
   --text: #1b2421;
   --muted: #52605b;
   --accent: #21624f;
+  /* The shell of the logo without its tile. Its cream would vanish on white. */
+  --shell: #21624f;
   --accent-ink: #ffffff;
   --warn: #7d5208;
   --danger: #a03331;
@@ -37,6 +39,7 @@
     --text: #ecf1ed;
     --muted: #aab8b2;
     --accent: #8bd2b9;
+    --shell: #f4ecd8;
     --accent-ink: #0e211b;
     --warn: #e3c87b;
     --danger: #ff9993;
@@ -195,7 +198,7 @@ textarea {
   border-radius: 8px;
   padding: 4px 12px;
 }
-input:not([type="checkbox"]),
+input:not([type="checkbox"], [type="radio"]),
 select {
   height: 36px;
 }
@@ -422,6 +425,7 @@ kbd {
   margin-top: calc(-1 * var(--gap));
   padding-top: var(--gap);
 }
+.widget-body:focus-visible,
 .scroll:focus-visible {
   outline-offset: -2px;
 }
@@ -474,7 +478,8 @@ kbd {
 
 /* Settings */
 .group + .group,
-.group + details {
+.group + details,
+.setup-end + .group {
   margin-top: var(--gap);
 }
 .group > h2 {
@@ -524,7 +529,8 @@ kbd {
 .row-control input:not([type="checkbox"], [type="radio"]) {
   width: 320px;
 }
-.row-control > select:only-child {
+.row-control > select:only-child,
+.row-control .tag + select {
   min-width: min(160px, 100%);
 }
 .row.stack {
@@ -1368,7 +1374,461 @@ details.log[open] > summary .msg::after {
   background: var(--line);
 }
 
-/* Recording indicator: dark in both themes, because it floats over other apps. */
+/* Computer use */
+.controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 352px), 1fr));
+  gap: var(--gap);
+}
+.controls > .group {
+  margin: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.controls .rows {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+.controls .row {
+  flex: 1 0 auto;
+  gap: 8px;
+}
+.controls .row-control > select:only-child {
+  min-width: 0;
+}
+.controls .row:has(.shortcut-control) {
+  flex-direction: column;
+  align-items: stretch;
+}
+.controls .row-control:has(.shortcut-control) {
+  max-width: none;
+  justify-content: start;
+}
+.controls .shortcut-control {
+  justify-content: start;
+  gap: 4px 8px;
+}
+.controls .shortcut-control small {
+  text-align: left;
+}
+.controls .row-text .error {
+  display: block;
+  margin-top: 8px;
+}
+.with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.row-control .tag {
+  flex: none;
+}
+
+.with-icon svg {
+  flex: none;
+}
+.context {
+  display: block;
+  width: 100%;
+  min-height: 96px;
+  margin-top: 8px;
+}
+.setup-end {
+  margin-top: 16px;
+}
+.manual.wake-word {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+/* A small screen. Each place is as large as a pointer needs. */
+.places {
+  display: grid;
+  grid-template-columns: repeat(3, 40px);
+  padding: 4px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+}
+.places input {
+  border: 0;
+  width: 40px;
+  height: 26px;
+  margin: 0;
+  background: var(--edge);
+  background-clip: content-box;
+  padding: 8px 10px;
+  border-radius: 6px;
+  appearance: none;
+  cursor: pointer;
+}
+.places input:hover {
+  background-color: var(--accent);
+}
+.places input:checked {
+  background-color: var(--accent);
+  padding: 4px 6px;
+}
+
+/* The widget: the whole page in its own window */
+html.widget-surface,
+html.widget-surface body {
+  min-height: 0;
+  overflow: hidden;
+  background: none;
+}
+/* The window takes the measured height, which leaves out a margin at the end. */
+.widget {
+  padding-bottom: 12px;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+}
+/* The small widget is one line. Its close button sits on the corner, for which the window has
+   room at the top and at the right. */
+.small-widget {
+  padding: 12px 12px 0 0;
+}
+.widget.small {
+  position: relative;
+  padding: 0;
+}
+.small:has(input:focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+.small > .icon {
+  position: absolute;
+  z-index: 1;
+  top: -11px;
+  right: -11px;
+  width: 26px;
+  min-height: 26px;
+  background: var(--surface);
+  border-color: var(--edge);
+  border-radius: 50%;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.small.near > .icon,
+.small > .icon:focus-visible {
+  opacity: 1;
+}
+.small .widget-body {
+  padding: 14px 16px 4px;
+}
+.widget header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 8px 8px 0 16px;
+  user-select: none;
+  cursor: default;
+}
+.shell {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  background: var(--shell);
+  mask: url("/logo.svg") center / contain no-repeat;
+}
+.widget header h1 {
+  font-size: 15px;
+  letter-spacing: 0;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 620;
+}
+.widget-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 440px;
+  overflow-wrap: anywhere;
+  padding: 4px 16px 12px;
+  overflow-y: auto;
+}
+.widget ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.widget li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+}
+.widget li svg {
+  flex: none;
+  margin-top: 4px;
+  color: var(--accent);
+}
+.widget li:is(.failed, .stopped) svg {
+  color: var(--danger);
+}
+/* A typed text can be long. The approval shows it whole; a step needs only its start. */
+.widget li > span {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.widget .reply,
+.widget .fields p,
+.widget .ask h2 {
+  white-space: pre-wrap;
+}
+.widget .reply {
+  font-size: 16px;
+}
+.widget .heard {
+  color: var(--muted);
+}
+.widget .ask {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: min-content;
+}
+.widget .ask h2 {
+  font-size: 18px;
+}
+.widget .fields {
+  min-height: 40px;
+  max-height: 168px;
+  overflow-y: auto;
+  padding-inline: 12px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.widget-body::-webkit-scrollbar,
+.widget .fields::-webkit-scrollbar {
+  width: 8px;
+}
+.widget-body::-webkit-scrollbar-thumb,
+.widget .fields::-webkit-scrollbar-thumb {
+  background: var(--edge);
+  border-radius: 4px;
+}
+.widget .fields p {
+  padding-block: 8px;
+}
+.widget .fields p + p {
+  border-top: 1px solid var(--line);
+}
+.widget .warning {
+  color: var(--warn);
+  font-weight: 550;
+}
+.widget .ask .actions {
+  margin-top: 4px;
+}
+/* The field holds its buttons, so the form looks like the input. */
+.widget form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 12px;
+  padding: 6px;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+}
+.widget form:has(input:focus-visible) {
+  box-shadow: 0 0 0 1px var(--edge);
+}
+.widget.small form {
+  position: relative;
+  gap: 8px;
+  margin: 0;
+  padding-left: 12px;
+  border: 0;
+  box-shadow: none;
+}
+.widget.small form input {
+  padding: 0 2px;
+}
+/* The keys keep the line as high as plain text. */
+.widget .keys {
+  display: inline-flex;
+  gap: 3px;
+  margin: 0 2px;
+  vertical-align: middle;
+}
+.widget .keys kbd {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--soft);
+  color: var(--muted);
+  font:
+    500 12px/18px system-ui,
+    sans-serif;
+  text-align: center;
+}
+/* It lies over the empty input, where a placeholder would be. A press there moves the widget,
+   and a click goes into the input. */
+.hint {
+  position: absolute;
+  left: 46px;
+  right: 46px;
+  display: flex;
+  /* The dots sit on the line of the text, like periods. */
+  align-items: baseline;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 16px;
+  white-space: nowrap;
+}
+form:has(.waves.on) .hint {
+  right: 90px;
+}
+.hint [role="status"] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dots {
+  display: flex;
+  flex: none;
+  gap: 3px;
+}
+.dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: hop 1.2s ease-in-out infinite;
+}
+.dots span:nth-child(2) {
+  animation-delay: 150ms;
+}
+.dots span:nth-child(3) {
+  animation-delay: 300ms;
+}
+@keyframes hop {
+  0%,
+  60%,
+  100% {
+    transform: none;
+    opacity: 0.55;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+.widget form input {
+  flex: 1;
+  height: 32px;
+  padding: 0 4px 0 10px;
+  background: none;
+  border: 0;
+  outline: none;
+  font-size: 16px;
+}
+.widget form button {
+  flex: none;
+  width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-color: transparent;
+  border-radius: 50%;
+}
+.widget .control {
+  position: relative;
+  background: none;
+}
+.control span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--accent);
+  opacity: 0;
+  transform: scale(0.4);
+  transition:
+    opacity 180ms ease-out,
+    transform 220ms ease-out;
+}
+.control .shown {
+  opacity: 1;
+  transform: none;
+}
+.control .muted {
+  color: var(--text);
+}
+.control .stop {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+/* They come out of the place that the microphone leaves. */
+.waves {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  width: 0;
+  opacity: 0;
+  transform: translateX(24px) scale(0.6);
+  transition:
+    width 220ms ease-out,
+    opacity 180ms ease-out,
+    transform 220ms ease-out;
+}
+.waves.on {
+  width: 36px;
+  opacity: 1;
+  transform: none;
+}
+.waves .audio-bars {
+  flex: none;
+  margin-right: 8px;
+}
+.waves .audio-bars span {
+  background: var(--accent);
+}
+/* The words take the place of the note without moving the field. */
+.widget-body > :is(.note, .reply) {
+  min-height: 24px;
+}
+.widget-body > .saved {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+}
+.widget-body > .saved > button {
+  flex: none;
+}
+.spinner {
+  animation: turn 0.9s linear infinite;
+}
+@keyframes turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+  .control span,
+  .waves {
+    transition: none;
+  }
+}
+/* Recording indicator: the dark widget in both themes, because it floats over other apps. */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -1568,7 +2028,8 @@ body.overlay-surface {
   [data-starting] .audio-bars {
     animation: none;
   }
-  .wave span {
+  .wave span,
+  .dots span {
     animation: none;
   }
   .wave {
@@ -1786,8 +2247,12 @@ body.overlay-surface {
     max-width: 100%;
     flex-wrap: wrap;
   }
-  .row-control > select:only-child {
+  .row-control > select:only-child,
+  .row-control .tag + select {
     min-width: 0;
+  }
+  .row-control:has(.with-icon + select) {
+    justify-content: start;
   }
   .step > div {
     flex-basis: calc(100% - 36px);
@@ -1828,7 +2293,7 @@ body.overlay-surface {
   .profile-list > div button {
     padding-inline: 8px;
   }
-  .manual {
+  .manual:not(.wake-word) {
     flex-wrap: wrap;
   }
   .terms-tools .search {

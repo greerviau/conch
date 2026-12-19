@@ -1,5 +1,6 @@
 pub mod app;
 pub mod audio;
+pub mod computer;
 pub mod core;
 pub mod delivery;
 pub mod fold;
@@ -56,6 +57,34 @@ pub fn run() {
             app::logs_reveal,
             app::logs_copy,
             app::download,
+            computer::computer_needs,
+            computer::computer_driver,
+            computer::computer_grant,
+            computer::computer_sound,
+            computer::computer_enable,
+            computer::computer_shortcut,
+            computer::computer_open,
+            computer::computer_hide,
+            computer::computer_drag,
+            computer::computer_fit,
+            computer::computer_forget,
+            computer::computer_look,
+            computer::computer_release,
+            computer::computer_state,
+            computer::computer_submit,
+            computer::computer_linger,
+            computer::computer_clear,
+            computer::computer_mic_off,
+            computer::computer_stop,
+            computer::computer_drafting,
+            computer::computer_answer,
+            computer::computer_voice,
+            computer::computer_listen,
+            computer::computer_choices,
+            computer::computer_speech,
+            computer::computer_sample,
+            computer::computer_wake_model,
+            computer::computer_judge,
             update::check_update,
             update::install_update
         ])
@@ -88,6 +117,7 @@ pub fn run() {
                 tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
             ) {
                 let _ = app::cancel(app.clone());
+                computer::shutdown(app);
                 inference::shutdown(&app.state::<app::AppState>().workers);
             }
         });
