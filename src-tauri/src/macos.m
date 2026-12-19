@@ -86,7 +86,7 @@ void conch_overlay_visibility(void *window, bool visible) {
     content.wantsLayer = YES;
     content.layer.cornerRadius = NSHeight(content.bounds) / 2.0;
     content.layer.masksToBounds = YES;
-    if (visible) [panel orderFrontRegardless]; else [panel orderOut:nil];
+    conch_fade(panel, visible);
 }
 
 // Lets the indicator take clicks while it lists profiles. Clicks must not

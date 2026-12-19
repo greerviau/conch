@@ -1,5 +1,5 @@
 import { useId, type ReactNode } from "react";
-import { Close } from "./icons";
+import { Check, Close } from "./icons";
 
 /** An error or notice above a page, with a button that hides it. */
 export function Banner({
@@ -16,6 +16,7 @@ export function Banner({
       role={kind === "error" ? "alert" : "status"}
       className={`banner ${kind}`}
     >
+      {kind === "notice" && <Check size={16} />}
       <span>{children}</span>
       <button
         className="dismiss"
