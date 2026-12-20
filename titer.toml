@@ -25,5 +25,11 @@ command = ["cargo", "test", "--locked"]
 budget = "25m"
 # A mutant here shows nothing about the tests, so it only uses up the budget: the
 # runners load tool configuration themselves, no test runs the agent skill scripts,
-# and cargo test does not run the tests in examples.
-exclude_globs = ["vitest.config.ts", "eslint.config.js", ".agents/**", "src-tauri/examples/**"]
+# and the other examples have no tests. dictation_check.rs has tests that cargo test
+# runs, so it stays in.
+exclude_globs = [
+    "vitest.config.ts",
+    "eslint.config.js",
+    ".agents/**",
+    "src-tauri/examples/{cleanup_latency,context_benchmark,context_latency,focus_diagnostic,latency,microphone_start,overlay_focus,regression_check}.rs",
+]
