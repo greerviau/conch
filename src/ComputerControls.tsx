@@ -161,7 +161,7 @@ export function Controls({
       ? "Hermes waits for the whole request. Until then, Conch only gets ready."
       : EARLY.find(([id]) => id === draft.early)?.[2];
   return (
-    <div className="controls">
+    <>
       <Group title="Listening">
         <Row title="Widget shortcut">
           <ShortcutRecorder
@@ -281,7 +281,7 @@ export function Controls({
         </Row>
       </Group>
       <Memory draft={draft} onChange={onChange} />
-    </div>
+    </>
   );
 }
 

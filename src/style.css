@@ -1385,45 +1385,7 @@ details.log[open] > summary .msg::after {
 }
 
 /* Computer use */
-.controls {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 352px), 1fr));
-  gap: var(--gap);
-}
-.controls > .group {
-  margin: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-.controls .rows {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-.controls .row {
-  flex: 1 0 auto;
-  gap: 8px;
-}
-.controls .row-control > select:only-child {
-  min-width: 0;
-}
-.controls .row:has(.shortcut-control) {
-  flex-direction: column;
-  align-items: stretch;
-}
-.controls .row-control:has(.shortcut-control) {
-  max-width: none;
-  justify-content: start;
-}
-.controls .shortcut-control {
-  justify-content: start;
-  gap: 4px 8px;
-}
-.controls .shortcut-control small {
-  text-align: left;
-}
-.controls .row-text .error {
+.row-text .error {
   display: block;
   margin-top: 8px;
 }
