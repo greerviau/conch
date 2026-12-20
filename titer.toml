@@ -23,6 +23,7 @@ command = ["cargo", "test", "--locked"]
 # runner its own budget, so twice this value plus setup must fit in the job's
 # timeout-minutes in .github/workflows/titer.yml.
 budget = "25m"
-# Tool configuration, agent skill scripts, and examples, whose tests cargo test does
-# not run. No test that titer runs loads them, so mutants there only use up the budget.
+# A mutant here shows nothing about the tests, so it only uses up the budget: the
+# runners load tool configuration themselves, no test runs the agent skill scripts,
+# and cargo test does not run the tests in examples.
 exclude_globs = ["vitest.config.ts", "eslint.config.js", ".agents/**", "src-tauri/examples/**"]
