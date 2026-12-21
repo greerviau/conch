@@ -4,36 +4,83 @@ name: titer skill
 # workflow regenerates the repo skill for the new version on its PR.
 on: pull_request
 
-permissions:
-  contents: write
-  pull-requests: read
+permissions: {}
+
+concurrency:
+  group: titer-skill-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
-  refresh:
+  # Runs the new release before anyone has reviewed it, so this job cannot write.
+  generate:
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      skill: ${{ steps.skill.outputs.skill }}
     steps:
       - id: meta
         uses: dependabot/fetch-metadata@v3.1.0
-      - if: contains(steps.meta.outputs.dependency-names, 'titer') && steps.meta.outputs.package-ecosystem != 'github_actions'
+      # The titer package's own entry: a grouped or security update can list others first.
+      - id: pick
+        env:
+          UPDATES: ${{ steps.meta.outputs.updated-dependencies-json }}
+        run: |
+          version=$(jq -r '[.[] | select(.packageEcosystem != "github_actions" and (.dependencyName == "@greerviau/titer")) | .newVersion] | first // empty' <<< "$UPDATES")
+          if [[ -n "$version" && ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Dependabot names titer version '$version', which is not X.Y.Z"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - if: steps.pick.outputs.version != ''
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.head_ref }}
-      - if: contains(steps.meta.outputs.dependency-names, 'titer') && steps.meta.outputs.package-ecosystem != 'github_actions'
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - if: steps.pick.outputs.version != ''
         uses: actions/setup-node@v4
         with:
           node-version: 24
-      - if: contains(steps.meta.outputs.dependency-names, 'titer') && steps.meta.outputs.package-ecosystem != 'github_actions'
+      - id: skill
+        if: steps.pick.outputs.version != ''
         env:
-          VERSION: ${{ steps.meta.outputs.new-version }}
+          VERSION: ${{ steps.pick.outputs.version }}
         run: |
-          test -n "$VERSION"
           npx -y "@greerviau/titer@$VERSION" init --update
-          # Keep only the skill; Dependabot already set the pins and lockfiles.
-          git add -- .agents/skills/titer .claude/skills/titer
-          git restore .
+          # Passed as text, so the commit job unpacks nothing that this job made.
+          skill=$(base64 -w0 .agents/skills/titer/SKILL.md)
+          test -n "$skill"
+          echo "skill=$skill" >> "$GITHUB_OUTPUT"
+
+  commit:
+    needs: generate
+    if: needs.generate.outputs.version != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - env:
+          VERSION: ${{ needs.generate.outputs.version }}
+          SKILL: ${{ needs.generate.outputs.skill }}
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          test -n "$SKILL"
+          # titer writes the same skill to both folders.
+          for dir in .agents/skills/titer .claude/skills/titer; do
+            printf '%s' "$SKILL" | base64 -d > "$dir/SKILL.md"
+            git add -- "$dir/SKILL.md"
+          done
           if git diff --cached --quiet; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "chore: refresh the titer skill for $VERSION"
-          git push
+          # Without the marker, Dependabot stops rebasing a PR that has another commit.
+          git commit -m "chore: refresh the titer skill for $VERSION [dependabot skip]"
+          # Fails if the branch moved past the commit this run checked out. The run for
+          # the new head regenerates the skill.
+          git push origin "HEAD:refs/heads/$BRANCH"
