@@ -195,6 +195,7 @@ impl Cleaner {
         let until = self.until();
         Self {
             own: self.own,
+            lost: self.lost,
             from: until,
             ..Self::new(given, until)
         }

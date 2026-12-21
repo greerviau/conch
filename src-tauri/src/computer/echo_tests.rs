@@ -462,3 +462,17 @@ fn a_microphone_that_takes_over_does_not_hear_the_end_of_what_conch_said() {
     assert!(cleaner.rest().iter().all(|sample| *sample == 0.0));
     assert!(cleaner.partial());
 }
+#[test]
+fn what_the_last_microphone_lost_still_counts_for_the_one_that_takes_over() {
+    let mut cleaner = Cleaner::new(16_000.0, None);
+    cleaner.start(48_000.0);
+    cleaner.hear(&[0.1; 1600], 20.0);
+    // 405 ms are missing, and what comes then is too short for the canceller.
+    cleaner.hear(&[0.1; 64], 20.505);
+    cleaner.rest();
+    assert!(!cleaner.partial());
+    let mut cleaner = cleaner.follow(16_000.0);
+    cleaner.hear(&[0.1; 1600], 20.509);
+    cleaner.rest();
+    assert!(cleaner.partial());
+}

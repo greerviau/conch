@@ -20,6 +20,8 @@ trait Source {
     fn read(&mut self) -> Option<(&[f32], f64)>;
     /// Whether it has to be opened again.
     fn changed(&self) -> bool;
+    /// Whether another microphone is the right one now.
+    fn replaced(&self) -> bool;
 }
 /// The microphone to use instead of the one that is open. It has to prove that it works first, so
 /// Conch never gives up one that hears the user.
@@ -44,6 +46,7 @@ impl<S: Source> Turn<S> {
         if self.next.as_ref().is_some_and(|next| !works(next)) {
             (self.next, self.failed) = (None, Some(now));
         }
+        self.next.take_if(|(next, _)| next.replaced());
         if !wanted {
             *self = Self::default();
         } else if self.next.is_none() && self.failed.is_none_or(|failed| now >= failed + AGAIN) {
@@ -161,10 +164,6 @@ mod mac {
                 samples: vec![0.0; 32_768],
             })
         }
-        /// Whether another microphone is the right one now.
-        pub fn replaced(&self) -> bool {
-            unsafe { conch_stream_replaced(self.handle) }
-        }
     }
     impl Source for Stream {
         fn read(&mut self) -> Option<(&[f32], f64)> {
@@ -176,6 +175,9 @@ mod mac {
         }
         fn changed(&self) -> bool {
             unsafe { conch_stream_changed(self.handle) }
+        }
+        fn replaced(&self) -> bool {
+            unsafe { conch_stream_replaced(self.handle) }
         }
     }
     impl Drop for Stream {
@@ -231,7 +233,7 @@ pub fn listen(
     use std::sync::Mutex;
     /// How often Conch looks whether something plays. A look costs a few milliseconds.
     const LOOK: Duration = Duration::from_millis(300);
-    const ATTEMPTS: usize = 4;
+    const ATTEMPTS: usize = 5;
     /// Who uses the microphone. The next one waits for the last to let go of it.
     static OWNER: Mutex<()> = Mutex::new(());
     let name = std::ffi::CString::new(device).map_err(|_| "The microphone is unavailable")?;
@@ -264,6 +266,13 @@ pub fn listen(
                     let now = Instant::now();
                     looked = Some(now);
                     if microphone.changed() {
+                        // What it heard until now still counts.
+                        while let Some((samples, at)) = microphone.read() {
+                            cleaner.hear(samples, at);
+                        }
+                        let samples = cleaner.rest();
+                        until = cleaner.until();
+                        give(samples, &cleaner, echoes);
                         break;
                     }
                     turn.look(microphone.replaced(), now, || Stream::microphone(&name));
@@ -337,11 +346,12 @@ pub fn listen(
                 "The microphone does not start. Choose another one in Settings"
             }
             .into());
-        } else if !matches!(
-            stop.recv_timeout(Duration::from_millis(500)),
-            Err(RecvTimeoutError::Timeout)
-        ) {
-            break;
+        } else {
+            // The first try comes at once, because the user can be speaking.
+            let wait = Duration::from_millis(if failures == 1 { 0 } else { 500 });
+            if !matches!(stop.recv_timeout(wait), Err(RecvTimeoutError::Timeout)) {
+                break;
+            }
         }
     }
     result
@@ -368,6 +378,7 @@ mod turning {
         pieces: VecDeque<(Vec<f32>, f64)>,
         now: Vec<f32>,
         gone: Rc<Cell<bool>>,
+        replaced: bool,
     }
     impl Source for Fake {
         fn read(&mut self) -> Option<(&[f32], f64)> {
@@ -377,6 +388,9 @@ mod turning {
         }
         fn changed(&self) -> bool {
             self.gone.get()
+        }
+        fn replaced(&self) -> bool {
+            self.replaced
         }
     }
     fn sends(pieces: &[(f32, f64)]) -> Option<Fake> {
@@ -422,6 +436,16 @@ mod turning {
         assert_eq!((samples, at), (vec![0.1; 4], 9.0));
         assert_eq!(next.read().unwrap().1, 10.0, "the rest is still in it");
         assert!(turn.next.is_none());
+    }
+    #[test]
+    fn a_silent_microphone_makes_room_at_once_for_a_better_one() {
+        let now = Instant::now();
+        let mut turn = Turn::default();
+        turn.look(true, now, || sends(&[(0.0, 1.0)]));
+        assert!(turn.heard(now).is_none());
+        turn.next.as_mut().unwrap().0.replaced = true;
+        turn.look(true, now, || sends(&[(0.1, 2.0)]));
+        assert_eq!(turn.heard(now).unwrap().2, 2.0);
     }
     #[test]
     fn a_microphone_that_does_not_work_is_tried_again_only_after_a_while() {
