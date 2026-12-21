@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
-/// Times the stages between the end of a recording and the delivered text, so
-/// the log can show where the wait went.
+/// Times the stages between the end of a recording and the delivered text, or
+/// those of a computer use request, so the log can show where the wait went.
 pub struct Stopwatch {
     began: Instant,
     last: Instant,

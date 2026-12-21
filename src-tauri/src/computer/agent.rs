@@ -7,10 +7,11 @@ use super::{
     ink::{self, Stroke},
     memory,
     safety::{self, Access, Frame, Rules, Scene, Verdict},
-    shot, sound,
+    shot, sound, trace,
 };
 use crate::lock::Locked;
 use crate::log;
+use crate::timing::Stopwatch;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
@@ -61,6 +62,35 @@ pub enum Said {
 /// not ask about.
 const EARLY: [&str; 7] = [
     "open", "window", "arrange", "press", "scroll", "look", "wait",
+];
+/// The names that the log uses for actions. Any other word of the model stays out of it.
+const ACTIONS: [&str; 26] = [
+    "open",
+    "window",
+    "arrange",
+    "press",
+    "double",
+    "context",
+    "drag",
+    "type",
+    "set",
+    "key",
+    "media",
+    "volume",
+    "menu",
+    "scroll",
+    "look",
+    "find",
+    "point",
+    "draw",
+    "screenshot",
+    "remember",
+    "widget",
+    "say",
+    "done",
+    "ignore",
+    "wait",
+    "ask",
 ];
 const LATER: &str = "the user has not finished speaking, so wait for the whole request";
 
@@ -341,6 +371,8 @@ pub struct Agent<D: Desktop, B: Brain> {
     denied: bool,
     /// Whether the last request was an unfinished one, which the next one completes.
     begun: bool,
+    /// The stages of the latest request. They name no words of the user, the model, or a window.
+    pub watch: Stopwatch,
 }
 
 #[derive(Debug, PartialEq)]
@@ -462,6 +494,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             task: false,
             denied: false,
             begun: false,
+            watch: Stopwatch::start(Instant::now()),
         }
     }
     fn tell(&self, event: Event) {
@@ -519,6 +552,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
     pub fn run(&mut self, request: &str, epoch: u64, said: Said) {
         // What the model looked for and the page it waited for belong to the request before.
         (self.query, self.loading) = (None, None);
+        self.watch = Stopwatch::start(Instant::now());
         if !self.control.current(epoch) {
             // A newer message came first, so the model gets these words with it. After a stop
             // it never does.
@@ -641,12 +675,15 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         let mut sent = false;
         for _ in 0..ROUNDS {
             // Nothing is read or sent while the user types or dictates.
-            if clear(&self.control, &self.host, epoch).is_none() {
-                return Ok(Next::Stopped);
+            match clear(&self.control, &self.host, epoch) {
+                None => return Ok(Next::Stopped),
+                Some(true) => self.watch.lap("pause"),
+                Some(false) => {}
             }
             self.tell(Event::Phase(Phase::Looking));
             if let Some((before, query)) = self.loading.take() {
                 self.settle(&before, query.as_deref(), epoch);
+                self.watch.lap("page");
                 // The user can have begun to type or dictate meanwhile.
                 if clear(&self.control, &self.host, epoch).is_none() {
                     return Ok(Next::Stopped);
@@ -654,9 +691,22 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             }
             let rules = (self.host.rules)();
             let (view, seen) = self.observe(image, &rules)?;
+            self.watch.lap("read");
+            let picture = if view.image.is_some() {
+                " and a picture"
+            } else {
+                ""
+            };
+            let count = view.rows.len();
+            let app = self.target.as_ref();
+            let app = app.map_or("no window", |window| &window.app);
+            self.watch.note(format!("{count} elements{picture}, {app}"));
             let Some(paused) = clear(&self.control, &self.host, epoch) else {
                 return Ok(Next::Stopped);
             };
+            if paused {
+                self.watch.lap("pause");
+            }
             if paused || (self.host.rules)() != rules {
                 // What was read may be old by now, or no longer allowed. Read it again.
                 continue;
@@ -682,6 +732,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     target,
                     query,
                     loading,
+                    watch,
                     ..
                 } = self;
                 let hands = Hands {
@@ -703,6 +754,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     epoch,
                     said,
                     task,
+                    watch,
                 };
                 let mut reader = Reader {
                     hands,
@@ -711,6 +763,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                 };
                 brain.turn(message, &mut reader)
             };
+            self.watch.lap("end of reply");
             if said == Said::Unfinished {
                 // The next message has to name everything that happened before it.
                 self.undelivered.extend(results.iter().cloned());
@@ -880,10 +933,31 @@ impl<D: Desktop> Follow for Reader<'_, D> {
         self.hands.alive()
     }
     fn line(&mut self, line: &str) -> bool {
+        self.hands.watch.lap("reply");
+        let before = self.results.len();
         *self.next = self.hands.run(line, self.results);
+        let action = serde_json::from_str::<Value>(line);
+        let other = if action.is_ok() {
+            "unknown action"
+        } else {
+            "no action"
+        };
+        let action = action.unwrap_or_default();
+        let mut known = ACTIONS.into_iter();
+        let known = known.find(|name| action["do"] == *name);
+        self.hands.watch.lap(known.unwrap_or(other));
+        // The reason can repeat a name that the model made up.
+        if known.is_some()
+            && let Some(end) = self.results[before..]
+                .last()
+                .and_then(|it| trace::outcome(it))
+        {
+            self.hands.watch.note(end);
+        }
         *self.next == Next::Continue
     }
     fn ask(&mut self, step: &str) -> bool {
+        self.hands.watch.lap("reply");
         if self.hands.said == Said::Unfinished {
             self.results.push(format!("NOT DONE: {LATER}"));
             *self.next = Next::Done;
@@ -942,6 +1016,7 @@ struct Hands<'a, D: Desktop> {
     said: Said,
     /// Whether the request interrupted a task that goes on.
     task: bool,
+    watch: &'a mut Stopwatch,
 }
 impl<D: Desktop> Hands<'_, D> {
     fn tell(&self, event: Event) {
@@ -984,6 +1059,9 @@ impl<D: Desktop> Hands<'_, D> {
         let Some(paused) = clear(self.control, self.host, self.epoch) else {
             return Next::Stopped;
         };
+        if paused {
+            self.watch.lap("pause");
+        }
         let kind = action["do"].as_str().unwrap_or_default().to_string();
         let text = |key: &str| action[key].as_str().unwrap_or_default().to_string();
         let early = self.said == Said::Unfinished;
@@ -1466,6 +1544,7 @@ impl<D: Desktop> Hands<'_, D> {
             .view(&window, false, "conch", query.as_deref())?;
         *self.target = Some(window);
         self.stale = false;
+        self.watch.lap("read again");
         Ok(())
     }
     /// The target as it is now, if it is still open and allowed.
@@ -1527,6 +1606,7 @@ impl<D: Desktop> Hands<'_, D> {
                 .as_ref()
                 .is_some_and(|it| it.around.as_deref().unwrap_or(it).partial),
         }));
+        self.watch.lap("check");
         let answer = loop {
             if !self.alive() {
                 break None;
@@ -1543,6 +1623,13 @@ impl<D: Desktop> Hands<'_, D> {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
+        self.watch.lap("question");
+        let given = match answer {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "no answer",
+        };
+        self.watch.note(given.into());
         self.control.asked.locked().open = false;
         self.tell(Event::Asked(number));
         if !self.alive() || answer == Some(false) {
@@ -1562,6 +1649,7 @@ impl<D: Desktop> Hands<'_, D> {
             Some(window) => self.stays(window)?,
             None => self.holds(judged.as_ref(), element)?,
         };
+        self.watch.lap("check");
         if !same {
             log::info(
                 "computer use",
@@ -1863,7 +1951,7 @@ impl<D: Desktop> Hands<'_, D> {
                 self.desktop.reopen_app(name)?;
             }
             if start.elapsed() > Duration::from_secs(8) {
-                return Err(format!("{name} opened no window on this Space"));
+                return Err(format!("{name:?} opened no window on this Space"));
             }
             std::thread::sleep(Duration::from_millis(100));
         }

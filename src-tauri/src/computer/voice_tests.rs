@@ -587,6 +587,15 @@ fn the_assistant_can_mute_an_open_microphone_and_never_unmutes_it() {
     }
 }
 #[test]
+fn a_request_tells_how_long_ago_its_last_word_was() {
+    let mut room = live(&["Open Mail."]);
+    room.hear([speech_for(1.0), quiet(2.0)].concat());
+    assert!(submits(&room.acts()));
+    let waited = room.voice.waited();
+    let about = Duration::from_millis(850)..Duration::from_millis(1150);
+    assert!(about.contains(&waited), "{waited:?}");
+}
+#[test]
 fn stop_ends_the_request_sooner_than_other_words() {
     let mut room = live(&["Stop."]);
     room.voice.situation(true, None, 0);

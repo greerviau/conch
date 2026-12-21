@@ -27,6 +27,7 @@ pub mod safety;
 mod shot;
 mod sound;
 pub mod speech;
+mod trace;
 pub mod voice;
 pub mod wake;
 pub mod widget;
@@ -214,7 +215,37 @@ impl Default for ComputerUse {
         }
     }
 }
+/// The settings that the log names. The others hold words, names, or an address of the user.
+const LOGGED: [&str; 21] = [
+    "enabled",
+    "assistant",
+    "model",
+    "codex_model",
+    "remember",
+    "keep_open",
+    "wake",
+    "wake_by",
+    "sensitivity",
+    "judge",
+    "early",
+    "answers",
+    "draw",
+    "speak",
+    "size",
+    "tuck",
+    "linger",
+    "approval",
+    "quick",
+    "access",
+    "careful",
+];
 impl ComputerUse {
+    /// The settings as the log shows them.
+    fn choices(&self) -> String {
+        let all = serde_json::to_value(self).unwrap_or_default();
+        let lines = LOGGED.map(|name| format!("{name} {}", all[name].to_string().replace('"', "")));
+        lines.join("\n")
+    }
     /// The shortcut to register, while computer use is on.
     pub fn key(&self) -> Option<&str> {
         self.enabled.then_some(&self.shortcut)
@@ -334,6 +365,7 @@ enum Order {
         request: String,
         epoch: u64,
         said: Said,
+        sent: Instant,
     },
     Rest,
 }
@@ -347,6 +379,8 @@ pub struct Computer {
     running: AtomicU64,
     orders: Mutex<Sender<Order>>,
     installing: AtomicBool,
+    /// The settings that the log has.
+    choices: Mutex<String>,
     /// How many hold Escape: the request that runs and the one that is spoken. The main thread
     /// never locks it.
     escape: Mutex<usize>,
@@ -377,6 +411,7 @@ impl Computer {
             running: AtomicU64::new(0),
             orders: Mutex::new(send),
             installing: AtomicBool::new(false),
+            choices: Mutex::default(),
             escape: Mutex::default(),
             sight: Mutex::default(),
             notes: OnceLock::new(),
@@ -465,6 +500,7 @@ impl Computer {
             request: request.into(),
             epoch,
             said,
+            sent: Instant::now(),
         })?;
         if said == Said::Unfinished {
             *self.begun.locked() = request.into();
@@ -477,10 +513,10 @@ impl Computer {
     /// Whether `event` brings back a hidden widget.
     fn shows(&self, event: &agent::Event) -> bool {
         let end = matches!(event, agent::Event::Idle { .. });
-        // An answer on the screen needs no widget.
+        // An answer on the screen needs no widget, and neither does an end without one.
         let seen = {
             let board = self.board.locked();
-            end && board.onscreen && board.saved.is_empty()
+            end && (board.onscreen || board.reply.is_empty()) && board.saved.is_empty()
         };
         event.needs_user() && !(end && self.closed.swap(false, SeqCst)) && !seen
     }
@@ -622,12 +658,13 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let settings = app.state::<AppState>().inner.locked().settings.clone();
-        let (request, epoch, said) = match order {
+        let (request, epoch, said, sent) = match order {
             Order::Run {
                 request,
                 epoch,
                 said,
-            } => (request, epoch, said),
+                sent,
+            } => (request, epoch, said, sent),
             Order::Warm {
                 app: name,
                 front,
@@ -686,7 +723,24 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             );
             continue;
         }
+        let queued = sent.elapsed().as_millis();
         let finished = run(agent, &request, epoch, said);
+        let part = if said == Said::Unfinished {
+            "an unfinished request"
+        } else {
+            "a request"
+        };
+        log::record(
+            log::Level::Info,
+            "computer use",
+            &format!("The stages of {part}"),
+            Some(&format!(
+                "assistant {:?}\nMac {}\nqueue {queued} ms\n{}",
+                settings.computer_use.assistant,
+                trace::strain(),
+                agent.watch.detail()
+            )),
+        );
         until = Some(Instant::now() + REST);
         if !finished {
             fail("Computer use failed. Send the request again.");
@@ -710,7 +764,15 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
                 state.steps.len(),
                 start.elapsed().as_secs_f64()
             );
-            log::info("computer use", &message);
+            let failed = state.state == Progress::Failed;
+            let level = if failed {
+                log::Level::Error
+            } else {
+                log::Level::Info
+            };
+            // The reply is the reason then, which Conch or the program of the assistant wrote.
+            let reason = failed.then(|| trace::plain(&state.reply));
+            log::record(level, "computer use", &message, reason.as_deref());
         }
     }
 }
@@ -875,6 +937,11 @@ pub fn configured(app: &AppHandle) {
     let settings = app.state::<AppState>().inner.locked().settings.clone();
     widget::configure(app, &settings.computer_use);
     let computer = app.state::<Computer>();
+    let choices = settings.computer_use.choices();
+    if std::mem::replace(&mut *computer.choices.locked(), choices.clone()) != choices {
+        let message = "Computer use settings";
+        log::record(log::Level::Info, "computer use", message, Some(&choices));
+    }
     let options = settings
         .computer_use
         .enabled
@@ -1338,12 +1405,43 @@ mod tests {
         let (computer, _orders) = Computer::new();
         let end = Event::Idle { latest: true };
         computer.submit("close the widget").unwrap();
+        computer.board.locked().reply = "Bye.".into();
         computer.closed.store(true, SeqCst);
         assert!(!computer.shows(&Event::Say("ok".into())));
         assert!(!computer.shows(&end));
         assert!(computer.shows(&end));
         computer.closed.store(true, SeqCst);
         computer.submit("write to Maya").unwrap();
+        computer.board.locked().reply = "Written.".into();
+        assert!(computer.shows(&end));
+    }
+    #[test]
+    fn the_log_gets_the_choices_and_none_of_the_users_words() {
+        let private = || "Maya".to_string();
+        let settings = ComputerUse {
+            context: private(),
+            memories: vec![private()],
+            wake_words: vec![private()],
+            hermes: private(),
+            apps: vec![safety::AppRule {
+                name: private(),
+                access: safety::Access::Blocked,
+            }],
+            ..ComputerUse::default()
+        };
+        let choices = settings.choices();
+        assert!(!choices.contains("Maya"), "{choices}");
+        assert!(!choices.contains("null"), "{choices}");
+        assert!(choices.contains("\nassistant claude\n"), "{choices}");
+        assert!(choices.contains("\njudge "), "{choices}");
+    }
+    #[test]
+    fn an_end_without_words_does_not_bring_the_widget_back() {
+        let (computer, _orders) = Computer::new();
+        let end = Event::Idle { latest: true };
+        computer.submit("play the video").unwrap();
+        assert!(!computer.shows(&end));
+        computer.board.locked().saved = "I take the 9:10".into();
         assert!(computer.shows(&end));
     }
     #[test]

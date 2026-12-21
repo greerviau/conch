@@ -4,7 +4,7 @@
 use super::phrase::{self, Phrase, Sensitivity};
 use super::voice::{Act, Job, Options, Sight, State, Text, Verdict, Voice};
 use super::wake::{Detector, WakeModel};
-use super::{Computer, Early, Order, agent::Said, ears, judge, widget};
+use super::{Computer, Early, Order, agent::Said, ears, judge, trace, trace::Tally, widget};
 use crate::{
     app::{self, AppState},
     audio,
@@ -20,7 +20,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU32, AtomicU64, Ordering::SeqCst},
 };
 use std::time::{Duration, Instant};
@@ -225,6 +225,13 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
             room.silent(withdrawals.at(began.unwrap_or(time)));
         }
         for act in acts {
+            if let Act::Submit { .. } = act {
+                // The sound itself comes late too.
+                let late = heard.map_or(Duration::ZERO, |heard| heard.elapsed());
+                let waited = (voice.waited() + late).as_millis();
+                let message = format!("The request went off {waited} ms after its last word");
+                log::info("computer use", &message);
+            }
             if let Act::Microphone(on) = act {
                 (heard, echoes) = (on.then(Instant::now), false);
             }
@@ -495,7 +502,7 @@ enum Work {
     /// A request begins, which detects its language again.
     Begin,
 }
-fn recognize(app: &AppHandle, work: &Receiver<Work>, notes: &Sender<Note>) {
+fn recognize(app: &AppHandle, work: &Receiver<Work>, notes: &Sender<Note>, tally: &Mutex<Tally>) {
     let state = app.state::<AppState>();
     let mut detector: Option<Detector> = None;
     let mut request: Option<Recognizer> = None;
@@ -522,6 +529,7 @@ fn recognize(app: &AppHandle, work: &Receiver<Work>, notes: &Sender<Note>) {
                 }
             }
         }
+        let start = Instant::now();
         let text = audio::wav(&job.audio).and_then(|wav| {
             if job.wake {
                 let chosen = state.inner.locked().settings.computer_use.clone();
@@ -551,6 +559,11 @@ fn recognize(app: &AppHandle, work: &Receiver<Work>, notes: &Sender<Note>) {
         if let Err(error) = &text {
             log::error("computer use", error);
             request = None;
+        }
+        if !job.wake {
+            tally.locked().read(start.elapsed().as_millis());
+        } else if text.as_ref().is_ok_and(|text| text.woken.is_some()) {
+            log::info("listening", "Heard a wake word");
         }
         let _ = notes.send(Note::Recognized(job.number, text));
     }
@@ -592,6 +605,8 @@ struct Conch {
     heard: bool,
     /// The number of the verdict that is still of use, or 0.
     judging: Arc<AtomicU64>,
+    /// What it takes to understand what is said now, for the log.
+    tally: Arc<Mutex<Tally>>,
     /// The last reading of the unfinished request, and what the assistant has of it.
     read: String,
     sent: String,
@@ -641,6 +656,7 @@ impl Conch {
         if let Some(name) = start.app {
             self.opened = true;
             if !self.working() {
+                log::info("computer use", "Began early: an app that the words name");
                 // When the assistant already works, the app comes to the front as it would.
                 self.warm(Some(name.into()), self.early() == Early::Act);
             }
@@ -648,6 +664,9 @@ impl Conch {
         if let Some(words) = start.words
             && !self.working()
         {
+            let count = words.split_whitespace().count();
+            let message = format!("Began early: the first {count} words went to the assistant");
+            log::info("computer use", &message);
             self.submit(&words, Said::Unfinished);
             self.sent = words;
         }
@@ -738,12 +757,19 @@ impl Room for Conch {
                 let before = computer.last.locked().clone();
                 let (notes, control) = (self.notes.clone(), computer.control.clone());
                 let (judging, withdrawals) = (self.judging.clone(), self.withdrawals);
+                let tally = self.tally.clone();
                 judging.store(number, SeqCst);
                 std::thread::spawn(move || {
                     // Finding the key can take seconds. Words that were called off stay here.
                     let wanted =
                         || judging.load(SeqCst) == number && control.withdrawals() == withdrawals;
+                    let start = Instant::now();
                     let verdict = judge::ask(&words, &before, &wanted);
+                    let told = verdict.map(|it| (it.meant, it.finished));
+                    if wanted() {
+                        let took = start.elapsed().as_millis();
+                        tally.locked().judged(took, told);
+                    }
                     let _ = notes.send(Note::Judged(number, verdict));
                 });
             }
@@ -754,7 +780,9 @@ impl Room for Conch {
                 } else {
                     ""
                 };
-                log::info("computer use", &format!("Heard {count} words{how}"));
+                let took = self.tally.locked().take();
+                let message = format!("Heard {count} words{how}");
+                log::record(log::Level::Info, "computer use", &message, Some(&took));
                 let said = if overheard {
                     Said::Overheard
                 } else {
@@ -779,6 +807,13 @@ impl Room for Conch {
         let computer = self.app.state::<Computer>();
         let before = std::mem::replace(&mut *computer.sight.locked(), sight.clone());
         let _ = self.app.emit("computer-voice", sight);
+        if before.state != sight.state {
+            let message = format!("{:?}, after {:?}", sight.state, before.state);
+            // What was heard and not sent took time too.
+            let took = (before.hearing() && !sight.hearing()).then(|| self.tally.locked().take());
+            let took = took.filter(|took| took != trace::NOTHING);
+            log::record(log::Level::Info, "listening", &message, took.as_deref());
+        }
         let (works, unread) = {
             let board = computer.board.locked();
             (board.needs(), board.unread())
@@ -854,7 +889,9 @@ fn hear(
 pub fn start(app: &AppHandle, notes: Sender<Note>, inbox: Receiver<Note>) {
     let (work, jobs) = channel();
     let (handle, results) = (app.clone(), notes.clone());
-    std::thread::spawn(move || recognize(&handle, &jobs, &results));
+    let tally = Arc::new(Mutex::new(Tally::default()));
+    let counted = tally.clone();
+    std::thread::spawn(move || recognize(&handle, &jobs, &results, &counted));
     let mut room = Conch {
         app: app.clone(),
         notes,
@@ -867,6 +904,7 @@ pub fn start(app: &AppHandle, notes: Sender<Note>, inbox: Receiver<Note>) {
         ready: false,
         heard: false,
         judging: Arc::default(),
+        tally,
         read: String::new(),
         sent: String::new(),
     };

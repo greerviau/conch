@@ -274,6 +274,19 @@ bool conch_widget_shown(void *window) {
     NSWindow *panel = (__bridge NSWindow *)window;
     return panel.isVisible && !objc_getAssociatedObject(panel, &conch_fade_out);
 }
+// The screen that the widget is on, or the one with the pointer, where it opens.
+static NSScreen *conch_widget_screen(NSWindow *panel) {
+    if (panel.isVisible && panel.screen) return panel.screen;
+    for (NSScreen *each in NSScreen.screens) {
+        if (NSMouseInRect(NSEvent.mouseLocation, each.frame, NO)) return each;
+    }
+    return NSScreen.mainScreen;
+}
+// Whether the user moved the pointer onto the widget or types into it.
+bool conch_widget_used(void *window) {
+    NSWindow *panel = (__bridge NSWindow *)window;
+    return panel.isKeyWindow || conch_hover.near;
+}
 // Whether a window covers its whole screen. Both count from the top left. `notch` is the height
 // beside the camera, where a window in full screen has no place, and `menu` tells whether the
 // screen shows the menu bar.
@@ -284,34 +297,50 @@ bool conch_covers(const double window[4], const double screen[4], double notch, 
     double gap = window[1] - screen[1];
     return wide && low && (fabs(gap) < slack || (!menu && notch > 0 && fabs(gap - notch) < slack));
 }
-// Whether the app in front fills the screen that its window is on.
-bool conch_full_screen(void) {
+// Whether the app whose window lies on top of `screen` fills it. `windows` has the process and the
+// frame of each ordinary window, the front one first. That app need not be the one with the
+// keyboard: Conch also works in apps behind it, and a video plays on while the user types elsewhere.
+bool conch_filled(const double *windows, int count, const double screen[4], double notch, bool menu) {
+    CGRect area = CGRectMake(screen[0], screen[1], screen[2], screen[3]);
+    double top = -1;
+    for (int i = 0; i < count; i++) {
+        const double *each = windows + 5 * i;
+        CGRect part = CGRectIntersection(CGRectMake(each[1], each[2], each[3], each[4]), area);
+        // Some windows reach over the edge by a line, or lie beside the screen.
+        if (CGRectIsNull(part) || CGRectGetWidth(part) <= 1 || CGRectGetHeight(part) <= 1) continue;
+        if (top < 0) top = each[0];
+        if (each[0] != top) return false;
+        if (conch_covers(each + 1, screen, notch, menu)) return true;
+    }
+    return false;
+}
+// Whether an app fills the screen where the widget is, or would open while it is hidden.
+bool conch_full_screen(void *window) {
     @autoreleasepool {
-        pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-        double top = NSMaxY(NSScreen.screens.firstObject.frame);
-        for (NSScreen *screen in NSScreen.screens) {
-            NSRect frame = screen.frame;
-            CGRect area = CGRectMake(NSMinX(frame), top - NSMaxY(frame), NSWidth(frame), NSHeight(frame));
-            bool menu = false;
-            for (NSDictionary *window in windows) {
-                CGRect bounds;
-                if ([window[(id)kCGWindowLayer] intValue] != CGWindowLevelForKey(kCGMainMenuWindowLevelKey)) continue;
-                if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
-                menu = menu || CGRectIntersectsRect(bounds, area);
-            }
-            for (NSDictionary *window in windows) {
-                CGRect bounds;
-                if ([window[(id)kCGWindowLayer] intValue] != 0 || [window[(id)kCGWindowOwnerPID] intValue] != front) continue;
-                if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &bounds)) continue;
-                double values[] = {CGRectGetMinX(bounds), CGRectGetMinY(bounds), CGRectGetWidth(bounds), CGRectGetHeight(bounds)};
-                double all[] = {CGRectGetMinX(area), CGRectGetMinY(area), CGRectGetWidth(area), CGRectGetHeight(area)};
-                double notch = 0;
-                if (@available(macOS 12.0, *)) notch = screen.safeAreaInsets.top;
-                if (conch_covers(values, all, notch, menu)) return true;
+        NSWindow *panel = (__bridge NSWindow *)window;
+        NSScreen *screen = conch_widget_screen(panel);
+        NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        NSRect frame = screen.frame;
+        double area[] = {NSMinX(frame), NSMaxY(NSScreen.screens.firstObject.frame) - NSMaxY(frame), NSWidth(frame), NSHeight(frame)};
+        bool menu = false;
+        double *windows = malloc(sizeof(double) * 5 * MAX(all.count, 1));
+        int count = 0;
+        for (NSDictionary *each in all) {
+            CGRect bounds;
+            if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)each[(id)kCGWindowBounds], &bounds)) continue;
+            int layer = [each[(id)kCGWindowLayer] intValue];
+            if (layer == CGWindowLevelForKey(kCGMainMenuWindowLevelKey)) {
+                menu = menu || CGRectIntersectsRect(bounds, CGRectMake(area[0], area[1], area[2], area[3]));
+            } else if (layer == 0 && [each[(id)kCGWindowAlpha] doubleValue] > 0) {
+                double values[] = {[each[(id)kCGWindowOwnerPID] doubleValue], CGRectGetMinX(bounds), CGRectGetMinY(bounds), CGRectGetWidth(bounds), CGRectGetHeight(bounds)};
+                memcpy(windows + 5 * count++, values, sizeof(values));
             }
         }
-        return false;
+        double notch = 0;
+        if (@available(macOS 12.0, *)) notch = screen.safeAreaInsets.top;
+        bool filled = conch_filled(windows, count, area, notch, menu);
+        free(windows);
+        return filled;
     }
 }
 // The side of the screen where the widget opened: 1 at the top or right, 0 in the middle, -1 at
@@ -333,10 +362,7 @@ double conch_widget_grown(double edge, double before, double after, int side) {
 void conch_widget_show(void *window, bool typing, int column, int row) {
     NSWindow *panel = (__bridge NSWindow *)window;
     if (!panel.isVisible) {
-        NSScreen *screen = NSScreen.mainScreen;
-        for (NSScreen *each in NSScreen.screens) {
-            if (NSMouseInRect(NSEvent.mouseLocation, each.frame, NO)) screen = each;
-        }
+        NSScreen *screen = conch_widget_screen(panel);
         NSRect frame = panel.frame, area = screen.visibleFrame;
         double origin[2];
         conch_widget_origin((double[]){NSMinX(area), NSMinY(area), NSWidth(area), NSHeight(area)}, (double[]){NSWidth(frame), NSHeight(frame)}, column, row, origin);

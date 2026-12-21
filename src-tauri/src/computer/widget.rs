@@ -2,14 +2,14 @@
 //! front, so the agent and the user keep the same app.
 
 use super::safety::Frame;
-use crate::lock::Locked;
+use crate::{lock::Locked, log};
 use serde::{Deserialize, Serialize};
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering::SeqCst},
     mpsc::channel,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const LABEL: &str = "widget";
@@ -24,6 +24,8 @@ const SHORTEST: f64 = 40.0;
 const TALLEST: f64 = 560.0;
 /// How often Conch looks whether an app fills the screen while the widget is open.
 const GLANCE: Duration = Duration::from_millis(400);
+/// How long the widget stays over a full screen while nothing goes on and the user leaves it alone.
+const STAY: Duration = Duration::from_secs(4);
 static CHOSEN: Mutex<Option<Chosen>> = Mutex::new(None);
 static STAGE: Mutex<Stage> = Mutex::new(Stage::new());
 
@@ -63,6 +65,8 @@ struct Stage {
     unread: bool,
     /// Whether the user opened it, or an answer came, since an app fills the screen.
     called: bool,
+    /// When something last kept it there.
+    kept: Option<Instant>,
 }
 impl Stage {
     const fn new() -> Self {
@@ -72,10 +76,11 @@ impl Stage {
             busy: false,
             unread: false,
             called: false,
+            kept: None,
         }
     }
     fn open(&mut self) {
-        (self.open, self.called) = (true, true);
+        (self.open, self.called, self.kept) = (true, true, None);
     }
     fn close(&mut self) {
         (self.open, self.called) = (false, false);
@@ -91,6 +96,28 @@ impl Stage {
         // An answer that just came is for the user.
         self.called |= self.open && self.busy && !busy && unread;
         (self.busy, self.unread) = (busy, unread);
+    }
+    /// Lets the widget leave a full screen some time after it was called, when nothing came of
+    /// that. `used` tells whether the user points at it or types into it.
+    fn rest(&mut self, now: Instant, used: bool) {
+        let since = *self.kept.get_or_insert(now);
+        if used || self.busy || self.unread || !self.full {
+            self.kept = Some(now);
+        } else if now.saturating_duration_since(since) >= STAY {
+            self.called = false;
+        }
+    }
+    /// Why the widget is on the screen or not.
+    fn why(&self) -> String {
+        let yes = |is| if is { "yes" } else { "no" };
+        format!(
+            "open {}\nfull screen {}\nsomething goes on {}\nan answer waits {}\ncalled there {}",
+            yes(self.open),
+            yes(self.full),
+            yes(self.busy),
+            yes(self.unread),
+            yes(self.called)
+        )
     }
     fn visible(&self) -> bool {
         self.open && (!self.full || self.busy || self.called)
@@ -190,20 +217,31 @@ pub fn create(app: &AppHandle) -> Result<(), String> {
 /// thread. `call` brings it there for the user.
 fn settle(app: &AppHandle, panel: *mut std::ffi::c_void, call: bool) {
     let tuck = CHOSEN.locked().as_ref().is_none_or(|chosen| chosen.tuck);
-    let full = tuck && native::full_screen();
-    let (changed, visible) = {
+    let full = tuck && native::full_screen(panel);
+    let (changed, visible, why) = {
         let mut stage = STAGE.locked();
         let before = stage.full;
         stage.full(full);
         if call {
             stage.open();
         }
-        (before != full, stage.visible())
+        stage.rest(Instant::now(), native::used(panel));
+        (before != full, stage.visible(), stage.why())
     };
     if changed {
         let _ = app.emit_to(LABEL, "computer-look", look());
     }
-    if call || visible != native::shown(panel) {
+    let shown = native::shown(panel);
+    if visible != shown || changed {
+        let message = match (shown, visible) {
+            (false, true) => "The widget appeared",
+            (true, false) => "The widget left the screen",
+            (_, true) => "The widget stays on the screen",
+            (_, false) => "The widget stays hidden",
+        };
+        log::record(log::Level::Info, "widget", message, Some(&why));
+    }
+    if call || visible != shown {
         if visible {
             native::show(panel, false);
         } else {
@@ -259,6 +297,9 @@ pub fn hide(app: &AppHandle) {
     with_panel(app, |panel| {
         LENT.store(false, SeqCst);
         STAGE.locked().close();
+        if native::shown(panel) {
+            log::info("widget", "The widget was closed");
+        }
         native::hide(panel);
     });
 }
@@ -314,7 +355,8 @@ mod native {
         fn conch_widget_drag(window: *mut c_void);
         fn conch_widget_shown(window: *mut c_void) -> bool;
         fn conch_widget_fit(window: *mut c_void, width: f64, height: f64);
-        fn conch_full_screen() -> bool;
+        fn conch_full_screen(window: *mut c_void) -> bool;
+        fn conch_widget_used(window: *mut c_void) -> bool;
         fn conch_widget_frame(window: *mut c_void, values: *mut f64) -> bool;
     }
     pub fn setup(window: *mut c_void) {
@@ -342,6 +384,10 @@ mod native {
     pub fn shown(window: *mut c_void) -> bool {
         unsafe { conch_widget_shown(window) }
     }
+    /// Whether the user points at the widget or types into it.
+    pub fn used(window: *mut c_void) -> bool {
+        unsafe { conch_widget_used(window) }
+    }
     pub fn frame(window: *mut c_void) -> Option<Frame> {
         let mut found = [0.0; 4];
         let shown = unsafe { conch_widget_frame(window, found.as_mut_ptr()) };
@@ -353,9 +399,9 @@ mod native {
             height,
         })
     }
-    /// Whether the app in front fills its screen.
-    pub fn full_screen() -> bool {
-        unsafe { conch_full_screen() }
+    /// Whether an app fills the screen of the widget.
+    pub fn full_screen(window: *mut c_void) -> bool {
+        unsafe { conch_full_screen(window) }
     }
 }
 #[cfg(not(target_os = "macos"))]
@@ -376,7 +422,10 @@ mod native {
     pub fn shown(_: *mut c_void) -> bool {
         false
     }
-    pub fn full_screen() -> bool {
+    pub fn used(_: *mut c_void) -> bool {
+        false
+    }
+    pub fn full_screen(_: *mut c_void) -> bool {
         false
     }
 }
@@ -395,6 +444,13 @@ mod tests {
         );
         fn conch_widget_grown(y: f64, before: f64, after: f64, row: i32) -> f64;
         fn conch_covers(window: *const f64, screen: *const f64, notch: f64, menu: bool) -> bool;
+        fn conch_filled(
+            windows: *const f64,
+            count: i32,
+            screen: *const f64,
+            notch: f64,
+            menu: bool,
+        ) -> bool;
     }
     #[test]
     fn a_window_is_in_full_screen_when_nothing_else_fits_on_its_screen() {
@@ -414,6 +470,27 @@ mod tests {
         assert!(!covers([1200.0, 0.0, 900.0, 1169.0], 0.0, false));
         assert!(!covers([0.0, 0.0, 1800.0, 1169.0], 0.0, false));
         assert!(!covers([1200.0, 0.0, 1800.0, 1100.0], 0.0, false));
+    }
+    #[test]
+    fn the_app_on_top_of_a_screen_fills_it_whichever_has_the_keyboard() {
+        let screen = [0.0, 0.0, 3440.0, 1440.0];
+        let filled = |windows: &[[f64; 5]]| unsafe {
+            let count = windows.len() as i32;
+            conch_filled(windows.as_ptr().cast(), count, screen.as_ptr(), 0.0, false)
+        };
+        let video = [7.0, 0.0, 0.0, 3440.0, 1440.0];
+        assert!(filled(&[video]));
+        // A browser has its bar as a window of its own, and hides another above the screen.
+        let above = [8.0, 0.0, -40.0, 3440.0, 40.0];
+        assert!(filled(&[above, [7.0, 0.0, 0.0, 3440.0, 109.0], video]));
+        // Other apps have windows on the next screen.
+        assert!(filled(&[[8.0, 3440.0, 0.0, 800.0, 600.0], video]));
+        // The user brought another window in front of it.
+        assert!(!filled(&[[8.0, 100.0, 100.0, 800.0, 600.0], video]));
+        assert!(!filled(&[[7.0, 100.0, 100.0, 800.0, 600.0]]));
+        let between = [8.0, 100.0, 100.0, 800.0, 600.0];
+        assert!(!filled(&[[7.0, 0.0, 0.0, 3440.0, 109.0], between, video]));
+        assert!(!filled(&[]));
     }
     #[test]
     fn a_full_screen_hides_the_widget_until_the_user_needs_it() {
@@ -439,6 +516,38 @@ mod tests {
         stage.close();
         stage.news(true, false);
         assert!(!stage.visible());
+    }
+    #[test]
+    fn a_widget_that_nothing_follows_leaves_a_full_screen_again() {
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let mut stage = Stage::new();
+        stage.full(true);
+        stage.open();
+        stage.rest(start, false);
+        assert!(stage.visible());
+        // The user points at it or types into it.
+        stage.rest(after(10), true);
+        stage.rest(after(12), false);
+        assert!(stage.visible());
+        // A request goes on for as long as it takes, and its answer waits for the user.
+        stage.news(true, false);
+        stage.rest(after(40), false);
+        stage.news(false, true);
+        stage.rest(after(80), false);
+        assert!(stage.visible());
+        stage.open();
+        stage.news(false, false);
+        // It ended before it came to the front.
+        stage.open();
+        stage.rest(after(82), false);
+        assert!(stage.visible());
+        stage.rest(after(87), false);
+        assert!(!stage.visible());
+        stage.full(false);
+        assert!(stage.visible(), "nobody closed it");
+        stage.rest(after(200), false);
+        assert!(stage.visible(), "nothing fills the screen");
     }
     #[test]
     fn an_old_answer_leaves_with_the_start_of_a_full_screen_and_work_does_not() {

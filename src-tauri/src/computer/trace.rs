@@ -1,0 +1,169 @@
+//! What the log tells about computer use, for finding out what went wrong. It never holds a
+//! request, an answer, or text from a window.
+
+/// Text that Cua Driver wrote begins with this. It can name what a window shows.
+pub const DRIVER: &str = "Cua Driver says: ";
+/// What an action returns when the driver cannot tell whether it had an effect.
+pub const UNSURE: &str = "sent, not confirmed";
+
+/// `reason` as it may go into the log: without what the driver wrote and without anything in
+/// quotes, which can come from the user, the assistant, or a window.
+pub fn plain(reason: &str) -> String {
+    if reason.contains(DRIVER) {
+        return "Cua Driver refused it".into();
+    }
+    let kept = match (reason.find('"'), reason.rfind('"')) {
+        (Some(from), Some(to)) => format!("{}...{}", &reason[..from], &reason[to + 1..]),
+        _ => reason.into(),
+    };
+    kept.chars().take(200).collect()
+}
+/// How the last action ended, from the results for the assistant.
+pub fn outcome(result: &str) -> Option<String> {
+    let (head, detail) = result.split_once(":\n").unwrap_or((result, ""));
+    let detail = detail.lines().map(|line| line.trim_start_matches("| "));
+    let detail = plain(&detail.collect::<Vec<_>>().join(" "));
+    let ends = [
+        ("NOT DONE", "not done"),
+        ("REFUSED", "refused"),
+        ("FAILED", "failed"),
+        ("STOPPED", "stopped"),
+    ];
+    match ends.iter().find(|(start, _)| head.starts_with(start)) {
+        Some((_, name)) if detail.is_empty() => Some(name.to_string()),
+        Some((_, name)) => Some(format!("{name}: {detail}")),
+        None => (detail == UNSURE).then_some(detail),
+    }
+}
+/// How busy the Mac is, which can make every stage slow.
+pub fn strain() -> String {
+    let mut loads = [0.0_f64; 3];
+    #[cfg(unix)]
+    unsafe {
+        libc::getloadavg(loads.as_mut_ptr(), 3)
+    };
+    #[cfg(target_os = "macos")]
+    let swap = {
+        let mut swap = unsafe { std::mem::zeroed::<libc::xsw_usage>() };
+        let mut size = std::mem::size_of_val(&swap);
+        let (name, found) = (c"vm.swapusage".as_ptr(), (&raw mut swap).cast());
+        unsafe { libc::sysctlbyname(name, found, &mut size, std::ptr::null_mut(), 0) };
+        swap.xsu_used / 1_000_000
+    };
+    #[cfg(not(target_os = "macos"))]
+    let swap = 0;
+    format!("load {:.1}, swap {swap} MB", loads[0])
+}
+/// What a tally tells when nothing was recognized.
+pub const NOTHING: &str = "no recognition";
+/// What it took to understand one request.
+#[derive(Default)]
+pub struct Tally {
+    readings: Vec<u128>,
+    verdict: Option<(u128, Option<(f32, f32)>)>,
+}
+impl Tally {
+    pub fn read(&mut self, milliseconds: u128) {
+        self.readings.push(milliseconds);
+    }
+    /// A verdict of the judge: whether the words were meant for Conch, and finished.
+    pub fn judged(&mut self, milliseconds: u128, verdict: Option<(f32, f32)>) {
+        self.verdict = Some((milliseconds, verdict));
+    }
+    /// Tells it and starts over.
+    pub fn take(&mut self) -> String {
+        let Self { readings, verdict } = std::mem::take(self);
+        let Some(last) = readings.last() else {
+            return NOTHING.into();
+        };
+        let slowest = readings.iter().max().unwrap_or(last);
+        let mut told = format!(
+            "recognitions {}, the slowest {slowest} ms, the last {last} ms",
+            readings.len()
+        );
+        if let Some((took, verdict)) = verdict {
+            let verdict = verdict.map_or("no verdict".into(), |(meant, finished)| {
+                format!("meant {meant:.2}, finished {finished:.2}")
+            });
+            told.push_str(&format!("\njudge {took} ms ({verdict})"));
+        }
+        told
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_reason_loses_what_others_wrote() {
+        assert_eq!(plain("the window closed"), "the window closed");
+        assert_eq!(
+            plain("no; only this was typed: \"Dear \\\"Maya\\\", the\""),
+            "no; only this was typed: ..."
+        );
+        assert_eq!(plain("\"Maya\" did not open"), "... did not open");
+        let driver = format!("{DRIVER}AXButton Send to Maya is gone");
+        assert_eq!(plain(&driver), "Cua Driver refused it");
+        assert_eq!(
+            plain(&format!("{driver}; only this was typed: \"a\"")),
+            "Cua Driver refused it"
+        );
+        assert!(plain(&"long ".repeat(90)).len() <= 200);
+    }
+    #[test]
+    fn an_outcome_tells_why_an_action_did_not_happen() {
+        let result = |head: &str, detail: &str| format!("{head}:\n| {detail}");
+        assert_eq!(
+            outcome(&result("NOT DONE press [3]", "the window closed")).unwrap(),
+            "not done: the window closed"
+        );
+        assert_eq!(
+            outcome(&result("FAILED open", &format!("{DRIVER}Maya"))).unwrap(),
+            "failed: Cua Driver refused it"
+        );
+        assert_eq!(
+            outcome(&result(
+                "REFUSED type [3]",
+                "password fields are off limits"
+            ))
+            .unwrap(),
+            "refused: password fields are off limits"
+        );
+        assert_eq!(outcome(&result("DONE press [3]", "ok")), None);
+        assert_eq!(
+            outcome(&result("DONE press [3]", "sent, not confirmed")).unwrap(),
+            "sent, not confirmed"
+        );
+        assert_eq!(
+            outcome("FAILED: a line was not a JSON action").unwrap(),
+            "failed"
+        );
+    }
+    #[test]
+    fn a_tally_tells_what_understanding_a_request_took_and_starts_over() {
+        let mut tally = Tally::default();
+        assert_eq!(tally.take(), "no recognition");
+        tally.read(300);
+        tally.read(620);
+        tally.judged(240, Some((0.912, 0.8)));
+        assert_eq!(
+            tally.take(),
+            "recognitions 2, the slowest 620 ms, the last 620 ms\njudge 240 ms (meant 0.91, finished 0.80)"
+        );
+        tally.read(100);
+        tally.judged(3000, None);
+        assert_eq!(
+            tally.take(),
+            "recognitions 1, the slowest 100 ms, the last 100 ms\njudge 3000 ms (no verdict)"
+        );
+        assert_eq!(tally.take(), "no recognition");
+    }
+    #[test]
+    fn the_strain_on_the_mac_is_two_numbers() {
+        let strain = strain();
+        let numbers = strain.replace("load ", "").replace(" MB", "");
+        let (load, swap) = numbers.split_once(", swap ").unwrap();
+        assert!(load.parse::<f64>().unwrap() > 0.0, "{strain}");
+        assert!(swap.parse::<u64>().is_ok(), "{strain}");
+    }
+}

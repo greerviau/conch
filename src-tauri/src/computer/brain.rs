@@ -163,6 +163,7 @@ impl Process {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         let running = Running::start(&mut command).map_err(|_| failed())?;
+        crate::log::info("computer use", &format!("Started {name}"));
         let (stdin, stdout, _) = running.pipes();
         let (mut stdin, stdout) = stdin.zip(stdout).ok_or_else(failed)?;
         let (input, lines) = channel::<String>();

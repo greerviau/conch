@@ -4,7 +4,9 @@ use super::{
     driver,
     safety::{Frame, Row, text_field},
     sound::Sound,
+    trace,
 };
+use crate::log;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -126,6 +128,9 @@ struct Link {
     input: Sender<String>,
     replies: Receiver<Value>,
     next: u64,
+    /// Sets its sessions apart from those of every other connection. The driver refuses a session
+    /// that another one has, and then Conch would see nothing of any window.
+    name: String,
 }
 impl Drop for Link {
     fn drop(&mut self) {
@@ -158,6 +163,8 @@ impl Default for Cua {
 pub type Keyboard = Box<dyn Fn(bool) -> bool + Send>;
 /// How long the driver waits after an action for a new window, menu, dialog, or app in front.
 const CATCH_UP: Duration = Duration::from_millis(300);
+/// A call that takes this long goes into the log.
+const SLOW: Duration = Duration::from_secs(1);
 /// The actions whose wait the driver can skip.
 const SKIPS: [&str; 8] = [
     "click",
@@ -229,15 +236,50 @@ impl Cua {
             self.acted = Some(Instant::now());
         }
         if self.link.is_none() {
+            let start = Instant::now();
             self.link = Some(self.connect()?);
+            let took = start.elapsed().as_millis();
+            log::info(
+                "computer use",
+                &format!("Connected to Cua Driver in {took} ms"),
+            );
         }
+        if let (Some(session), Some(link)) = (arguments["session"].as_str(), &self.link) {
+            arguments["session"] = json!(format!("{session}-{}", &link.name[..8]));
+        }
+        let start = Instant::now();
         let reply = self
             .link
             .as_mut()
             .unwrap()
             .request("tools/call", json!({"name":tool,"arguments":arguments}));
-        if reply.is_err() {
-            self.link = None;
+        let took = start.elapsed();
+        match &reply {
+            Err(error) => {
+                self.link = None;
+                let error = trace::plain(error);
+                log::warn("computer use", &format!("Cua Driver, {tool}: {error}"));
+            }
+            Ok(result) if failure(result).is_some() => {
+                let found = &result["structuredContent"];
+                let code = [&found["code"], &found["error"]["code"]];
+                let code = code.into_iter().find_map(Value::as_str);
+                let code = code.unwrap_or("no code");
+                // A reading gets only numbers and searched words, which stand in quotes, so its
+                // refusal says nothing of the window.
+                let why = READS.contains(&tool).then(|| trace::plain(&text(result)));
+                let why = why.filter(|why| !why.is_empty());
+                let message = format!("Cua Driver refused {tool}: {code}");
+                log::record(log::Level::Warn, "computer use", &message, why.as_deref());
+            }
+            Ok(_) if took >= SLOW => {
+                let took = took.as_millis();
+                log::warn(
+                    "computer use",
+                    &format!("Cua Driver took {took} ms for {tool}"),
+                );
+            }
+            Ok(_) => {}
         }
         reply
     }
@@ -264,7 +306,8 @@ impl Cua {
 
 fn failure(result: &Value) -> Option<String> {
     let refused = result["structuredContent"]["effect"] == "refused";
-    (result["isError"] == true || refused).then(|| text(result).chars().take(400).collect())
+    let said = || text(result).chars().take(400).collect::<String>();
+    (result["isError"] == true || refused).then(|| format!("{}{}", trace::DRIVER, said()))
 }
 /// Whether the driver sent nothing and asks for the window to come to the front. Electron web
 /// content says so only with the code `background_unavailable`, which the driver gives before it
@@ -281,7 +324,7 @@ fn finish(result: Value) -> Result<String, String> {
         return Err(error);
     }
     Ok(match result["structuredContent"]["effect"].as_str() {
-        Some("unverifiable") => "sent, not confirmed".into(),
+        Some("unverifiable") => trace::UNSURE.into(),
         _ => "ok".into(),
     })
 }
@@ -322,6 +365,7 @@ impl Link {
             input,
             replies,
             next: 0,
+            name: uuid::Uuid::new_v4().simple().to_string(),
         })
     }
     fn send(&self, value: &Value) -> Result<(), String> {
@@ -340,7 +384,7 @@ impl Link {
                 .map_err(|_| "Cua Driver did not answer")?;
             if reply["id"] == id {
                 return match reply["error"]["message"].as_str() {
-                    Some(message) => Err(message.to_string()),
+                    Some(message) => Err(format!("{}{message}", trace::DRIVER)),
                     None => Ok(reply["result"].clone()),
                 };
             }
@@ -467,7 +511,11 @@ impl Desktop for Cua {
             let reason = found["degraded_reason"]
                 .as_str()
                 .unwrap_or("the window could not be read");
-            return Err(reason.chars().take(200).collect());
+            let reason: String = reason.chars().take(200).collect();
+            let message = "Cua Driver could not read a window";
+            let why = trace::plain(&reason);
+            log::record(log::Level::Warn, "computer use", message, Some(&why));
+            return Err(format!("{}{reason}", trace::DRIVER));
         }
         let parts = result["content"]
             .as_array()
@@ -503,20 +551,20 @@ impl Desktop for Cua {
         let result = self.call("launch_app", json!({"name":name}))?;
         result["structuredContent"]["pid"]
             .as_i64()
-            .ok_or(format!("{name} did not open"))
+            .ok_or(format!("{name:?} did not open"))
     }
     fn activate(&mut self, name: &str) -> Result<(), String> {
         // A name that starts with a dash would be read as an option.
         if name.is_empty() || name.starts_with('-') {
-            return Err(format!("{name} is no app"));
+            return Err(format!("{name:?} is no app"));
         }
-        run_open(&["-a", name]).map_err(|_| format!("{name} did not open"))
+        run_open(&["-a", name]).map_err(|_| format!("{name:?} did not open"))
     }
     fn reopen_app(&mut self, name: &str) -> Result<(), String> {
         let result = self.call("launch_app", json!({"name":name}))?;
         let bundle = result["structuredContent"]["bundle_id"].as_str();
-        let bundle = bundle.ok_or(format!("{name} did not open"))?;
-        run_open(&["-b", bundle]).map_err(|_| format!("{name} did not open"))
+        let bundle = bundle.ok_or(format!("{name:?} did not open"))?;
+        run_open(&["-b", bundle]).map_err(|_| format!("{name:?} did not open"))
     }
     fn raise(&mut self, window: &Window) -> Result<(), String> {
         let window = json!({"pid":window.pid,"window_id":window.id});
@@ -898,6 +946,36 @@ echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
             ..Cua::default()
         }
     }
+    /// The driver refuses a session whose name another connection has, such as one of a second
+    /// Conch or of one that it has not ended yet.
+    #[cfg(unix)]
+    #[test]
+    fn each_connection_has_names_of_its_own_for_its_sessions() {
+        let body = r#"echo '{"id":'$n',"result":{"structuredContent":{"elements":[]}}}'"#;
+        let sessions = |cua: &mut Cua, dir: &std::path::Path| {
+            let window = Window::default();
+            cua.view(&window, false, "conch", None).unwrap();
+            cua.view(&window, false, "conch-check", None).unwrap();
+            cua.view(&window, false, "conch", None).unwrap();
+            let heard = std::fs::read_to_string(dir.join("calls")).unwrap();
+            let calls = heard
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap());
+            let names = calls.map(|call| call["params"]["arguments"]["session"].to_string());
+            names.collect::<Vec<_>>()
+        };
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (mut first, mut second) = (made_up(one.path(), body), made_up(two.path(), body));
+        let first = sessions(&mut first, one.path());
+        let second = sessions(&mut second, two.path());
+        assert_eq!(
+            first[0], first[2],
+            "a session lasts as long as its connection"
+        );
+        assert_ne!(first[0], first[1]);
+        assert_ne!(first[0], second[0]);
+        assert_ne!(first[1], second[1]);
+    }
     /// Quick actions skip the wait of the driver after each one, and the next reading waits
     /// for what the last one opened instead.
     #[cfg(unix)]
@@ -1135,7 +1213,10 @@ echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
         ] {
             assert!(!needs_front(&answer(effect, advice)), "{effect} {advice}");
         }
-        assert_eq!(finish(answer("partial", "")), Err("no".into()));
+        assert_eq!(
+            finish(answer("partial", "")),
+            Err(format!("{}no", trace::DRIVER))
+        );
         let sent = json!({"structuredContent":{"effect":"unverifiable"}});
         assert_eq!(finish(sent), Ok("sent, not confirmed".into()));
     }

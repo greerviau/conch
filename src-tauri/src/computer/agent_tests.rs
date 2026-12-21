@@ -2782,3 +2782,111 @@ fn the_volume_needs_a_yes_where_every_action_does() {
     task.join().unwrap();
     assert_eq!(session.fake.sound.locked().level, Some(0.5));
 }
+/// The stages of the last request, without their times.
+fn stages(agent: &Agent<Fake, Script>) -> Vec<String> {
+    let detail = agent.watch.detail();
+    let name = |line: &str| {
+        line.rsplit_once(" ms")
+            .unwrap()
+            .0
+            .rsplit_once(' ')
+            .unwrap()
+            .0
+            .to_string()
+    };
+    detail.lines().map(name).collect()
+}
+#[test]
+fn the_stages_of_a_request_tell_where_its_time_went() {
+    let mut session = session(vec![vec![LONG, SEND, DONE]]);
+    let task = session.start("write it and send it");
+    let question = session.question();
+    std::thread::sleep(Duration::from_millis(120));
+    session.control.answer(question.number, true);
+    let agent = task.join().unwrap();
+    assert_eq!(
+        stages(&agent),
+        [
+            "read",
+            "reply",
+            "read again",
+            "type",
+            "reply",
+            "read again",
+            "check",
+            "question",
+            "check",
+            "press",
+            "reply",
+            "done",
+            "end of reply"
+        ]
+    );
+    let detail = agent.watch.detail();
+    let line = |name: &str| detail.lines().find(|line| line.starts_with(name)).unwrap();
+    assert!(line("read ").ends_with(" elements, Mail)"), "{detail}");
+    let waited: u64 = line("question ")
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(waited >= 120, "{detail}");
+}
+#[test]
+fn the_stages_belong_to_the_latest_request_and_name_a_pause() {
+    let mut session = session(vec![vec![DONE], vec![DONE]]);
+    let mut agent = session.start("one").join().unwrap();
+    session.control.drafting(true);
+    let control = session.control.clone();
+    let epoch = control.interrupt();
+    control.drafting(true);
+    let task = std::thread::spawn(move || {
+        agent.run("two", epoch, Said::Whole);
+        agent
+    });
+    session.phase(Phase::Typing);
+    control.drafting(false);
+    let agent = task.join().unwrap();
+    assert_eq!(
+        stages(&agent),
+        ["pause", "read", "reply", "done", "end of reply"]
+    );
+}
+#[test]
+fn the_stages_hold_nothing_that_the_model_wrote_or_the_window_shows() {
+    let odd = r#"{"do":"Maya 7 ms"}"#;
+    let mut session = session(vec![vec![odd], vec!["Maya, hello"], vec![DONE]]);
+    let agent = session.start("write to Maya").join().unwrap();
+    let detail = agent.watch.detail();
+    assert!(detail.contains("\nunknown action "), "{detail}");
+    assert!(detail.contains("\nno action "), "{detail}");
+    for private in ["Maya", "Message"] {
+        assert!(!detail.contains(private), "{detail}");
+    }
+}
+#[test]
+fn the_stages_tell_why_an_action_did_not_happen_and_what_the_user_answered() {
+    const GONE: &str = r#"{"do":"press","id":99}"#;
+    let mut session = session(vec![vec![GONE], vec![SEND, DONE]]);
+    let task = session.start("send it");
+    let question = session.question();
+    session.control.answer(question.number, false);
+    let detail = task.join().unwrap().watch.detail();
+    let line = |name: &str| detail.lines().rfind(|line| line.starts_with(name)).unwrap();
+    assert!(line("question ").ends_with("(no)"), "{detail}");
+    let first = detail
+        .lines()
+        .find(|line| line.starts_with("press "))
+        .unwrap();
+    assert!(
+        first.ends_with("(not done: the latest view has no such element, or another one)"),
+        "{detail}"
+    );
+    assert!(
+        line("press ").ends_with("(not done: the user said no)"),
+        "{detail}"
+    );
+    let read = detail.lines().next().unwrap();
+    assert!(read.ends_with(" elements, Mail)"), "{detail}");
+}

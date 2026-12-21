@@ -564,9 +564,15 @@ pub struct Voice {
     /// The question at which the user turned the microphone off or closed the widget. Nothing that
     /// is said allows it until they come back.
     shut: Option<u64>,
+    /// How long after the last word the latest request was sent.
+    waited: Duration,
 }
 
 impl Voice {
+    /// How long after the last word the latest request was sent.
+    pub fn waited(&self) -> Duration {
+        self.waited
+    }
     /// Uses `options` from now on. Returns what that changes about the microphone.
     pub fn configure(&mut self, options: Options) -> Vec<Act> {
         let before = std::mem::replace(&mut self.options, options);
@@ -1462,6 +1468,8 @@ impl Voice {
         let own = self.own(talk, &words);
         let (since, later) = talk.heard.tail(talk.end());
         let later = later.to_vec();
+        let silent = talk.heard.speech(0, talk.end()).1 + later.len();
+        self.waited = Duration::from_millis((silent * 1000 / RATE) as u64);
         // What the user asks for replaces the request that runs before that one may go on.
         let mut acts = vec![];
         if phrase::stops(&words) {

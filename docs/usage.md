@@ -200,10 +200,17 @@ Entries are stored unencrypted in Conch's local database; see [privacy](privacy.
 
 Logs in Settings shows what Conch did and why, newest first, 50 entries at a time.
 Each entry has a time, a level (Info, Warning, or Error), a source, and a message, and some have details behind a Details link.
-The sources are `app`, `audio`, `cleanup`, `delivery`, `dictation`, `download`, `index`, `permissions`, `recognizer`, `ui`, and `update`.
+The sources are `app`, `audio`, `cleanup`, `computer use`, `delivery`, `dictation`, `download`, `index`, `listening`, `permissions`, `recognizer`, `ui`, `update`, and `widget`.
 Conch logs how long each recording waited for the microphone to start and for its first audio, a warning when a recording got only silence or Conch opened the microphone again because it sent none, an error when a newly opened microphone sent no audio, each dictation's stop-to-text time with its stages, how each result was delivered and why a clipboard fallback happened, cleanup and recognition failures, inference worker starts, stops with the reason, and failures with the recognizer's last diagnostic lines, errors that the Dictation page showed for a failed command (source `ui`, cut at 500 characters, with a repeat within a minute and more than 20 a minute dropped), model downloads, update checks, permission changes, and repository indexing.
 The buttons above the list narrow it to warnings (warnings and errors) or to errors, and to one source. Search matches the message, the details, and the source.
 Copy shown entries puts the entries on the page on the clipboard as text with UTC times, which suits a bug report.
+For computer use, the log is meant to show what went wrong without asking you to repeat it:
+
+- Each request has its stages in order. `queue` is before it began, `read` is reading a window with its number of elements and its app, `reply` is the wait for the assistant's next action, `read again` and `check` are looks at the window before an action or around a question, `question` is the wait for your answer, `pause` is while you typed or dictated, and `page` is a page that a link opened. Each action has its kind, such as `press`, and why it did not happen. The assistant, the load of the Mac, and the memory it swapped out come first.
+- What it took to understand you: how long after your last word a request went off, the number and time of the recognitions, and the verdict of Jev. The source `listening` has each change of the listening and each wake word.
+- The source `widget` has when the widget appeared or left and why, also in full screen.
+- Calls that Cua Driver refused, or took a second or longer for, starts of the assistant, the reason of a failure, and your choices under Computer use when they change.
+
 Show log file opens the file manager at `conch.log` in Conch's data directory.
 Clear logs asks for confirmation and deletes every entry.
 Conch writes the log whether or not Keep history is on, keeps about 4 MB (`conch.log` and the previous `conch.log.1`), and deletes the oldest entries first.
@@ -270,7 +277,7 @@ Size under Controls chooses between two:
 - Small, the default, is one line that says what goes on. It grows for an answer and for a question, and becomes one line again. Point at it for the close button. Drag it by the shell, where the pointer becomes a hand, or by any part but its buttons, also by the empty field, which a click without a move opens for typing.
 - Full also lists each step and shows your words while you speak, in gray.
 
-Hide in full screen, on by default, takes the widget off the screen while an app or a video fills it. The shortcut and the wake word still work there and bring the small widget, which leaves again when Conch is done. The answer shows on the screen without it. A question always brings it back.
+Hide in full screen, on by default, takes the widget off the screen while an app or a video fills it. The shortcut and the wake word still work there and bring the small widget, which leaves again when Conch is done. The answer shows on the screen without it. When you call it and nothing comes of that, it leaves after 4 seconds, unless you point at it or type. A question always brings it back.
 
 ### Keep mic open
 
