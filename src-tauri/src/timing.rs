@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
-/// Times the stages between the end of a recording and the delivered text, so
-/// the log can show where the wait went.
+/// Times the stages between the end of a recording and the delivered text, or
+/// those of a computer use request, so the log can show where the wait went.
 pub struct Stopwatch {
     began: Instant,
     last: Instant,
@@ -41,17 +41,41 @@ impl Stopwatch {
             self.last.saturating_duration_since(self.began).as_millis()
         )
     }
-    /// One line per stage: `recognition 350 ms`, or `cleanup 500 ms (model 290 ms)`.
+    /// One line per stage: `recognition 350 ms`, or `cleanup 500 ms (model 290 ms)`. Actions in
+    /// a row that go the same way share one: with the
+    /// whole time of each: `40 times: reply 40 ms, read again 12800 ms, press 1600 ms`.
     pub fn detail(&self) -> String {
-        self.stages
-            .iter()
-            .zip(&self.notes)
-            .map(|((stage, took), note)| match note {
-                Some(note) => format!("{stage} {} ms ({note})", took.as_millis()),
-                None => format!("{stage} {} ms", took.as_millis()),
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+        const CYCLE: usize = 3;
+        let noted = |at: usize| match &self.notes[at] {
+            Some(note) => format!(" ({note})"),
+            None => String::new(),
+        };
+        let same = |a: usize, b: usize| {
+            self.stages[a].0 == self.stages[b].0 && self.notes[a] == self.notes[b]
+        };
+        let (mut lines, mut at) = (vec![], 0);
+        while at < self.stages.len() {
+            let mut end = at + CYCLE;
+            while end < self.stages.len() && same(end, end - CYCLE) {
+                end += 1;
+            }
+            let times = (end.min(self.stages.len()) - at) / CYCLE;
+            if times < 3 {
+                let (stage, took) = self.stages[at];
+                lines.push(format!("{stage} {} ms{}", took.as_millis(), noted(at)));
+                at += 1;
+                continue;
+            }
+            let whole = |at: usize| {
+                let each = self.stages[at..].iter().step_by(CYCLE).take(times);
+                let took: Duration = each.map(|(_, took)| *took).sum();
+                format!("{} {} ms{}", self.stages[at].0, took.as_millis(), noted(at))
+            };
+            let stages = (at..at + CYCLE).map(whole).collect::<Vec<_>>().join(", ");
+            lines.push(format!("{times} times: {stages}"));
+            at += times * CYCLE;
+        }
+        lines.join("\n")
     }
 }
 #[cfg(test)]
@@ -82,6 +106,29 @@ mod tests {
         assert_eq!(
             watch.detail(),
             "recognition 100 ms\ncleanup 500 ms (model 290 ms)\ndelivery 20 ms"
+        );
+    }
+    #[test]
+    fn stages_that_repeat_take_one_line() {
+        let start = Instant::now();
+        let mut watch = Stopwatch::start(start);
+        let mut now = start;
+        let mut lap = |stage, took| {
+            now += Duration::from_millis(took);
+            watch.lap_at(stage, now);
+        };
+        lap("read", 100);
+        for _ in 0..40 {
+            lap("reply", 1);
+            lap("read again", 320);
+            lap("press", 40);
+        }
+        lap("look", 3);
+        lap("look", 3);
+        watch.note("last".into());
+        assert_eq!(
+            watch.detail(),
+            "read 100 ms\n40 times: reply 40 ms, read again 12800 ms, press 1600 ms\nlook 3 ms\nlook 3 ms (last)"
         );
     }
     #[test]

@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -70,7 +70,7 @@ pub struct Running {
     stopped: AtomicBool,
 }
 impl Running {
-    fn start(command: &mut Command) -> std::io::Result<Self> {
+    pub fn start(command: &mut Command) -> std::io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -83,6 +83,11 @@ impl Running {
             child: Mutex::new(command.spawn()?),
             stopped: AtomicBool::new(false),
         })
+    }
+    /// The pipes of the assistant that `start` started with them. They can be taken once.
+    pub fn pipes(&self) -> (Option<ChildStdin>, Option<ChildStdout>, Option<ChildStderr>) {
+        let mut child = self.child.locked();
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
     }
     fn status(&self) -> std::io::Result<Option<ExitStatus>> {
         self.child.locked().try_wait()
@@ -218,15 +223,9 @@ impl Assistant {
         let executable = self
             .executable()
             .ok_or_else(|| format!("{name} is not installed; using Basic"))?;
-        // An assistant installed with npm is a script that finds `node` through `PATH`. The one
-        // beside it is the version it was installed with.
-        let own = executable.parent().map(Path::to_path_buf);
-        let path = std::env::join_paths(own.into_iter().chain(directories()));
-        let path = path.map_err(|_| failed())?;
-        let mut command = Command::new(executable);
+        let mut command = command(&executable).ok_or_else(failed)?;
         command
             .args(self.arguments(model, system))
-            .env("PATH", path)
             .current_dir(directory)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -235,10 +234,7 @@ impl Assistant {
         if !started(&running) {
             running.stop();
         }
-        let (input, output, errors) = {
-            let mut child = running.child.locked();
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        };
+        let (input, output, errors) = running.pipes();
         let (output, errors) = (collect(output), collect(errors));
         if let Some(mut input) = input {
             // An assistant that exits without reading reports why on its output.
@@ -300,6 +296,15 @@ impl Assistant {
             model_time: reply["duration_api_ms"].as_u64().map(Duration::from_millis),
         })
     }
+}
+/// A command that runs an assistant. One installed with npm is a script that finds `node` through
+/// `PATH`, and the `node` beside it is the version it was installed with.
+pub fn command(executable: &Path) -> Option<Command> {
+    let own = executable.parent().map(Path::to_path_buf);
+    let path = std::env::join_paths(own.into_iter().chain(directories())).ok()?;
+    let mut command = Command::new(executable);
+    command.env("PATH", path);
+    Some(command)
 }
 /// Reads a pipe on its own thread, so a full pipe cannot block the assistant.
 fn collect(pipe: Option<impl Read + Send + 'static>) -> Receiver<String> {
@@ -386,10 +391,13 @@ pub mod tests {
     /// Installs a fake command that records its arguments and input, then runs `body`.
     /// Only this thread finds it, and it finds no other assistant.
     pub fn install(dir: &Path, name: &str, body: &str) {
+        let record = r#"for a in "$@"; do printf '%s\n' "$a"; done > args"#;
+        fake(dir, name, &format!("{record}\ncat > input\n{body}"));
+    }
+    /// Installs a fake command that runs `body` in its own directory.
+    pub fn fake(dir: &Path, name: &str, body: &str) {
         let path = dir.join(name);
-        let script = format!(
-            "#!/bin/sh\ncd \"$(dirname \"$0\")\"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > args\ncat > input\n{body}\n"
-        );
+        let script = format!("#!/bin/sh\ncd \"$(dirname \"$0\")\"\n{body}\n");
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         TEST_DIRECTORIES.with(|t| *t.borrow_mut() = Some(vec![dir.into()]));

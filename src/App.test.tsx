@@ -58,6 +58,38 @@ const fixture = () => ({
       },
     ],
     active_profile: "default",
+    computer_use: {
+      enabled: false,
+      shortcut: "CommandOrControl+Shift+KeyK",
+      assistant: "claude",
+      model: "claude-opus-5-5",
+      codex_model: "gpt-6.2-sol",
+      hermes: "http://127.0.0.1:8642",
+      context: "",
+      remember: false,
+      memories: [],
+      keep_open: false,
+      wake: false,
+      wake_by: "phrase",
+      wake_words: ["Hey Jarvis"],
+      wake_models: [] as { file: string; name: string }[],
+      sensitivity: "balanced",
+      judge: false,
+      early: "prepare",
+      answers: "screen",
+      answer_size: "small",
+      draw: true,
+      speak: false,
+      voice: "F1",
+      quality: "balanced",
+      position: "bottom-right",
+      linger: 30,
+      approval: "click",
+      quick: true,
+      access: "sensitive",
+      careful: "every",
+      apps: [],
+    },
   },
   phase: "idle",
   result: null as null | ReturnType<typeof suggestionResult>,
@@ -836,21 +868,27 @@ it("shows the message of a delivery notice", () => {
   expect(screen.getByText("Copied to clipboard")).toBeTruthy();
   expect(screen.getByRole("status").querySelector(".audio-bars")).toBeNull();
 });
-it("offers Dictation, Vocabulary, History, and Settings in the sidebar and marks the open page", async () => {
+it("offers every page in the sidebar and marks the open one", async () => {
   render(<App />);
   const pages = await screen.findByRole("navigation", { name: "Pages" });
   const names = () =>
     within(pages)
       .getAllByRole("button")
       .map((button) => button.textContent);
-  expect(names()).toEqual(["Dictation", "Vocabulary", "History", "Settings"]);
+  expect(names()).toEqual([
+    "Dictation",
+    "Vocabulary",
+    "History",
+    "Computer use",
+    "Settings",
+  ]);
   const current = () =>
     within(pages)
       .getAllByRole("button")
       .filter((button) => button.getAttribute("aria-current") === "page")
       .map((button) => button.textContent);
   expect(current()).toEqual(["Dictation"]);
-  for (const name of ["Vocabulary", "History", "Settings"]) {
+  for (const name of ["Vocabulary", "History", "Computer use", "Settings"]) {
     await go(name);
     expect(screen.getByRole("heading", { level: 1, name })).toBeTruthy();
     expect(current()).toEqual([name]);
@@ -860,6 +898,26 @@ it("offers Dictation, Vocabulary, History, and Settings in the sidebar and marks
     screen.getByRole("heading", { level: 1, name: "Dictation" }),
   ).toBeTruthy();
   expect(current()).toEqual(["Dictation"]);
+});
+it("offers computer use on macOS only", async () => {
+  view.platform = "linux";
+  render(<App />);
+  const pages = await screen.findByRole("navigation", { name: "Pages" });
+  expect(
+    within(pages).queryByRole("button", { name: "Computer use" }),
+  ).toBeNull();
+});
+it("saves the computer use settings with the save bar", async () => {
+  render(<App />);
+  await go("Computer use");
+  await go("Permissions");
+  fireEvent.change(await screen.findByLabelText("Default app access"), {
+    target: { value: "blocked" },
+  });
+  await go("Save changes");
+  await waitFor(() =>
+    expect(view.settings.computer_use.access).toBe("blocked"),
+  );
 });
 it("keeps one save bar across the Vocabulary tabs", async () => {
   render(<App />);

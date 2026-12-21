@@ -105,7 +105,7 @@ With Automatic paste off, Conch does not ask for the Accessibility permission.
 
 ## Repositories, mappings, and the shortcut
 
-The sidebar switches between Dictation, Vocabulary, History, and Settings, and shows whether Conch is ready. In a narrow window it moves to the top. When the names no longer fit, point at an icon to see its name.
+The sidebar switches between Dictation, Vocabulary, History, Computer use on a Mac, and Settings, and shows whether Conch is ready. In a narrow window it moves to the top. When the names no longer fit, point at an icon to see its name.
 Dictation holds Dictate, Profiles, and Options. Vocabulary holds Mappings, Repositories, and Cleanup words. Settings holds what the whole app shares: General, with the microphone, permissions, and updates, and Logs.
 Only the list, result, or settings on a page scroll; the heading, tabs, and buttons around them stay in view. In a window too short for both, the page scrolls too.
 On Repositories, click Add repository to choose a folder, or Enter a path instead to type one.
@@ -200,10 +200,17 @@ Entries are stored unencrypted in Conch's local database; see [privacy](privacy.
 
 Logs in Settings shows what Conch did and why, newest first, 50 entries at a time.
 Each entry has a time, a level (Info, Warning, or Error), a source, and a message, and some have details behind a Details link.
-The sources are `app`, `audio`, `cleanup`, `delivery`, `dictation`, `download`, `index`, `permissions`, `recognizer`, `ui`, and `update`.
+The sources are `app`, `audio`, `cleanup`, `computer use`, `delivery`, `dictation`, `download`, `index`, `listening`, `permissions`, `recognizer`, `ui`, `update`, and `widget`.
 Conch logs how long each recording waited for the microphone to start and for its first audio, a warning when a recording got only silence or Conch opened the microphone again because it sent none, an error when a newly opened microphone sent no audio, each dictation's stop-to-text time with its stages, how each result was delivered and why a clipboard fallback happened, cleanup and recognition failures, inference worker starts, stops with the reason, and failures with the recognizer's last diagnostic lines, errors that the Dictation page showed for a failed command (source `ui`, cut at 500 characters, with a repeat within a minute and more than 20 a minute dropped), model downloads, update checks, permission changes, and repository indexing.
 The buttons above the list narrow it to warnings (warnings and errors) or to errors, and to one source. Search matches the message, the details, and the source.
 Copy shown entries puts the entries on the page on the clipboard as text with UTC times, which suits a bug report.
+For computer use, the log is meant to show what went wrong without asking you to repeat it:
+
+- Each request has its stages in order. `queue` is before it began, `read` is reading a window with its number of elements and its app, `reply` is the wait for the assistant's next action, `read again` and `check` are looks at the window before an action or around a question, `question` is the wait for your answer, `pause` is while you typed or dictated, and `page` is a page that a link opened. Each action has its kind, such as `press`, what kind of element a press was for, and why an action did not happen. Stages that repeat share a line with the whole time of each, such as `40 times: reply 40 ms, read again 3600 ms, press 1600 ms`. The assistant, the load of the Mac, and the memory it swapped out come first.
+- What it took to understand you: how long after your last word a request went off, the number and time of the recognitions, and the verdict of Jev. The source `listening` has each change of the listening and each wake word.
+- The source `widget` has when the widget appeared or left and why, also in full screen.
+- Calls that Cua Driver refused, with its code and what the refusal is about but not its words, calls that took a second or longer for, starts of the assistant, the reason of a failure, and your choices under Computer use when they change.
+
 Show log file opens the file manager at `conch.log` in Conch's data directory.
 Clear logs asks for confirmation and deletes every entry.
 Conch writes the log whether or not Keep history is on, keeps about 4 MB (`conch.log` and the previous `conch.log.1`), and deletes the oldest entries first.
@@ -221,5 +228,177 @@ Uncertain or secure fields receive clipboard fallback.
 Review edits and accepted suggestions require explicit copying.
 Keep original rejects a proposed edit, and Undo reverses an accepted edit when its replacement remains uniquely identifiable after manual editing.
 The raw transcript remains available until another result replaces it or Conch closes.
+
+## Computer use
+
+On a Mac, Conch can also work in your apps. You speak or type a request, and an assistant reads the window in front, clicks, types, moves windows, points at things on the screen, and answers. It is off until you turn it on, and dictation never needs it.
+
+### Setup
+
+In the sidebar, choose Computer use and open Setup.
+
+1. Under Connection, choose an assistant and its model. This choice is separate from Enhanced cleanup.
+   - Claude Code, installed and signed in.
+   - Codex, installed and signed in.
+   - [Hermes](https://hermesagent.com/docs/user-guide/features/api-server), running on this Mac or on your network with its API server on. Enter its address. The key is `API_SERVER_KEY` in `~/.hermes/.env` on the server. Add `export HERMES_API_KEY=<key>` to your shell's startup file, such as `~/.zshrc`, and restart Conch. Conch never saves the key.
+2. Under Mac access, install [Cua Driver](https://github.com/trycua/cua), a free app that reads windows and sends clicks and keys. Download gets version 0.76.3 (73 MB), checks its hash and its publisher's signature, and puts it in Applications. Conch uses a copy that is already there if its publisher signed it.
+3. Grant Accessibility and Screen Recording to Cua Driver. Allow opens its guide to the two switches. The two belong to Cua Driver. System audio is for Conch itself and optional: with it, Conch hears you over a video when you [keep the mic open](#keep-mic-open).
+
+Save a new assistant, then click Turn on computer use.
+
+Your context, also under Setup, is a text about you and how you work, up to 4,000 characters, such as "I read mail in Gmail in Brave". The assistant gets it with every request.
+
+### Speak or type
+
+Press Command + Shift + K in any app. The widget opens and listens at once.
+
+- Press and let go: Conch sends the request after 0.9 seconds of silence, or when you press the shortcut again. A sound that goes on, such as music or typing, ends it too once 0.9 seconds of it added no words.
+- Hold: Conch listens until you let go, however long you pause.
+- Press it again before you say anything to close the widget.
+
+The microphone button in the widget's text field starts a spoken request too. To type instead, click the text field. Enter sends. Until you click there, your keys go to the app in front, and they do again after you send, press Esc, or click elsewhere in the widget.
+Green waves show in the field while the microphone is on for you, and they follow your voice. A microphone that waits for a wake word shows none.
+A red stop button takes the microphone's place while the microphone is on, a task runs, or Conch speaks. It ends all of that at once.
+The widget stays open, and the next press of the shortcut or a wake word listens again. An answer clears after 30 seconds, and one in the widget not while you speak, type, or point at the widget. Clear answers under Controls changes the time, and Never keeps the answer.
+The widget opens at the bottom right. Position under Controls offers nine places, and you can drag the widget anywhere.
+Conch uses the microphone and the language of your dictation settings, and the recognition model of the active profile. While the chosen microphone is not connected, an open microphone is the one of macOS, and Conch turns to the chosen one as soon as that is there and sends sound.
+The app in front stays in front, except while Conch presses keys, or types into an app that takes no text in the background, such as an Electron app: then the window comes forward for that moment.
+
+A request can be "reply to Robin that 7:30 works", "pause the video", "put this next to my notes", or "where do I change the font?". The widget says where Conch works, and then shows the answer. Conch says nothing about what you can see happen, such as an app that opened or a message that went out. It answers questions, asks what it cannot tell, and says what did not work. A follow-up continues the same conversation, which Conch forgets after 10 minutes without a request.
+
+Controls groups the other choices under Listening, Wake words, Answers, Widget, Actions, and Memory.
+
+Quick actions, on by default, lets actions in a row follow each other without a wait. Cua Driver otherwise waits up to 0.3 seconds after each click, key, scroll, or drag for a window, menu, or dialog that it opens. Conch still waits for the last action before it reads the screen again, so it sees what that action opened. Some actions wait less: when the assistant repeats the same press of a slider or of a button for the volume, the zoom, or some seconds of a video, or the same arrow or page key, and the first one opened nothing, the ones from the third on do not wait. Conch still finds and checks the element before each one. This does not count for an action that needs your yes. Without Quick actions, Cua Driver waits after each of them. In Calculator, a click took about 340 ms with Quick actions and 680 ms without it.
+
+### The size of the widget
+
+Size under Controls chooses between two:
+
+- Small, the default, is one line that says what goes on. It grows for an answer and for a question, and becomes one line again. Point at it for the close button. Drag it by the shell, where the pointer becomes a hand, or by any part but its buttons, also by the empty field, which a click without a move opens for typing.
+- Full also lists each step and shows your words while you speak, in gray.
+
+Hide in full screen, on by default, takes the widget off the screen while an app or a video fills it. The shortcut and the wake word still work there and bring the small widget, which leaves again when Conch is done. The answer shows on the screen without it. When you call it and nothing comes of that, it leaves 4 seconds later at the latest once Conch has stopped listening, unless you point at it or type. A question always brings it back.
+
+### Keep mic open
+
+With Keep mic open, the microphone stays on after you used the shortcut or the wake word, so you can go on talking. It turns off when you click the stop button in the widget, close the widget, or say "stop listening" or "close".
+While a task runs or you speak, Esc and "stop" end only that and leave the microphone on.
+
+The assistant gets what the microphone hears as overheard and ignores what is not for it. The widget then shows those words for seven seconds, so you can say it again when they were for Conch. Say the wake word first when you want no doubt.
+
+Conch hears you over a video: it takes what the Mac plays out of the microphone, so neither a video nor Conch's own voice counts. The sound of your apps stays as it is, at its full volume. For this, Conch listens to what the Mac plays while the microphone stays open and something plays, and for three seconds after. macOS asks for System Audio Recording the first time, and System audio under Mac access in Setup shows whether you allowed it. It needs macOS 14.4 or later.
+When you refused that access, the widget says "Conch also hears what your Mac plays." while the microphone is on for you and another app plays, and Controls says so under Keep mic open. Allow opens the place in System Settings. Not now hides the line in the widget until Conch starts again.
+Without that access, the microphone also hears the video, so Conch can take words of it for yours, and Conch does not listen while it speaks. With it, you can talk over Conch once it has heard the Mac play for 1.5 seconds since the microphone opened. A video much louder than your voice at the microphone still makes words hard to recognize. The first second of sound after the microphone opens can get through, because Conch first has to learn how the room sounds.
+
+Judge speech with Jev adds a second model that answers in about a tenth of a second. Jev decides which words are for Conch, so the others never reach the assistant, and it notices sooner that you have finished. Make a key at [TypeSafe](https://typesafe.ai), add `export JEV_API_KEY=<key>` to your shell's startup file, and restart Conch. Conch never saves the key. When Jev does not answer, Conch works as it does without it.
+
+### Wake words
+
+With Listen for a wake word, the microphone stays on while Conch runs, and the wake word opens the widget from anywhere. It is off by default.
+Say the wake word and the request in one breath, or pause after the wake word.
+
+Wake with chooses between two kinds, and only the chosen one runs. You can have up to eight of each:
+
+- A phrase that you type, such as the default "Hey Jarvis". Conch compares what the smallest recognition model you installed for your language wrote with how the phrase sounds. Two or more words work best, and names that a recognizer knows work better than invented ones.
+- An [openWakeWord](https://github.com/dscripka/openWakeWord#training-new-models) model in an `.onnx` file. Its project has a notebook that trains one for your own phrase. Add .onnx file copies it, after Conch downloaded the two models that every such file needs (2.4 MB). The name of the file becomes the name of the wake word. The ready-made models of that project do not allow commercial use.
+
+With a file, no recognition model runs while Conch only waits for the wake word. One still runs while a task runs, while Conch asks for an approval, and while it is muted, so it can hear "stop", "no", and "unmute".
+
+Sensitivity sets how closely what you say must match. Higher also reacts to other phrases more often.
+Conch checks the start of each stretch of speech on this Mac and discards everything without a wake word. With an `.onnx` file it also discards what was said right before the wake word.
+Conch refuses a file that answers to silence.
+
+### Words for Conch itself
+
+These work when they are all that you say, while the microphone is open, after the wake word, or with the shortcut:
+
+- "Stop" ends the task or the spoken answer. While a task runs, it needs no wake word when one is on.
+- "Mute" keeps Conch from sending anything until you say "unmute" or a wake word, press the shortcut, or click the microphone button. The microphone stays on to hear that. "Mute and stop" also ends the task.
+- "Stop listening" turns off a microphone that was kept open. The wake word still works.
+- "Close" closes the widget as well.
+- "No" refuses an action that Conch asks about.
+
+Inside a longer request, the assistant can do the first four for you too, such as "open my calendar and then close yourself".
+
+### While you speak
+
+This sets what Conch does before you have finished a sentence:
+
+- Wait: nothing.
+- Get ready: it starts the assistant, reads the window in front, and opens an app that you name. This is the default.
+- Start working: Conch brings an app that you name to the front itself, as soon as it hears the name, and the assistant gets your words as you say them. It hears "open", "launch", "switch to", "go to", "go back to", "head to", "bring up", and "take me to", also after words such as "okay, so let's". The first words of a name are enough when the sentence goes on, as in "go to T3 and send a message". A first word with a digit, such as T3, is enough before any other word. It can open apps and pages, switch windows, follow links, select rows, open menus, scroll, and pause what plays. It presses buttons, types, sends, and asks only when you have finished. When the whole request goes on from the words it has, it finishes what it began and then goes on; when you said something else in the end, it starts again from your whole request. If you take the request back, what it opened stays open. It uses more of your assistant's limits.
+
+Conch acts before the end only on words that are surely for it: those after the shortcut or a wake word, and with Keep mic open also those that Jev is sure about.
+Hermes gets only whole requests, because Conch cannot stop the tools it has of its own. With Hermes, Start working does what Get ready does.
+
+### Answers
+
+Show answers decides where an answer appears:
+
+- On the screen, the default: a short answer shows at the bottom of the window that it is about, like a subtitle. An answer of more than 240 characters, a failure, and a question show in the widget.
+- In the widget: every answer shows there.
+
+Answer size makes the answers on the screen Small, the default, Medium, or Large. An answer that has no room in its window at that size shows at the bottom of the screen. The notes beside drawings keep their size.
+
+With Draw on the screen, Conch also draws on what it talks about and writes a note beside it, where there is room. It draws a loop around a button or a field, and in a picture, a chart, or a map it draws outlines of any shape and arrows by hand. Conch brings a covered window to the front to draw on it.
+
+Clicks go through everything that Conch shows on the screen. A click or a scroll clears it, but an answer stays until you had the time to read it. It also goes after the time that Clear answers sets, and with the next request. Drawings and notes go when their window moves.
+
+Speak answers is off by default. Conch then also says what it shows. The voices come from Supertonic 3, which runs on this Mac after a download of about 400 MB. It uses about 500 MB of memory while it speaks and for two minutes afterwards. Quality trades the wait before the first word for a better voice. The macOS voice needs no download, and Conch uses it until the other one is there.
+Conch speaks the first 1,200 characters of an answer.
+
+### Screenshots
+
+Say "screenshot this window" or "screenshot the whole screen", and Conch copies the picture to the clipboard. Ask for a file too, and it goes where macOS puts your screenshots, which is the desktop unless you chose another folder.
+The windows of Conch and its answers are never in it. Drawings and their notes are there when you ask for them, such as "circle the Export button and screenshot it with the circle".
+The whole screen means the main one. Conch takes no picture of a blocked app, and none of the whole screen while a blocked app shows on it. It asks first where every action does, and when your own words do not ask for a screenshot or for a file.
+
+### Volume
+
+Say "turn it down", "set the volume to 30", or "mute the sound", and Conch changes the sound of the output that macOS uses. Some displays and speakers can only be changed on the device, and Conch says so. "Mute" alone is for Conch itself.
+
+### Camera
+
+Conch has no camera of its own. To show it yourself or something you hold, ask it to open Photo Booth, then ask what it sees. It looks at the Photo Booth window like at any other window, and you see the same picture there.
+
+### Memory
+
+With Remember things, off by default, Conch keeps what you ask it to remember, such as "remember that I take the 9:10", and the assistant gets it with every later request. The widget shows what it remembered, with Undo.
+Conch remembers something only when your own words ask for it, and it asks you before it keeps words that you did not say, or leaves out one that changes their meaning, such as "not" or "only". It knows that wording in English, German, French, Spanish, Italian, Portuguese, and Dutch.
+Memory under Controls lists up to 50 things of 200 characters each. You can add and remove them there.
+
+### Interrupt a task
+
+Speak or start typing to pause a task. Send the new request to redirect the task, or delete the text to let the task go on.
+Use the mouse in the app that Conch works in, and the task pauses too. It goes on when the mouse has rested there for two seconds. The mouse in another app holds up nothing.
+After a pause, Conch drops the action that was about to run and looks at the window again.
+Press Esc in any app, or click the stop button, to end a task, a spoken answer, or a request that you are speaking. What Conch did before the stop stays. Other apps do not receive Esc at those times. A task does not start when another app has taken Esc as its shortcut.
+A task waits while you dictate, and Conch listens to nothing else then.
+
+### Approvals
+
+Conch asks before an action that sends, deletes, pays, or confirms, and before it presses Return outside a search field or a text editor. It also asks before it opens an address that could carry data. A web search, the start page of any site, and an address that you said open without a question. So does a page of a well-known site, such as Netflix or YouTube, unless the address can do more than show a page, such as download a file. It finds sensitive actions by the words on the button in English and some words in German, French, Spanish, Italian, Portuguese, and Dutch, by asking the assistant to mark them, and by asking about every button it cannot read. A button whose effect its label does not tell can still be pressed without a question, so restrict the apps where that matters.
+The question shows the action, the app and window, the filled-in fields, and why Conch asks. Scroll inside the fields to read long text. Allow once allows that one action. Do not allow, or a spoken no, ends the task.
+Approve with, under Permissions, decides whether a spoken yes counts. Click only is the default, because anyone in the room can say yes. The second choice needs a yes with what to do, such as "yes, approve it" or "yes, send it", and the third takes a plain "yes". "Approve it" needs no yes, and "yes, approval", which recognizers often write for it, counts too. Talk about an approval, such as "I approved it" or "can you approve this?", never does, and neither does a yes with any other word in it, such as "yes, don't". When Conch could not make it out, the widget shows what it heard and goes on asking. With the last two, the microphone turns on while Conch asks, and it counts only what is said after the question appears, after a short silence, and while Conch itself does not speak. Without that silence, "approve it" could be the end of "don't approve it". A "no" always counts. "Mute", "stop listening", and "close" turn that microphone off. Nothing counts while Conch is muted or after you closed the widget. If you start to type or dictate before you answer, or the window changes in a way that matters, the action is not done. A running clock, the position of a player, and new lines in a chat do not matter. Another title, a changed field, a new dialog, or a changed button does. The question says so when Conch could read only a part of the window.
+A long window, such as a page with many videos, is read up to 600 elements, so an open menu at its end can be missing. Conch then finds the item by its words. A question about it also reads the window up to that limit, and both readings must stay the same until the yes.
+Dragging something onto a button that sends or onto the Trash asks too, and so does dropping it where Conch cannot read what is there. Moving, resizing, and minimizing a window, and opening a menu with the right button, ask only in apps where every action does. The question says where the window goes.
+Conch acts only on what an app lists for accessibility. It cannot click a spot that it sees only in a picture, but it can drop something there.
+A hidden widget comes back when Conch has a question, or an answer that is not on the screen.
+
+Ask before, under Permissions, sets what Conch asks about:
+
+- Sending, deleting, paying asks before the actions above. Any app starts with this.
+- Every action asks before each click, key, and typed text. Terminals, code editors, and System Settings start with this, because any input there can run a command.
+- Blocked keeps Conch from reading or using the app.
+- Nothing never asks, so Conch also sends, deletes, and pays there. You can choose it only for one app at a time.
+
+Add app gives one app a choice of its own, looser or stricter than the others. It covers the whole app, so a website in a browser has the browser's choice, and so has an address that Conch opens there. A choice also covers versions of the app, such as "T3 Code (Beta)" for "T3 Code".
+T3 Code, Claude, and Codex ask like any app, and also before a button that lets their assistant go on, such as Run, Continue, or Always allow.
+Password managers are always blocked. So is Conch, so the assistant cannot change its own settings. Conch never types in a password field.
+Play and pause go to the app that macOS chooses, so the rules of every app that plays sound count for them. When nothing plays and any app has a stricter rule, Conch uses the player's own button instead.
+
+### Hermes
+
+Hermes keeps its own tools, such as search, research, and smart home control. They run on its server. Conch shows their names while they run and passes on the approvals that Hermes asks for. Conch cannot check what they do, and the rules under Permissions cover only this Mac.
 
 See [permissions](permissions.md) for what paste needs and [privacy](privacy.md) for what leaves the device.

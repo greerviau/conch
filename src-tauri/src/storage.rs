@@ -65,6 +65,7 @@ pub struct Settings {
     pub profiles: Vec<Profile>,
     /// Id of the profile a recording uses.
     pub active_profile: String,
+    pub computer_use: crate::computer::ComputerUse,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -81,6 +82,7 @@ impl Default for Settings {
             check_updates: true,
             profiles: vec![Profile::default()],
             active_profile: Profile::default().id,
+            computer_use: crate::computer::ComputerUse::default(),
         }
     }
 }
@@ -155,6 +157,7 @@ pub fn normalize(settings: &mut Settings) {
         profile.repositories.retain(|id| known.contains(id));
         profile.repositories.dedup();
     }
+    settings.computer_use.normalize();
     if settings.profiles.is_empty() {
         settings.profiles.push(Profile::default());
     }

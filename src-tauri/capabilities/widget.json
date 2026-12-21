@@ -1,0 +1,5 @@
+{
+  "identifier": "widget",
+  "windows": ["widget"],
+  "permissions": ["core:default"]
+}

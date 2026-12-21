@@ -7,6 +7,7 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { ComputerUsePage } from "./ComputerUse";
 import { Dictation } from "./Dictation";
 import { DictationOptions } from "./DictationOptions";
 import { History } from "./History";
@@ -14,7 +15,7 @@ import { Profiles } from "./Profiles";
 import { SettingsPage, type SettingsTab } from "./SettingsPage";
 import { Setup } from "./Setup";
 import { Vocabulary, type VocabularyTab } from "./Vocabulary";
-import { Book, Clock, Sliders, Waves } from "./icons";
+import { Book, Clock, Pointer, Sliders, Waves } from "./icons";
 import { Banner, PageHead, SubPages } from "./ui";
 import { activeProfile, withProfile, withRepositories } from "./types";
 import { unchanged } from "./draft";
@@ -22,7 +23,8 @@ import { useSettings } from "./useSettings";
 import { modelForLanguage, voiceDetection } from "./models";
 import type { Profile, Settings } from "./types";
 
-type Page = "Dictation" | "Vocabulary" | "History" | "Settings";
+type Page =
+  "Dictation" | "Vocabulary" | "History" | "Computer use" | "Settings";
 const DICTATION_TABS = ["Dictate", "Profiles", "Options"] as const;
 type DictationTab = (typeof DICTATION_TABS)[number];
 /** The pages in the sidebar. */
@@ -255,6 +257,7 @@ export default function App() {
         </div>
         <nav aria-label="Pages">
           {PAGES.map(([name, Icon]) => navItem(name, Icon))}
+          {view.platform === "macos" && navItem("Computer use", Pointer)}
           {navItem("Settings", Sliders)}
         </nav>
         <div className="state" role="status" aria-label="Conch status">
@@ -402,6 +405,20 @@ export default function App() {
               revision={view.history_revision}
             />
           </>
+        )}
+        {page === "Computer use" && (
+          <ComputerUsePage
+            view={view}
+            draft={draft.computer_use}
+            onChange={(patch) =>
+              setDraft((d) => ({
+                ...d,
+                computer_use: { ...d.computer_use, ...patch },
+              }))
+            }
+            command={command}
+            onCapture={captureShortcut}
+          />
         )}
         {page === "Settings" && (
           <SettingsPage

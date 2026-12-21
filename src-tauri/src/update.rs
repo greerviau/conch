@@ -213,6 +213,7 @@ pub fn install_now(app: &AppHandle) -> Result<(), String> {
         finish(app, Status::Failed(message.clone()));
         return Err(message);
     }
+    crate::computer::shutdown(app);
     app.restart()
 }
 
