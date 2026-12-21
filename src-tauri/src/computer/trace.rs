@@ -40,6 +40,31 @@ pub fn refusal(said: &str) -> &'static str {
         "something else"
     }
 }
+/// The kind of an element. An app can also make one up, which can say anything.
+pub fn role(role: &str) -> &'static str {
+    const ROLES: [&str; 18] = [
+        "AXButton",
+        "AXCell",
+        "AXCheckBox",
+        "AXComboBox",
+        "AXDisclosureTriangle",
+        "AXGroup",
+        "AXImage",
+        "AXIncrementor",
+        "AXLink",
+        "AXMenuButton",
+        "AXMenuItem",
+        "AXPopUpButton",
+        "AXRadioButton",
+        "AXRow",
+        "AXSlider",
+        "AXStaticText",
+        "AXTextArea",
+        "AXTextField",
+    ];
+    let known = ROLES.into_iter().find(|known| *known == role);
+    known.unwrap_or("another element")
+}
 /// The code of a refusal, if it looks like one.
 pub fn code(code: &str) -> &str {
     let fits = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
@@ -142,7 +167,9 @@ impl Tally {
     /// starts over, because the words before it led to none.
     pub fn begin(&mut self, first: bool) -> u64 {
         if first {
-            self.take();
+            self.turn += 1;
+            self.readings.clear();
+            self.verdict = None;
         }
         self.turn
     }
@@ -157,14 +184,15 @@ impl Tally {
             self.verdict = Some((milliseconds, verdict));
         }
     }
-    /// Tells it and starts over.
+    /// Tells it and starts over. With nothing to tell it goes on, because the words of the next
+    /// request can be on their way by then.
     pub fn take(&mut self) -> String {
-        self.turn += 1;
         let readings = std::mem::take(&mut self.readings);
-        let verdict = self.verdict.take();
         let Some(last) = readings.last() else {
             return NOTHING.into();
         };
+        self.turn += 1;
+        let verdict = self.verdict.take();
         let slowest = readings.iter().max().unwrap_or(last);
         let mut told = format!(
             "recognitions {}, the slowest {slowest} ms, the last {last} ms",
@@ -289,6 +317,21 @@ mod tests {
         // Those were for someone else, and these begin a request.
         let next = tally.begin(true);
         tally.read(turn, 800);
+        tally.read(next, 100);
+        assert_eq!(
+            tally.take(),
+            "recognitions 1, the slowest 100 ms, the last 100 ms"
+        );
+    }
+    #[test]
+    fn a_tally_keeps_words_that_began_right_before_the_end_of_the_last_request() {
+        let mut tally = Tally::default();
+        let turn = tally.begin(true);
+        tally.read(turn, 700);
+        tally.take();
+        let next = tally.begin(true);
+        // The microphone rests now, and nothing was left to tell.
+        assert_eq!(tally.take(), NOTHING);
         tally.read(next, 100);
         assert_eq!(
             tally.take(),

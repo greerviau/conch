@@ -346,6 +346,7 @@ impl Desktop for Fake {
             (_, Some("4")) if self.quantity.lock().unwrap().is_some() => {
                 *self.quantity.lock().unwrap().as_mut().unwrap() += 1;
             }
+            (_, Some("4")) if !self.extra.lock().unwrap().is_empty() => {}
             _ => return Err("nothing happens".into()),
         }
         Ok("ok".into())

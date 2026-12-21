@@ -33,6 +33,8 @@ impl Brain for Script {
                 self.control.as_ref().expect("a control").stop();
             } else if text == "fail" {
                 return Err("the assistant failed".into());
+            } else if let Some(tool) = text.strip_prefix("use ") {
+                follow.uses(tool);
             } else if let Some(step) = text.strip_prefix("ask ") {
                 let yes = follow.ask(step);
                 self.answers.locked().push(yes);
@@ -2799,6 +2801,7 @@ fn only_the_same_step_again_and_again_does_not_wait_for_the_one_before() {
         (vec![SLIDER, SLIDER, SLIDER, SLIDER, DONE], 2),
         (vec![LEFT, LEFT, RIGHT, LEFT, LEFT, DONE], 0),
         (vec![LEFT, LEFT, SAY, LEFT, LEFT, DONE], 0),
+        (vec![LEFT, LEFT, "use a lamp", LEFT, DONE], 0),
         // These can open something, or go somewhere else.
         (vec![ROW, ROW, ROW, ROW, DONE], 0),
         (vec![TAB, TAB, TAB, DONE], 0),
@@ -2810,6 +2813,26 @@ fn only_the_same_step_again_and_again_does_not_wait_for_the_one_before() {
         session.rules.locked().access = Access::Free;
         session.start("do it").join().unwrap();
         assert_eq!(*session.fake.hurries.locked(), hurries, "{lines:?}");
+    }
+    // The same button can do something else after a moment, unless its name says that it steps.
+    const BUTTON: &str = r#"{"do":"press","id":4}"#;
+    for (label, hurries) in [
+        ("Next", 0),
+        ("Forward", 0),
+        ("Skip Ad", 0),
+        ("+", 1),
+        ("Increase quantity", 1),
+        ("Forward 10 seconds", 1),
+        ("Go back 10s", 1),
+    ] {
+        let mut session = session(vec![vec![BUTTON, BUTTON, BUTTON, DONE], vec![DONE]]);
+        session.fake.mail.locked().composing = false;
+        let button = ("AXButton", label, Frame::default());
+        session.fake.extra.locked().push(button);
+        session.rules.locked().access = Access::Free;
+        session.start("do it").join().unwrap();
+        assert_eq!(session.fake.presses.locked().len(), 3, "{label}");
+        assert_eq!(*session.fake.hurries.locked(), hurries, "{label}");
     }
     // Every press adds something to the window, so the next one waits for it.
     let mut adding = session(vec![vec![SLIDER, SLIDER, SLIDER, SLIDER, DONE], vec![DONE]]);
@@ -2980,6 +3003,21 @@ fn the_stages_hold_nothing_that_the_model_wrote_or_the_window_shows() {
     }
 }
 #[test]
+fn the_stages_tell_what_kind_of_element_was_pressed_but_no_odd_one() {
+    const BUTTON: &str = r#"{"do":"press","id":4}"#;
+    for (role, told) in [("AXSlider", "(AXSlider)"), ("Maya", "(another element)")] {
+        let mut session = session(vec![vec![BUTTON, DONE], vec![DONE]]);
+        session.fake.mail.locked().composing = false;
+        let element = (role, "Maya", Frame::default());
+        session.fake.extra.locked().push(element);
+        session.rules.locked().access = Access::Free;
+        let detail = session.start("do it").join().unwrap().watch.detail();
+        let mut lines = detail.lines();
+        let press = lines.find(|line| line.starts_with("press ")).unwrap();
+        assert!(press.ends_with(told), "{detail}");
+    }
+}
+#[test]
 fn the_stages_leave_out_the_name_of_a_blocked_app_that_the_model_wrote() {
     const OPEN: &str = r#"{"do":"open","app":"Maya's letters"}"#;
     let mut session = session(vec![vec![OPEN], vec![DONE]]);
@@ -3010,7 +3048,7 @@ fn the_stages_tell_why_an_action_did_not_happen_and_what_the_user_answered() {
         "{detail}"
     );
     assert!(
-        line("press ").ends_with("(not done: the user said no)"),
+        line("press ").ends_with("(AXButton, not done: the user said no)"),
         "{detail}"
     );
     let read = detail.lines().next().unwrap();

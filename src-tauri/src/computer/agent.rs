@@ -431,9 +431,18 @@ struct Repeat {
     steady: bool,
 }
 /// Whether `action` is one that moves something by a step: a press of such a control, or a key.
-/// A button can also open something, which `Repeat::steady` finds out.
+/// Any other button can become another one a moment later, such as Next and then Send, so only one
+/// whose name says that it steps counts.
 fn repeats(action: &Value, row: Option<&safety::Row>) -> bool {
-    const CONTROLS: [&str; 3] = ["AXButton", "AXIncrementor", "AXSlider"];
+    static STEP: LazyLock<Regex> = LazyLock::new(|| {
+        let step = r"(?i)^\s*[+\-\u{2212}]\s*$|^\s*(increase|decrease|increment|decrement|zoom in|zoom out|volume up|volume down)\b|\b(forward|back|backward|backwards|rewind|seek)\b.*\b\d+ ?(s|sec|secs|seconds?)\b";
+        Regex::new(step).unwrap()
+    });
+    let moves = |row: &safety::Row| match &*row.role {
+        "AXSlider" | "AXIncrementor" => true,
+        "AXButton" => STEP.is_match(&row.label),
+        _ => false,
+    };
     const STEPS: [&str; 6] = ["left", "right", "up", "down", "pageup", "pagedown"];
     let steps = |keys: Vec<String>| {
         keys.split_last().is_some_and(|(key, held)| {
@@ -441,7 +450,7 @@ fn repeats(action: &Value, row: Option<&safety::Row>) -> bool {
         })
     };
     match action["do"].as_str() {
-        Some("press") => row.is_some_and(|row| CONTROLS.contains(&&*row.role)),
+        Some("press") => row.is_some_and(moves),
         Some("key") => safety::keys(action).is_ok_and(steps),
         _ => false,
     }
@@ -771,6 +780,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     opener: None,
                     acted: false,
                     last: None,
+                    pressed: None,
                     old: &mut old,
                     query,
                     loading,
@@ -974,13 +984,16 @@ impl<D: Desktop> Follow for Reader<'_, D> {
         let mut known = ACTIONS.into_iter();
         let known = known.find(|name| action["do"] == *name);
         self.hands.watch.lap(known.unwrap_or(other));
+        let pressed = self.hands.pressed.take();
         // The reason can repeat a name that the model made up.
-        if known.is_some()
-            && let Some(end) = self.results[before..]
-                .last()
-                .and_then(|it| trace::outcome(it))
-        {
-            self.hands.watch.note(end);
+        if known.is_some() {
+            let end = self.results[before..].last();
+            let end = end.and_then(|end| trace::outcome(end));
+            let notes = pressed.map(str::to_string).into_iter().chain(end);
+            let notes = notes.collect::<Vec<_>>().join(", ");
+            if !notes.is_empty() {
+                self.hands.watch.note(notes);
+            }
         }
         *self.next == Next::Continue
     }
@@ -1012,6 +1025,7 @@ impl<D: Desktop> Follow for Reader<'_, D> {
         yes
     }
     fn uses(&mut self, tool: &str) {
+        self.hands.last = None;
         self.hands.step(&format!("Use {tool}"), StepState::Done);
     }
 }
@@ -1036,6 +1050,8 @@ struct Hands<'a, D: Desktop> {
     /// The last line of this reply, when it was an action that needed no yes and can repeat.
     /// A failed one ends the reply.
     last: Option<Repeat>,
+    /// What kind of element the action pressed, for the log.
+    pressed: Option<&'static str>,
     /// Whether the drawings of an earlier request are still there for a screenshot.
     old: &'a mut bool,
     /// The words that the next reading looks for.
@@ -1234,6 +1250,9 @@ impl<D: Desktop> Hands<'_, D> {
                 }
             }
         };
+        if kind == "press" {
+            self.pressed = row.as_ref().map(|row| trace::role(&row.role));
+        }
         let ends = if kind == "drag" {
             match ends(&action, self.shown, &self.view) {
                 Ok(ends) => Some(ends),
