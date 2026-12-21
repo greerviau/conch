@@ -33,7 +33,7 @@ Judge speech with Jev is off by default. It sends the text of what you say to Co
 Conch downloads two models of openWakeWord from GitHub when you add your first `.onnx` file. The file stays on this Mac.
 Spoken answers are made on this Mac. Conch downloads the voice from Hugging Face only when you click Download.
 A screenshot that you ask for goes to the clipboard, and into a file only when you ask for one. The assistant does not get that picture.
-Conch saves no request, window text, or answer, no other picture, and its log holds nothing of them: only times, counts, the kinds of actions with the reason when one did not happen, the names of the apps that Conch read, your choices under Computer use without your own words, and how each request ended.
+Conch saves no request, window text, or answer, no other picture, and its log holds nothing of them: only times, counts, the kinds of actions with the reason when one did not happen, the names of the apps that Conch read, your choices under Computer use without your own words, and how each request ended, with the kind of an error that the assistant reported.
 Cua Driver runs on this Mac. Conch starts it with its usage reports turned off and downloads it from GitHub only when you click Download.
 
 Conch asks GitHub for the newest release's manifest shortly after launch and then every 24 hours.

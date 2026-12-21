@@ -65,6 +65,8 @@ struct Stage {
     unread: bool,
     /// Whether the user opened it, or an answer came, since an app fills the screen.
     called: bool,
+    /// Whether the user points at it or types into it.
+    used: bool,
     /// When something last kept it there.
     kept: Option<Instant>,
 }
@@ -76,6 +78,7 @@ impl Stage {
             busy: false,
             unread: false,
             called: false,
+            used: false,
             kept: None,
         }
     }
@@ -100,6 +103,7 @@ impl Stage {
     /// Lets the widget leave a full screen some time after it was called, when nothing came of
     /// that. `used` tells whether the user points at it or types into it.
     fn rest(&mut self, now: Instant, used: bool) {
+        self.used = used;
         let since = *self.kept.get_or_insert(now);
         if used || self.busy || self.unread || !self.full {
             self.kept = Some(now);
@@ -111,16 +115,17 @@ impl Stage {
     fn why(&self) -> String {
         let yes = |is| if is { "yes" } else { "no" };
         format!(
-            "open {}\nfull screen {}\nsomething goes on {}\nan answer waits {}\ncalled there {}",
+            "open {}\nfull screen {}\nsomething goes on {}\nan answer waits {}\ncalled there {}\nused {}",
             yes(self.open),
             yes(self.full),
             yes(self.busy),
             yes(self.unread),
-            yes(self.called)
+            yes(self.called),
+            yes(self.used)
         )
     }
     fn visible(&self) -> bool {
-        self.open && (!self.full || self.busy || self.called)
+        self.open && (!self.full || self.busy || self.called || self.used)
     }
 }
 
@@ -548,6 +553,20 @@ mod tests {
         assert!(stage.visible(), "nobody closed it");
         stage.rest(after(200), false);
         assert!(stage.visible(), "nothing fills the screen");
+    }
+    #[test]
+    fn a_widget_that_the_user_types_into_stays_when_the_listening_ends() {
+        let now = Instant::now();
+        let mut stage = Stage::new();
+        stage.full(true);
+        stage.open();
+        stage.news(true, false);
+        // The click in its field ends the listening.
+        stage.news(false, false);
+        stage.rest(now, true);
+        assert!(stage.visible());
+        stage.rest(now, false);
+        assert!(!stage.visible());
     }
     #[test]
     fn an_old_answer_leaves_with_the_start_of_a_full_screen_and_work_does_not() {

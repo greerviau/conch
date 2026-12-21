@@ -314,6 +314,7 @@ bool conch_filled(const double *windows, int count, const double screen[4], doub
     }
     return false;
 }
+static bool conch_is_driver(NSDictionary *window);
 // Whether an app fills the screen where the widget is, or would open while it is hidden.
 bool conch_full_screen(void *window) {
     @autoreleasepool {
@@ -331,7 +332,7 @@ bool conch_full_screen(void *window) {
             int layer = [each[(id)kCGWindowLayer] intValue];
             if (layer == CGWindowLevelForKey(kCGMainMenuWindowLevelKey)) {
                 menu = menu || CGRectIntersectsRect(bounds, CGRectMake(area[0], area[1], area[2], area[3]));
-            } else if (layer == 0 && [each[(id)kCGWindowAlpha] doubleValue] > 0) {
+            } else if (layer == 0 && [each[(id)kCGWindowAlpha] doubleValue] > 0 && !conch_is_driver(each)) {
                 double values[] = {[each[(id)kCGWindowOwnerPID] doubleValue], CGRectGetMinX(bounds), CGRectGetMinY(bounds), CGRectGetWidth(bounds), CGRectGetHeight(bounds)};
                 memcpy(windows + 5 * count++, values, sizeof(values));
             }

@@ -770,8 +770,8 @@ fn work<D: Desktop, B: Brain>(app: &AppHandle, orders: &Receiver<Order>, agent: 
             } else {
                 log::Level::Info
             };
-            // The reply is the reason then, which Conch or the program of the assistant wrote.
-            let reason = failed.then(|| trace::plain(&state.reply));
+            // The reply is the reason then.
+            let reason = failed.then(|| trace::failure(&state.reply));
             log::record(level, "computer use", &message, reason.as_deref());
         }
     }

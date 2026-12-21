@@ -103,8 +103,9 @@ impl Brain for Claude {
                     if event["is_error"] == true {
                         return Err(event["result"]
                             .as_str()
-                            .unwrap_or("Claude Code failed")
-                            .to_string());
+                            .map_or("Claude Code failed".into(), |error| {
+                                format!("Claude Code: {error}")
+                            }));
                     }
                     text.end(follow);
                     return Ok(());

@@ -542,7 +542,9 @@ pub fn review(action: &Value, scene: &Scene, rules: &Rules) -> Verdict {
         }
         let name = action["app"].as_str().unwrap_or_default();
         return match rules.access(name) {
-            Access::Blocked => Refuse(off_limits(name)),
+            // The quotes keep a name that the model made up out of the log.
+            Access::Blocked if named(name, &SELF) => Refuse(off_limits(name)),
+            Access::Blocked => Refuse(off_limits(&format!("{name:?}"))),
             Access::Every => Ask(format!("open {name}")),
             Access::Sensitive | Access::Free => risk.map_or(Allow, |risk| Ask(risk.into())),
         };

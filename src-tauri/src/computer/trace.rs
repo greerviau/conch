@@ -6,8 +6,11 @@ pub const DRIVER: &str = "Cua Driver says: ";
 /// What an action returns when the driver cannot tell whether it had an effect.
 pub const UNSURE: &str = "sent, not confirmed";
 
+/// An error in the words of an assistant begins with its name and a colon.
+const ASSISTANTS: [&str; 3] = ["Claude Code", "Codex", "Hermes"];
+
 /// `reason` as it may go into the log: without what the driver wrote and without anything in
-/// quotes, which can come from the user, the assistant, or a window.
+/// quotes, which can come from the user, the assistant, or a window. Addresses go too.
 pub fn plain(reason: &str) -> String {
     if reason.contains(DRIVER) {
         return "Cua Driver refused it".into();
@@ -16,7 +19,48 @@ pub fn plain(reason: &str) -> String {
         (Some(from), Some(to)) => format!("{}...{}", &reason[..from], &reason[to + 1..]),
         _ => reason.into(),
     };
+    let words = kept.split(' ');
+    let words = words.map(|word| if word.contains("://") { "..." } else { word });
+    let kept = words.collect::<Vec<_>>().join(" ");
     kept.chars().take(200).collect()
+}
+/// Why a request failed, as it may go into the log.
+pub fn failure(reason: &str) -> String {
+    let said = reason.split_once(": ");
+    let Some((who, words)) = said.filter(|(who, _)| ASSISTANTS.contains(who)) else {
+        return plain(reason);
+    };
+    let words = words.to_lowercase();
+    let has = |parts: &[&str]| parts.iter().any(|part| words.contains(part));
+    let what = if has(&["too long", "context window", "context length"]) {
+        "a conversation that is too long"
+    } else if has(&["overloaded", "at capacity", "unavailable"]) {
+        "too much load"
+    } else if has(&["limit", "quota", "credit", "too many requests"]) {
+        "a usage limit"
+    } else if has(&[
+        "sign in",
+        "log in",
+        "login",
+        "unauthorized",
+        "authenticat",
+        "api key",
+    ]) {
+        "a problem with the sign-in"
+    } else if has(&[
+        "timeout",
+        "timed out",
+        "network",
+        "connection",
+        "stream disconnected",
+    ]) {
+        "a problem with the connection"
+    } else if has(&["model"]) {
+        "a problem with the model"
+    } else {
+        "an error of its own"
+    };
+    format!("{who} reported {what}")
 }
 /// How the last action ended, from the results for the assistant.
 pub fn outcome(result: &str) -> Option<String> {
@@ -59,20 +103,32 @@ pub const NOTHING: &str = "no recognition";
 /// What it took to understand one request.
 #[derive(Default)]
 pub struct Tally {
+    turn: u64,
     readings: Vec<u128>,
     verdict: Option<(u128, Option<(f32, f32)>)>,
 }
 impl Tally {
-    pub fn read(&mut self, milliseconds: u128) {
-        self.readings.push(milliseconds);
+    /// What a recognition or a verdict passes back, so one that comes too late does not count
+    /// for the next request.
+    pub fn turn(&self) -> u64 {
+        self.turn
+    }
+    pub fn read(&mut self, turn: u64, milliseconds: u128) {
+        if turn == self.turn {
+            self.readings.push(milliseconds);
+        }
     }
     /// A verdict of the judge: whether the words were meant for Conch, and finished.
-    pub fn judged(&mut self, milliseconds: u128, verdict: Option<(f32, f32)>) {
-        self.verdict = Some((milliseconds, verdict));
+    pub fn judged(&mut self, turn: u64, milliseconds: u128, verdict: Option<(f32, f32)>) {
+        if turn == self.turn {
+            self.verdict = Some((milliseconds, verdict));
+        }
     }
     /// Tells it and starts over.
     pub fn take(&mut self) -> String {
-        let Self { readings, verdict } = std::mem::take(self);
+        self.turn += 1;
+        let readings = std::mem::take(&mut self.readings);
+        let verdict = self.verdict.take();
         let Some(last) = readings.last() else {
             return NOTHING.into();
         };
@@ -111,6 +167,34 @@ mod tests {
         assert!(plain(&"long ".repeat(90)).len() <= 200);
     }
     #[test]
+    fn a_failure_names_what_an_assistant_reported_and_none_of_its_words() {
+        for (reason, told) in [
+            ("Codex did not stop", "Codex did not stop"),
+            (
+                "Hermes does not answer at http://10.0.0.4:8642",
+                "Hermes does not answer at ...",
+            ),
+            (
+                "Codex: You've hit your usage limit, Maya",
+                "Codex reported a usage limit",
+            ),
+            (
+                "Claude Code: API Error: 529 Overloaded",
+                "Claude Code reported too much load",
+            ),
+            (
+                "Claude Code: prompt is too long: 210000 tokens",
+                "Claude Code reported a conversation that is too long",
+            ),
+            (
+                "Hermes: cannot write to Maya",
+                "Hermes reported an error of its own",
+            ),
+        ] {
+            assert_eq!(failure(reason), told);
+        }
+    }
+    #[test]
     fn an_outcome_tells_why_an_action_did_not_happen() {
         let result = |head: &str, detail: &str| format!("{head}:\n| {detail}");
         assert_eq!(
@@ -143,15 +227,20 @@ mod tests {
     fn a_tally_tells_what_understanding_a_request_took_and_starts_over() {
         let mut tally = Tally::default();
         assert_eq!(tally.take(), "no recognition");
-        tally.read(300);
-        tally.read(620);
-        tally.judged(240, Some((0.912, 0.8)));
+        let turn = tally.turn();
+        tally.read(turn, 300);
+        tally.read(turn, 620);
+        tally.judged(turn, 240, Some((0.912, 0.8)));
         assert_eq!(
             tally.take(),
             "recognitions 2, the slowest 620 ms, the last 620 ms\njudge 240 ms (meant 0.91, finished 0.80)"
         );
-        tally.read(100);
-        tally.judged(3000, None);
+        // These were begun for the request before.
+        tally.read(turn, 900);
+        tally.judged(turn, 900, None);
+        let turn = tally.turn();
+        tally.read(turn, 100);
+        tally.judged(turn, 3000, None);
         assert_eq!(
             tally.take(),
             "recognitions 1, the slowest 100 ms, the last 100 ms\njudge 3000 ms (no verdict)"

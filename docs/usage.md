@@ -277,7 +277,7 @@ Size under Controls chooses between two:
 - Small, the default, is one line that says what goes on. It grows for an answer and for a question, and becomes one line again. Point at it for the close button. Drag it by the shell, where the pointer becomes a hand, or by any part but its buttons, also by the empty field, which a click without a move opens for typing.
 - Full also lists each step and shows your words while you speak, in gray.
 
-Hide in full screen, on by default, takes the widget off the screen while an app or a video fills it. The shortcut and the wake word still work there and bring the small widget, which leaves again when Conch is done. The answer shows on the screen without it. When you call it and nothing comes of that, it leaves after 4 seconds, unless you point at it or type. A question always brings it back.
+Hide in full screen, on by default, takes the widget off the screen while an app or a video fills it. The shortcut and the wake word still work there and bring the small widget, which leaves again when Conch is done. The answer shows on the screen without it. When you call it and nothing comes of that, it leaves 4 seconds later at the latest once Conch has stopped listening, unless you point at it or type. A question always brings it back.
 
 ### Keep mic open
 

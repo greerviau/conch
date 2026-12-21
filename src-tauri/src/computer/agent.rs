@@ -675,23 +675,22 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         let mut sent = false;
         for _ in 0..ROUNDS {
             // Nothing is read or sent while the user types or dictates.
-            match clear(&self.control, &self.host, epoch) {
-                None => return Ok(Next::Stopped),
-                Some(true) => self.watch.lap("pause"),
-                Some(false) => {}
+            if self.free(epoch).is_none() {
+                return Ok(Next::Stopped);
             }
             self.tell(Event::Phase(Phase::Looking));
             if let Some((before, query)) = self.loading.take() {
                 self.settle(&before, query.as_deref(), epoch);
                 self.watch.lap("page");
                 // The user can have begun to type or dictate meanwhile.
-                if clear(&self.control, &self.host, epoch).is_none() {
+                if self.free(epoch).is_none() {
                     return Ok(Next::Stopped);
                 }
             }
             let rules = (self.host.rules)();
-            let (view, seen) = self.observe(image, &rules)?;
+            let seen = self.observe(image, &rules);
             self.watch.lap("read");
+            let (view, seen) = seen?;
             let picture = if view.image.is_some() {
                 " and a picture"
             } else {
@@ -701,12 +700,9 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
             let app = self.target.as_ref();
             let app = app.map_or("no window", |window| &window.app);
             self.watch.note(format!("{count} elements{picture}, {app}"));
-            let Some(paused) = clear(&self.control, &self.host, epoch) else {
+            let Some(paused) = self.free(epoch) else {
                 return Ok(Next::Stopped);
             };
-            if paused {
-                self.watch.lap("pause");
-            }
             if paused || (self.host.rules)() != rules {
                 // What was read may be old by now, or no longer allowed. Read it again.
                 continue;
@@ -807,6 +803,14 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
         Ok(Next::Done)
     }
 
+    /// Waits while the user comes first, and returns whether it had to, or nothing after a stop.
+    fn free(&mut self, epoch: u64) -> Option<bool> {
+        let paused = clear(&self.control, &self.host, epoch);
+        if paused == Some(true) {
+            self.watch.lap("pause");
+        }
+        paused
+    }
     /// Waits until the page that a link opened has replaced `before`, and then until two readings
     /// a moment apart agree, so the model does not see a page that is still coming.
     /// The readings look for the same words as the one that found the link, so they compare.

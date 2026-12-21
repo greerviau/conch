@@ -2866,6 +2866,18 @@ fn the_stages_hold_nothing_that_the_model_wrote_or_the_window_shows() {
     }
 }
 #[test]
+fn the_stages_leave_out_the_name_of_a_blocked_app_that_the_model_wrote() {
+    const OPEN: &str = r#"{"do":"open","app":"Maya's letters"}"#;
+    let mut session = session(vec![vec![OPEN], vec![DONE]]);
+    session.rules.locked().access = Access::Blocked;
+    let agent = session.start("open it").join().unwrap();
+    let detail = agent.watch.detail();
+    assert!(
+        detail.contains("(refused: ... is blocked in Conch)"),
+        "{detail}"
+    );
+}
+#[test]
 fn the_stages_tell_why_an_action_did_not_happen_and_what_the_user_answered() {
     const GONE: &str = r#"{"do":"press","id":99}"#;
     let mut session = session(vec![vec![GONE], vec![SEND, DONE]]);

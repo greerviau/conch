@@ -129,6 +129,8 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
     let mut recent = vec![];
     // What the microphone heard after this is still on its way. None while it is off.
     let mut heard = None::<Instant>;
+    // The same, but kept after it was turned off, because the words can still be recognized then.
+    let mut latest = None::<Instant>;
     let mut withdrawals = Withdrawals::default();
     loop {
         let note = if voice.idle() {
@@ -224,10 +226,11 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
             };
             room.silent(withdrawals.at(began.unwrap_or(time)));
         }
+        latest = heard.or(latest);
         for act in acts {
             if let Act::Submit { .. } = act {
                 // The sound itself comes late too.
-                let late = heard.map_or(Duration::ZERO, |heard| heard.elapsed());
+                let late = latest.map_or(Duration::ZERO, |latest| latest.elapsed());
                 let waited = (voice.waited() + late).as_millis();
                 let message = format!("The request went off {waited} ms after its last word");
                 log::info("computer use", &message);
@@ -498,7 +501,8 @@ fn detect(
 
 /// Work for the thread that recognizes speech.
 enum Work {
-    Job(Job),
+    /// With the turn of the tally that it counts for.
+    Job(Job, u64),
     /// A request begins, which detects its language again.
     Begin,
 }
@@ -511,18 +515,18 @@ fn recognize(app: &AppHandle, work: &Receiver<Work>, notes: &Sender<Note>, tally
         let Some(job) = next.take().or_else(|| work.recv().ok()) else {
             return;
         };
-        let mut job = match job {
+        let (mut job, mut turn) = match job {
             Work::Begin => {
                 // A failure shows with the first words.
                 request = app::request_recognizer(&state).ok();
                 continue;
             }
-            Work::Job(job) => job,
+            Work::Job(job, turn) => (job, turn),
         };
         // Only the latest one is still of use.
         while let Ok(later) = work.try_recv() {
             match later {
-                Work::Job(later) => job = later,
+                Work::Job(later, its) => (job, turn) = (later, its),
                 begin => {
                     next = Some(begin);
                     break;
@@ -561,8 +565,13 @@ fn recognize(app: &AppHandle, work: &Receiver<Work>, notes: &Sender<Note>, tally
             request = None;
         }
         if !job.wake {
-            tally.locked().read(start.elapsed().as_millis());
-        } else if text.as_ref().is_ok_and(|text| text.woken.is_some()) {
+            tally.locked().read(turn, start.elapsed().as_millis());
+        } else if text.as_ref().is_ok_and(|text| {
+            let chosen = state.inner.locked().settings.computer_use.clone();
+            let phrases = chosen.options().phrases;
+            text.woken.is_some()
+                || phrase::woken(&text.words, &phrases, chosen.sensitivity).is_some()
+        }) {
             log::info("listening", "Heard a wake word");
         }
         let _ = notes.send(Note::Recognized(job.number, text));
@@ -729,7 +738,7 @@ impl Room for Conch {
                     }
                     self.heard = true;
                 }
-                let _ = self.work.send(Work::Job(job));
+                let _ = self.work.send(Work::Job(job, self.tally.locked().turn()));
             }
             Act::Speaking(true) => {
                 computer.control.speaking(true);
@@ -758,6 +767,7 @@ impl Room for Conch {
                 let (notes, control) = (self.notes.clone(), computer.control.clone());
                 let (judging, withdrawals) = (self.judging.clone(), self.withdrawals);
                 let tally = self.tally.clone();
+                let turn = tally.locked().turn();
                 judging.store(number, SeqCst);
                 std::thread::spawn(move || {
                     // Finding the key can take seconds. Words that were called off stay here.
@@ -768,7 +778,7 @@ impl Room for Conch {
                     let told = verdict.map(|it| (it.meant, it.finished));
                     if wanted() {
                         let took = start.elapsed().as_millis();
-                        tally.locked().judged(took, told);
+                        tally.locked().judged(turn, took, told);
                     }
                     let _ = notes.send(Note::Judged(number, verdict));
                 });
