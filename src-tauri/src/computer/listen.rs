@@ -4,7 +4,7 @@
 use super::phrase::{self, Phrase, Sensitivity};
 use super::voice::{Act, Job, Options, Sight, State, Text, Verdict, Voice};
 use super::wake::{Detector, WakeModel};
-use super::{Computer, Early, Order, agent::Said, ears, judge, trace, trace::Tally, widget};
+use super::{Computer, Early, Order, agent::Said, ears, judge, trace::Tally, widget};
 use crate::{
     app::{self, AppState},
     audio,
@@ -818,11 +818,11 @@ impl Room for Conch {
         let computer = self.app.state::<Computer>();
         let before = std::mem::replace(&mut *computer.sight.locked(), sight.clone());
         let _ = self.app.emit("computer-voice", sight);
+        // What was heard and not sent took time too.
+        let quiet = before.hearing() && !sight.hearing();
+        let took = self.tally.locked().rest(quiet);
         if before.state != sight.state {
             let message = format!("{:?}, after {:?}", sight.state, before.state);
-            // What was heard and not sent took time too.
-            let took = (before.hearing() && !sight.hearing()).then(|| self.tally.locked().take());
-            let took = took.filter(|took| took != trace::NOTHING);
             log::record(log::Level::Info, "listening", &message, took.as_deref());
         }
         let (works, unread) = {

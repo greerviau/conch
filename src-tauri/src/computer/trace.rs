@@ -156,8 +156,17 @@ pub struct Tally {
     turn: u64,
     readings: Vec<u128>,
     verdict: Option<(u128, Option<(f32, f32)>)>,
+    /// Whether a request went off since the listening last changed.
+    sent: bool,
 }
 impl Tally {
+    /// What to tell when the state of the listening changes, `quiet` when that ends the words that
+    /// were heard. After a request went off, what counts already is for the next one.
+    pub fn rest(&mut self, quiet: bool) -> Option<String> {
+        let sent = std::mem::take(&mut self.sent);
+        let told = (quiet && !sent).then(|| self.tell());
+        told.filter(|told| told != NOTHING)
+    }
     /// What a recognition or a verdict passes back, so one that comes too late does not count
     /// for the next request.
     pub fn turn(&self) -> u64 {
@@ -184,9 +193,12 @@ impl Tally {
             self.verdict = Some((milliseconds, verdict));
         }
     }
-    /// Tells it and starts over. With nothing to tell it goes on, because the words of the next
-    /// request can be on their way by then.
+    /// Tells it for a request that goes off, and starts over.
     pub fn take(&mut self) -> String {
+        self.sent = true;
+        self.tell()
+    }
+    fn tell(&mut self) -> String {
         let readings = std::mem::take(&mut self.readings);
         let Some(last) = readings.last() else {
             return NOTHING.into();
@@ -324,19 +336,34 @@ mod tests {
         );
     }
     #[test]
-    fn a_tally_keeps_words_that_began_right_before_the_end_of_the_last_request() {
+    fn a_tally_keeps_words_that_began_right_after_a_request_went_off() {
+        const NEXT: &str = "recognitions 1, the slowest 100 ms, the last 100 ms";
+        // Their recognition can end before or after the microphone rests.
+        for early in [true, false] {
+            let mut tally = Tally::default();
+            let turn = tally.begin(true);
+            tally.read(turn, 700);
+            tally.take();
+            let next = tally.begin(true);
+            if early {
+                tally.read(next, 100);
+            }
+            assert_eq!(tally.rest(true), None);
+            if !early {
+                tally.read(next, 100);
+            }
+            assert_eq!(tally.take(), NEXT);
+        }
+    }
+    #[test]
+    fn a_tally_tells_of_words_that_were_not_sent_once_they_end() {
         let mut tally = Tally::default();
         let turn = tally.begin(true);
-        tally.read(turn, 700);
-        tally.take();
-        let next = tally.begin(true);
-        // The microphone rests now, and nothing was left to tell.
-        assert_eq!(tally.take(), NOTHING);
-        tally.read(next, 100);
-        assert_eq!(
-            tally.take(),
-            "recognitions 1, the slowest 100 ms, the last 100 ms"
-        );
+        tally.read(turn, 100);
+        assert_eq!(tally.rest(false), None);
+        let told = tally.rest(true).unwrap();
+        assert!(told.starts_with("recognitions 1,"), "{told}");
+        assert_eq!(tally.rest(true), None);
     }
     #[test]
     fn a_refusal_of_the_driver_is_told_without_its_words() {

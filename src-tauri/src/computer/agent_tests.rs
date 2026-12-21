@@ -2374,7 +2374,10 @@ fn a_found_field_that_changes_while_the_whole_window_is_read_again_takes_back_th
     *session.fake.cut.locked() = Some(1);
     let task = session.start("send it");
     let question = session.question();
-    let (mail, reads) = (session.fake.mail.clone(), Arc::new(AtomicUsize::new(0)));
+    let (mail, reads) = (
+        session.fake.mail.clone(),
+        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    );
     // The field changes as the second reading after the yes begins.
     *session.fake.on_view.locked() = Some(Arc::new(move || {
         if reads.fetch_add(1, SeqCst) == 1 {
@@ -2820,8 +2823,10 @@ fn only_the_same_step_again_and_again_does_not_wait_for_the_one_before() {
         ("Next", 0),
         ("Forward", 0),
         ("Skip Ad", 0),
-        ("+", 1),
-        ("Increase quantity", 1),
+        // The last one can be Remove.
+        ("Decrease quantity", 0),
+        ("Volume up", 1),
+        ("Zoom in", 1),
         ("Forward 10 seconds", 1),
         ("Go back 10s", 1),
     ] {
@@ -2834,6 +2839,21 @@ fn only_the_same_step_again_and_again_does_not_wait_for_the_one_before() {
         assert_eq!(session.fake.presses.locked().len(), 3, "{label}");
         assert_eq!(*session.fake.hurries.locked(), hurries, "{label}");
     }
+    // The control became another one before the third press, which did not wait.
+    let mut other = session(vec![vec![BUTTON, BUTTON, BUTTON, DONE], vec![DONE]]);
+    other.fake.mail.locked().composing = false;
+    other.rules.locked().access = Access::Free;
+    let slider = |label| ("AXSlider", label, Frame::default());
+    other.fake.extra.locked().push(slider("Volume"));
+    let (extra, steps) = (other.fake.extra.clone(), AtomicUsize::new(0));
+    other.when_running(move || {
+        if steps.fetch_add(1, SeqCst) == 1 {
+            extra.locked()[0] = slider("Balance");
+        }
+    });
+    other.start("do it").join().unwrap();
+    assert_eq!(*other.fake.hurries.locked(), 1);
+    assert_eq!(other.fake.presses.locked().len(), 2);
     // Every press adds something to the window, so the next one waits for it.
     let mut adding = session(vec![vec![SLIDER, SLIDER, SLIDER, SLIDER, DONE], vec![DONE]]);
     *adding.fake.quantity.locked() = Some(1);

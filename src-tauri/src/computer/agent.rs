@@ -431,11 +431,11 @@ struct Repeat {
     steady: bool,
 }
 /// Whether `action` is one that moves something by a step: a press of such a control, or a key.
-/// Any other button can become another one a moment later, such as Next and then Send, so only one
-/// whose name says that it steps counts.
+/// Most buttons can become another one a moment later, such as Next and then Send, or Decrease
+/// and then Remove, so only those for the sound, the zoom, and the place in a video count.
 fn repeats(action: &Value, row: Option<&safety::Row>) -> bool {
     static STEP: LazyLock<Regex> = LazyLock::new(|| {
-        let step = r"(?i)^\s*[+\-\u{2212}]\s*$|^\s*(increase|decrease|increment|decrement|zoom in|zoom out|volume up|volume down)\b|\b(forward|back|backward|backwards|rewind|seek)\b.*\b\d+ ?(s|sec|secs|seconds?)\b";
+        let step = r"(?i)^\s*(zoom in|zoom out|volume up|volume down)\b|\b(forward|back|backward|backwards|rewind|seek)\b.*\b\d+ ?(s|sec|secs|seconds?)\b";
         Regex::new(step).unwrap()
     });
     let moves = |row: &safety::Row| match &*row.role {
