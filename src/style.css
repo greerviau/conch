@@ -1791,15 +1791,18 @@ form:has(.waves.on) .hint {
 .widget-body > :is(.note, .reply) {
   min-height: 24px;
 }
-.widget-body > .saved {
+.widget-body > :is(.saved, .echoes) {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
   color: var(--muted);
 }
-.widget-body > .saved > button {
+.widget-body > :is(.saved, .echoes) > button {
   flex: none;
+}
+.widget-body > .echoes > span {
+  flex: 1;
 }
 .spinner {
   animation: turn 0.9s linear infinite;

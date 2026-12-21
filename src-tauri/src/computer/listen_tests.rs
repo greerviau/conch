@@ -4,9 +4,15 @@ use std::sync::Mutex;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Seen {
-    Microphone { capture: u64, on: bool, open: bool },
+    Microphone {
+        capture: u64,
+        on: bool,
+        open: bool,
+    },
     Act(Act),
     State(State),
+    /// Whether the widget says that the microphone also hears what the Mac plays.
+    Echoes(bool),
     CalledOff,
     Level(f32),
 }
@@ -63,6 +69,7 @@ impl Room for Fake {
     }
     fn show(&mut self, sight: &Sight) {
         let mut seen = self.seen.locked();
+        seen.push(Seen::Echoes(sight.echoes));
         if seen
             .iter()
             .rev()
@@ -102,16 +109,28 @@ impl Fake {
         self.notes.send(note).unwrap();
     }
     fn hear(&self, capture: u64, samples: Vec<f32>) {
-        let until = Instant::now();
-        let partial = false;
+        self.hear_all(capture, samples, false);
+    }
+    fn hear_all(&self, capture: u64, samples: Vec<f32>, echoes: bool) {
         self.send(Note::Audio(
             capture,
             Heard {
                 samples,
-                until,
-                partial,
+                until: Instant::now(),
+                partial: false,
+                echoes,
             },
         ));
+    }
+    fn echoes(&self) -> Vec<bool> {
+        let seen = self.seen.locked();
+        let echoes = seen.iter().filter_map(|seen| match seen {
+            Seen::Echoes(echoes) => Some(*echoes),
+            _ => None,
+        });
+        let mut echoes: Vec<bool> = echoes.collect();
+        echoes.dedup();
+        echoes
     }
     fn speak(&self, capture: u64) {
         let part: Vec<f32> = (0..1600).map(|i| 0.1 * (i as f32 * 0.3).sin()).collect();
@@ -495,6 +514,7 @@ fn on_its_way(fake: &Fake, late: Duration, meanwhile: impl FnOnce()) {
             samples: part,
             until,
             partial: false,
+            echoes: false,
         };
         fake.send(Note::Audio(1, piece));
     }
@@ -548,6 +568,7 @@ fn a_yes_that_was_heard_while_conch_spoke_is_no_answer() {
                 samples: part.to_vec(),
                 until: Instant::now(),
                 partial,
+                echoes: false,
             };
             fake.send(Note::Audio(1, piece));
         }
@@ -593,6 +614,7 @@ fn a_stop_calls_off_words_that_had_just_begun() {
             },
             until: begun + Duration::from_millis(100) * i,
             partial: false,
+            echoes: false,
         };
         fake.send(Note::Audio(1, piece));
     }
@@ -641,9 +663,39 @@ fn the_end_of_a_dictation_is_no_request() {
             },
             until: begun + Duration::from_millis(100) * i,
             partial: false,
+            echoes: false,
         };
         fake.send(Note::Audio(1, piece));
     }
     std::thread::sleep(TICK * 5);
     assert!(!fake.seen.locked().contains(&Seen::Act(Act::Speaking(true))));
+}
+#[test]
+fn the_widget_says_that_the_microphone_also_hears_the_mac_only_while_it_is_on_for_the_user() {
+    let quiet = || vec![0.0; 1600];
+    let fake = listening(true, "Open Mail");
+    fake.send(Note::Key(true));
+    fake.wait(&microphone(1, true, true));
+    fake.hear_all(1, quiet(), false);
+    fake.hear_all(1, quiet(), true);
+    fake.wait(&Seen::Echoes(true));
+    // What played has ended.
+    fake.hear_all(1, quiet(), false);
+    // It plays again, and then the microphone goes off.
+    fake.hear_all(1, quiet(), true);
+    fake.send(Note::Hidden);
+    fake.wait(&microphone(1, false, true));
+    std::thread::sleep(TICK * 3);
+    assert_eq!(fake.echoes(), [false, true, false, true, false]);
+
+    let options = Options {
+        wake: true,
+        phrases: Phrase::new("Hey Jarvis").into_iter().collect(),
+        ..Options::default()
+    };
+    let waits = room(options, "Open Mail", false);
+    waits.wait(&microphone(1, true, true));
+    waits.hear_all(1, quiet(), true);
+    std::thread::sleep(TICK * 3);
+    assert_eq!(waits.echoes(), [false], "it only waits for a wake word");
 }

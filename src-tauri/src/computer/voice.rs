@@ -168,6 +168,9 @@ pub struct Sight {
     pub wake: String,
     /// What to say to allow the action that Conch asks about, when that works.
     pub yes: String,
+    /// Whether the microphone also hears what other apps play, because macOS does not let Conch
+    /// know what that is.
+    pub echoes: bool,
 }
 impl Sight {
     /// Whether a request is being spoken.
@@ -785,6 +788,8 @@ impl Voice {
             } else {
                 String::new()
             },
+            // Only what listens knows.
+            echoes: false,
         }
     }
     /// The words of `talk` without the wake word that began it, and whether one did.

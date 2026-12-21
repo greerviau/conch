@@ -756,3 +756,29 @@ it("marks what scrolls under a pointer that stands still", async () => {
   expect(marked()).toEqual([]);
   found.mockRestore();
 });
+it.each([true, false])(
+  "says that it also hears what the Mac plays, until the user allows or refuses (small: %s)",
+  async (little) => {
+    small = little;
+    await start(EMPTY);
+    const said = () =>
+      screen.queryByText("Conch also hears what your Mac plays.");
+    see({ state: "live", open: true, on: true });
+    expect(said()).toBeNull();
+    see({ state: "live", open: true, on: true, echoes: true });
+    expect(said()).toBeTruthy();
+    // Its Allow would be mistaken for the answer to a question.
+    tell(asking);
+    expect(said()).toBeNull();
+    tell(EMPTY);
+    expect(said()).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Allow System audio" }));
+    expect(calls("computer_sound")).toHaveLength(1);
+    expect(said()).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    expect(said()).toBeNull();
+    see({ state: "live", open: true, on: true });
+    see({ state: "live", open: true, on: true, echoes: true });
+    expect(said()).toBeNull();
+  },
+);

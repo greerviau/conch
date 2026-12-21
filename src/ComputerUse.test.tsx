@@ -203,6 +203,27 @@ it("turns on without access to the sound of the Mac, and notices when it comes",
   await act(() => vi.advanceTimersByTimeAsync(3000));
   expect(screen.queryByRole("button", { name: /System audio/ })).toBeNull();
 });
+it("says beside what keeps the microphone on that it also hears the Mac", async () => {
+  vi.useFakeTimers();
+  const said = () => screen.queryByText(/also hears what your Mac plays/);
+  needs = { ...all, sound: "denied" };
+  await open({ keep_open: false, wake: false });
+  fireEvent.click(button("Controls"));
+  expect(said()).toBeNull();
+  for (const name of ["Keep mic open", "Listen for a wake word"]) {
+    const box = screen.getByRole("checkbox", { name });
+    fireEvent.click(box);
+    expect(said(), name).toBeTruthy();
+    fireEvent.click(box);
+    expect(said(), name).toBeNull();
+  }
+  fireEvent.click(screen.getByRole("checkbox", { name: "Keep mic open" }));
+  await act(async () => fireEvent.click(button("Allow System audio")));
+  expect(command).toHaveBeenLastCalledWith("computer_sound");
+  needs = all;
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(said()).toBeNull();
+});
 it("says nothing of the sound on a Mac that cannot share it", async () => {
   needs = { ...all, sound: "unknown" };
   await open();

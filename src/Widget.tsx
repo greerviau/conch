@@ -28,6 +28,7 @@ export const SILENT: Sight = {
   notice: "",
   wake: "",
   yes: "",
+  echoes: false,
 };
 
 function status({ state, phase, app, question }: Board, sight: Sight) {
@@ -179,6 +180,9 @@ function WidgetView({
   onAnswer,
   onUndo,
   onListen,
+  echoes,
+  onAllow,
+  onRefuse,
 }: {
   /** Whether the widget is one line, which grows only for what needs the user. */
   small: boolean;
@@ -203,6 +207,11 @@ function WidgetView({
   onUndo: () => void;
   /** The microphone button. */
   onListen: () => void;
+  /** Whether to say that the microphone also hears what the Mac plays. */
+  echoes: boolean;
+  /** Opens the access that ends it, or hides the line about it. */
+  onAllow: () => void;
+  onRefuse: () => void;
 }) {
   const { state, question, reply, onscreen, saved } = board;
   const working = state === "working";
@@ -232,7 +241,8 @@ function WidgetView({
   const free = reply && !question && !hearing;
   const answer = free && !onscreen;
   const kept = saved && !question && !hearing;
-  const body = !small || question || answer || kept || problem || sight.notice;
+  const body =
+    !small || question || answer || kept || problem || sight.notice || echoes;
   return (
     <section
       className={["widget", small && "small", near && "near"]
@@ -353,6 +363,21 @@ function WidgetView({
               </button>
             </p>
           )}
+          {echoes && (
+            <p className="echoes" aria-live="polite">
+              <span>Conch also hears what your Mac plays.</span>
+              <button
+                className="link"
+                aria-label="Allow System audio"
+                onClick={onAllow}
+              >
+                Allow
+              </button>
+              <button className="link" onClick={onRefuse}>
+                Not now
+              </button>
+            </p>
+          )}
           {problem && (
             <p className="error" role="alert">
               {problem}
@@ -422,6 +447,8 @@ export function Widget() {
   const [talking, setTalking] = useState(false);
   const [draft, setDraft] = useState("");
   const [problem, setProblem] = useState("");
+  /** Whether the user does not want to hear of the sound of the Mac until Conch starts again. */
+  const [refused, setRefused] = useState(false);
   const root = useRef<HTMLElement>(null);
   const entry = useRef<HTMLInputElement>(null);
   const size = useRef("");
@@ -635,6 +662,9 @@ export function Widget() {
         }}
         onUndo={() => void run("computer_forget")}
         onListen={() => void run("computer_listen")}
+        echoes={sight.echoes && !refused && !board.question}
+        onAllow={() => void run("computer_sound")}
+        onRefuse={() => setRefused(true)}
         onAnswer={(question, yes) => {
           void run("computer_answer", { question, yes });
         }}

@@ -145,6 +145,8 @@ export function Controls({
   onChange,
   command,
   onCapture,
+  echoes,
+  onSound,
 }: {
   /** The shortcut in use, which changes at once. */
   shortcut: string;
@@ -155,6 +157,10 @@ export function Controls({
   onChange: (patch: Partial<ComputerUse>) => void;
   command: (name: string, args?: Record<string, unknown>) => Promise<boolean>;
   onCapture: (active: boolean) => Promise<void>;
+  /** Whether Conch still needs access to take what the Mac plays out of the microphone. */
+  echoes: boolean;
+  /** Asks for that access. */
+  onSound: () => void;
 }) {
   const early =
     draft.assistant === "hermes" && draft.early === "act"
@@ -183,6 +189,16 @@ export function Controls({
             onChange={(keep_open) => onChange({ keep_open })}
           />
         </Row>
+        {echoes && (draft.keep_open || draft.wake) && (
+          <Row
+            title="System audio"
+            note="While its mic is on, Conch also hears what your Mac plays and can take it for your words. With this access, it leaves that out."
+          >
+            <button aria-label="Allow System audio" onClick={onSound}>
+              Allow
+            </button>
+          </Row>
+        )}
         <Row title="While you speak" note={early}>
           <Select
             label="While you speak"

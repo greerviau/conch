@@ -603,8 +603,8 @@ void conch_sound_stop(void) {
 // Only for what the Mac plays: the tap that the device reads.
 @property AudioObjectID tap;
 @property double rate;
-// Whether the device is the microphone of macOS, and follows it.
-@property bool follows;
+// Only for a microphone: the name of the chosen one, or nothing for the one of macOS.
+@property(copy) NSString *name;
 @property(strong) NSMutableArray<NSData *> *pieces;
 // How many seconds wait at most for someone who reads them.
 @property double most;
@@ -638,6 +638,12 @@ static AudioDeviceID conch_input_default(void) {
     AudioDeviceID device = 0;
     conch_device_value(kAudioObjectSystemObject, kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal, &device, sizeof device);
     return device;
+}
+// The microphone with this name while it is there, and otherwise the one of macOS, as for an empty
+// name. 0 when there is none.
+AudioDeviceID conch_input_for(const char *name) {
+    AudioDeviceID chosen = name[0] ? conch_input_named(@(name)) : 0;
+    return chosen ?: conch_input_default();
 }
 static void conch_stream_end(ConchStream *stream) {
     if (stream.proc) {
@@ -702,15 +708,13 @@ static bool conch_stream_begin(ConchStream *stream, UInt32 sides) {
     stream.proc = proc;
     return !AudioDeviceStart(stream.device, proc);
 }
-// Opens the microphone with this name, or the one of macOS for an empty name. NULL when it does
-// not start.
+// Opens the microphone of `conch_input_for`. NULL when it does not start.
 void *conch_stream_microphone(const char *name, double *rate) {
     @autoreleasepool {
         ConchStream *stream = [ConchStream new];
-        AudioDeviceID chosen = name[0] ? conch_input_named(@(name)) : 0;
-        stream.follows = !chosen;
+        stream.name = @(name);
         stream.most = 10;
-        stream.device = chosen ?: conch_input_default();
+        stream.device = conch_input_for(name);
         if (!stream.device || !conch_stream_begin(stream, 1)) {
             conch_stream_end(stream);
             return NULL;
@@ -775,7 +779,7 @@ size_t conch_stream_read(void *handle, float *samples, size_t most, double *at) 
 }
 // The time now, by the clock of the pieces.
 double conch_stream_now(void) { return AudioConvertHostTimeToNanos(AudioGetCurrentHostTime()) / 1e9; }
-// Whether the device is gone, has another rate, or is no longer the microphone of macOS.
+// Whether the device is gone, has another rate, or is no longer the microphone to use.
 bool conch_stream_changed(void *handle) {
     @autoreleasepool {
         ConchStream *stream = (__bridge ConchStream *)handle;
@@ -783,7 +787,7 @@ bool conch_stream_changed(void *handle) {
         AudioStreamBasicDescription format = {0};
         if (!conch_device_value(stream.device, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, &alive, sizeof alive) || !alive) return true;
         if (!conch_device_value(stream.device, kAudioDevicePropertyStreamFormat, kAudioObjectPropertyScopeInput, &format, sizeof format)) return true;
-        return format.mSampleRate != stream.rate || (stream.follows && conch_input_default() != stream.device);
+        return format.mSampleRate != stream.rate || (stream.name && conch_input_for(stream.name.UTF8String) != stream.device);
     }
 }
 void conch_stream_close(void *handle) {

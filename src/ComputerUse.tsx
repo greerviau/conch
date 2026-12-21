@@ -124,6 +124,10 @@ export function ComputerUsePage({
     const timer = window.setInterval(() => void check(), RECHECK);
     return () => window.clearInterval(timer);
   }, [waiting, check]);
+  const askSound = () => {
+    setSoundAsked(true);
+    void command("computer_sound");
+  };
   const enable = async (enabled: boolean) => {
     setBusy(true);
     await command("computer_enable", { enabled });
@@ -171,10 +175,7 @@ export function ComputerUsePage({
             enabled={enabled}
             ready={ready}
             busy={busy}
-            onSound={() => {
-              setSoundAsked(true);
-              void command("computer_sound");
-            }}
+            onSound={askSound}
             onEnable={() => void enable(true)}
           />
         )}
@@ -187,6 +188,8 @@ export function ComputerUsePage({
             onChange={onChange}
             command={command}
             onCapture={onCapture}
+            echoes={needs?.sound === "denied" || needs?.sound === "unasked"}
+            onSound={askSound}
           />
         )}
         {tab === "Permissions" && (

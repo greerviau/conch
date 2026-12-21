@@ -299,6 +299,9 @@ export type Sight = {
   wake: string;
   /** What to say to allow the action that Conch asks about, when that works. */
   yes: string;
+  /** Whether the microphone also hears other apps, because macOS does not let Conch know what
+   * they play. */
+  echoes: boolean;
 };
 /** How the widget looks: one line, or the whole request. */
 export type Look = {

@@ -73,6 +73,8 @@ pub struct Heard {
     pub until: Instant,
     /// Whether it can lack words of the user, because Conch itself spoke or a part was lost.
     pub partial: bool,
+    /// Whether it holds what other apps play, because macOS does not let Conch know what that is.
+    pub echoes: bool,
 }
 /// What listening needs from the rest of Conch.
 pub trait Room {
@@ -123,6 +125,7 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
     let mut shown = Sight::default();
     let (mut capture, mut open, mut dictated) = (0, false, false);
     let mut on = false;
+    let mut echoes = false;
     let mut recent = vec![];
     // What the microphone heard after this is still on its way. None while it is off.
     let mut heard = None::<Instant>;
@@ -190,7 +193,7 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
                 vec![]
             }
             Some(Note::Audio(number, piece)) if number == capture => {
-                heard = Some(piece.until);
+                (heard, echoes) = (Some(piece.until), piece.echoes);
                 let acts = voice.feed(&piece.samples, piece.partial);
                 if shown.on {
                     recent.extend(piece.samples);
@@ -223,12 +226,13 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
         }
         for act in acts {
             if let Act::Microphone(on) = act {
-                heard = on.then(Instant::now);
+                (heard, echoes) = (on.then(Instant::now), false);
             }
             perform(act, room, &mut capture, open || voice.answering());
         }
         room.judging(voice.judging());
-        let sight = voice.sight();
+        let mut sight = voice.sight();
+        sight.echoes = echoes && sight.on;
         if sight != shown {
             room.show(&sight);
             shown = sight;
@@ -805,6 +809,7 @@ fn hear(
             samples: samples.to_vec(),
             until: Instant::now(),
             partial: false,
+            echoes: false,
         });
     };
     if open {
