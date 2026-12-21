@@ -2782,6 +2782,38 @@ fn the_volume_needs_a_yes_where_every_action_does() {
     task.join().unwrap();
     assert_eq!(session.fake.sound.locked().level, Some(0.5));
 }
+#[test]
+fn only_the_same_harmless_action_again_does_not_wait_for_the_one_before() {
+    const LEFT: &str = r#"{"do":"key","keys":["left"]}"#;
+    const RIGHT: &str = r#"{"do":"key","keys":["shift","Right"]}"#;
+    const TAB: &str = r#"{"do":"key","keys":["tab"]}"#;
+    const CUT: &str = r#"{"do":"key","keys":["cmd","left"]}"#;
+    const PRESS: &str = r#"{"do":"press","id":2}"#;
+    for (lines, hurries) in [
+        (vec![LEFT, LEFT, LEFT, DONE], 2),
+        (vec![RIGHT, RIGHT, DONE], 1),
+        (vec![PRESS, PRESS, PRESS, DONE], 2),
+        (vec![LEFT, RIGHT, LEFT, DONE], 0),
+        // These can open something, or go somewhere else.
+        (vec![TAB, TAB, DONE], 0),
+        (vec![CUT, CUT, DONE], 0),
+    ] {
+        let mut session = session(vec![lines.clone(), vec![DONE]]);
+        session.rules.locked().access = Access::Free;
+        session.start("do it").join().unwrap();
+        assert_eq!(*session.fake.hurries.locked(), hurries, "{lines:?}");
+    }
+    // The user allowed one, and the next needs a yes for what is there then.
+    let mut session = session(vec![vec![PRESS, PRESS, DONE], vec![DONE]]);
+    session.rules.locked().access = Access::Every;
+    let task = session.start("do it");
+    for _ in 0..2 {
+        let question = session.question();
+        session.control.answer(question.number, true);
+    }
+    task.join().unwrap();
+    assert_eq!(*session.fake.hurries.locked(), 0);
+}
 /// The stages of the last request, without their times.
 fn stages(agent: &Agent<Fake, Script>) -> Vec<String> {
     let detail = agent.watch.detail();

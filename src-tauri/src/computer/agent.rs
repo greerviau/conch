@@ -422,6 +422,21 @@ fn quoted(text: &str) -> String {
     let lines: Vec<_> = text.split(breaks).map(|line| format!("| {line}")).collect();
     lines.join("\n")
 }
+/// Whether `action` can come twice in a row without a look at what the first one opened: a press
+/// of an element, or a key that only moves something by a step.
+fn repeats(action: &Value) -> bool {
+    const STEPS: [&str; 6] = ["left", "right", "up", "down", "pageup", "pagedown"];
+    let steps = |keys: Vec<String>| {
+        keys.split_last().is_some_and(|(key, held)| {
+            STEPS.contains(&&**key) && held.iter().all(|key| key == "shift")
+        })
+    };
+    match action["do"].as_str() {
+        Some("press") => true,
+        Some("key") => safety::keys(action).is_ok_and(steps),
+        _ => false,
+    }
+}
 /// Whether a request leaves the drawings of the one before it. A screenshot can be of them, and
 /// an unfinished sentence can still become a request for one.
 fn spares(request: &str, said: Said) -> bool {
@@ -743,6 +758,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
                     players: None,
                     opener: None,
                     acted: false,
+                    last: None,
                     old: &mut old,
                     query,
                     loading,
@@ -1009,6 +1025,9 @@ struct Hands<'a, D: Desktop> {
     opener: Option<String>,
     /// Whether an action ran since `shown`, which can explain a difference from it.
     acted: bool,
+    /// The last action of this reply, when it needed no yes and can follow itself at once.
+    /// A failed one ends the reply.
+    last: Option<Value>,
     /// Whether the drawings of an earlier request are still there for a screenshot.
     old: &'a mut bool,
     /// The words that the next reading looks for.
@@ -1162,6 +1181,12 @@ impl<D: Desktop> Hands<'_, D> {
                 }
             };
         }
+        // What opens after an action matters to the next one, but hardly to the same one again,
+        // such as a step of a slider. The element is read and judged again all the same.
+        let repeated = self.last.take().is_some_and(|last| last == action);
+        if repeated {
+            self.desktop.hurry();
+        }
         let rules = (self.host.rules)();
         let elsewhere = matches!(
             kind.as_str(),
@@ -1300,7 +1325,12 @@ impl<D: Desktop> Hands<'_, D> {
             rules.clone()
         };
         match safety::review(&action, &scene, &strict) {
-            Verdict::Allow => self.step(&step, StepState::Running),
+            Verdict::Allow => {
+                if repeats(&action) {
+                    self.last = Some(action.clone());
+                }
+                self.step(&step, StepState::Running);
+            }
             Verdict::Refuse(reason) => {
                 result("REFUSED", &reason);
                 return Next::Look { image: false };

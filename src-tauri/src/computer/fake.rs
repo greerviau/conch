@@ -81,6 +81,8 @@ pub struct Fake {
     pub viewed: Arc<Mutex<u32>>,
     /// Called at every reading of a window.
     pub on_view: Arc<Mutex<Option<Hook>>>,
+    /// How many times a reading did not wait for the last action.
+    pub hurries: Arc<Mutex<u32>>,
     reads: u32,
 }
 
@@ -91,6 +93,9 @@ fn place(token: &str) -> Option<String> {
     Some((id.parse::<u32>().ok()?.checked_sub(first)?).to_string())
 }
 impl Desktop for Fake {
+    fn hurry(&mut self) {
+        *self.hurries.lock().unwrap() += 1;
+    }
     fn windows(&mut self) -> Result<Vec<Window>, String> {
         *self.looks.lock().unwrap() += 1;
         let mail = self.mail.lock().unwrap();

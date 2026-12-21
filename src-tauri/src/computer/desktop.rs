@@ -117,6 +117,8 @@ pub trait Desktop: Send {
     fn sound(&mut self) -> Result<Sound, String>;
     /// Changes what `to` has and returns how it is then.
     fn set_sound(&mut self, to: &Sound) -> Result<Sound, String>;
+    /// The next reading need not wait for what the last action opens.
+    fn hurry(&mut self);
     /// Ends the connection to the driver until the next call.
     fn rest(&mut self) {}
 }
@@ -728,6 +730,9 @@ impl Desktop for Cua {
     fn opener(&mut self, url: &str) -> Option<String> {
         native::opener(url)
     }
+    fn hurry(&mut self) {
+        self.acted = None;
+    }
     fn rest(&mut self) {
         self.link = None;
     }
@@ -1008,6 +1013,11 @@ echo '{{"id":'$n',"result":{{"structuredContent":'"$found"'}}}}'"#
                 assert!(read - pressed < CATCH_UP / 2, "{read:?}");
             }
             assert!(again < CATCH_UP / 2, "{again:?}");
+            cua.press("s0:1").unwrap();
+            let repeated = Instant::now();
+            cua.hurry();
+            cua.windows().unwrap();
+            assert!(repeated.elapsed() < CATCH_UP / 2);
         }
     }
     /// Words narrow a reading to the elements that contain them, wherever they are in the window.

@@ -206,7 +206,7 @@ The buttons above the list narrow it to warnings (warnings and errors) or to err
 Copy shown entries puts the entries on the page on the clipboard as text with UTC times, which suits a bug report.
 For computer use, the log is meant to show what went wrong without asking you to repeat it:
 
-- Each request has its stages in order. `queue` is before it began, `read` is reading a window with its number of elements and its app, `reply` is the wait for the assistant's next action, `read again` and `check` are looks at the window before an action or around a question, `question` is the wait for your answer, `pause` is while you typed or dictated, and `page` is a page that a link opened. Each action has its kind, such as `press`, and why it did not happen. The assistant, the load of the Mac, and the memory it swapped out come first.
+- Each request has its stages in order. `queue` is before it began, `read` is reading a window with its number of elements and its app, `reply` is the wait for the assistant's next action, `read again` and `check` are looks at the window before an action or around a question, `question` is the wait for your answer, `pause` is while you typed or dictated, and `page` is a page that a link opened. Each action has its kind, such as `press`, and why it did not happen. Stages that repeat share a line, such as `40 times in 5200 ms: reply, read again, press`. The assistant, the load of the Mac, and the memory it swapped out come first.
 - What it took to understand you: how long after your last word a request went off, the number and time of the recognitions, and the verdict of Jev. The source `listening` has each change of the listening and each wake word.
 - The source `widget` has when the widget appeared or left and why, also in full screen.
 - Calls that Cua Driver refused, or took a second or longer for, starts of the assistant, the reason of a failure, and your choices under Computer use when they change.
@@ -268,7 +268,7 @@ A request can be "reply to Robin that 7:30 works", "pause the video", "put this 
 
 Controls groups the other choices under Listening, Wake words, Answers, Widget, Actions, and Memory.
 
-Quick actions, on by default, lets actions in a row follow each other without a wait. Cua Driver otherwise waits up to 0.3 seconds after each click, key, scroll, or drag for a window, menu, or dialog that it opens. Conch still waits for the last action before it reads the screen again, so it sees what that action opened. In Calculator, a click took about 340 ms with it and 680 ms without it.
+Quick actions, on by default, lets actions in a row follow each other without a wait. Cua Driver otherwise waits up to 0.3 seconds after each click, key, scroll, or drag for a window, menu, or dialog that it opens. Conch still waits for the last action before it reads the screen again, so it sees what that action opened. The same press or arrow key several times in a row, such as for a slider, does not wait at all: Conch still finds and checks the element before each one. In Calculator, a click took about 340 ms with Quick actions and 680 ms without it.
 
 ### The size of the widget
 
