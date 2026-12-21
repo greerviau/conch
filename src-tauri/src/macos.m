@@ -779,7 +779,7 @@ size_t conch_stream_read(void *handle, float *samples, size_t most, double *at) 
 }
 // The time now, by the clock of the pieces.
 double conch_stream_now(void) { return AudioConvertHostTimeToNanos(AudioGetCurrentHostTime()) / 1e9; }
-// Whether the device is gone, has another rate, or is no longer the microphone to use.
+// Whether the device is gone or has another rate.
 bool conch_stream_changed(void *handle) {
     @autoreleasepool {
         ConchStream *stream = (__bridge ConchStream *)handle;
@@ -787,7 +787,15 @@ bool conch_stream_changed(void *handle) {
         AudioStreamBasicDescription format = {0};
         if (!conch_device_value(stream.device, kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, &alive, sizeof alive) || !alive) return true;
         if (!conch_device_value(stream.device, kAudioDevicePropertyStreamFormat, kAudioObjectPropertyScopeInput, &format, sizeof format)) return true;
-        return format.mSampleRate != stream.rate || (stream.name && conch_input_for(stream.name.UTF8String) != stream.device);
+        return format.mSampleRate != stream.rate;
+    }
+}
+// Whether another microphone is the one to use now.
+bool conch_stream_replaced(void *handle) {
+    @autoreleasepool {
+        ConchStream *stream = (__bridge ConchStream *)handle;
+        AudioDeviceID right = conch_input_for(stream.name.UTF8String);
+        return right && right != stream.device;
     }
 }
 void conch_stream_close(void *handle) {

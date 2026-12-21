@@ -699,3 +699,48 @@ fn the_widget_says_that_the_microphone_also_hears_the_mac_only_while_it_is_on_fo
     std::thread::sleep(TICK * 3);
     assert_eq!(waits.echoes(), [false], "it only waits for a wake word");
 }
+#[test]
+fn only_words_count_as_another_reading_of_the_request() {
+    let sight = |state, words: &str, early: &str| Sight {
+        state,
+        words: words.into(),
+        early: early.into(),
+        ..Sight::default()
+    };
+    let before = sight(State::Listening, "Open Mail and", "Open Mail");
+    let warned = Sight {
+        echoes: true,
+        notice: "Say it again".into(),
+        ..before.clone()
+    };
+    assert!(!read_again(&before, &warned));
+    assert!(read_again(
+        &before,
+        &sight(State::Listening, "Open Mail and write", "Open Mail")
+    ));
+    assert!(read_again(
+        &before,
+        &sight(State::Listening, "Open Mail and", "Open Mail and")
+    ));
+    assert!(read_again(
+        &sight(State::Live, "", ""),
+        &sight(State::Listening, "", "")
+    ));
+    assert!(!read_again(
+        &before,
+        &sight(State::Finishing, "Open Mail and write", "")
+    ));
+}
+#[test]
+fn the_widget_stops_to_say_that_it_hears_the_mac_while_the_user_dictates() {
+    let fake = listening(true, "Open Mail");
+    fake.send(Note::Key(true));
+    fake.wait(&microphone(1, true, true));
+    fake.hear_all(1, vec![0.0; 1600], true);
+    fake.wait(&Seen::Echoes(true));
+    fake.now.locked().dictating = true;
+    std::thread::sleep(TICK * 3);
+    fake.hear_all(1, vec![0.0; 1600], false);
+    std::thread::sleep(TICK * 3);
+    assert_eq!(fake.echoes(), [false, true, false]);
+}

@@ -424,3 +424,41 @@ fn only_what_the_microphone_lost_is_missing() {
     }
     assert_eq!(partial, [false, false, false, true, false]);
 }
+#[test]
+fn a_microphone_that_takes_over_repeats_and_skips_nothing() {
+    let sound = |from: f64| -> Vec<f32> {
+        let at = |i: usize| (from + i as f64 / 16_000.0) * 440.0 * std::f64::consts::TAU;
+        (0..1600).map(|i| 0.1 * at(i).sin() as f32).collect()
+    };
+    let mut cleaner = Cleaner::new(16_000.0, None);
+    cleaner.hear(&sound(20.0), 20.0);
+    let first = cleaner.rest();
+    // It heard the last 40 ms too.
+    let mut cleaner = cleaner.follow(16_000.0);
+    cleaner.hear(&sound(20.06), 20.06);
+    cleaner.hear(&sound(20.16), 20.16);
+    let second = cleaner.rest();
+    assert!(!cleaner.partial());
+    assert_eq!(first.len() + second.len(), 1600 + 960 + 1600);
+    for (i, (got, want)) in second.iter().zip(sound(20.1)).enumerate() {
+        assert!((got - want).abs() < 1e-3, "{i}: {got} {want}");
+    }
+    // All of a piece can be known already.
+    let mut cleaner = cleaner.follow(16_000.0);
+    cleaner.hear(&sound(20.1), 20.1);
+    cleaner.hear(&sound(20.26), 20.26);
+    assert_eq!(cleaner.rest().len(), 1600);
+}
+#[test]
+fn a_microphone_that_takes_over_does_not_hear_the_end_of_what_conch_said() {
+    let mut cleaner = Cleaner::new(16_000.0, None);
+    cleaner.hear(&[0.1; 1600], 20.0);
+    cleaner.speaks(false, 20.0);
+    cleaner.speaks(true, 20.05);
+    cleaner.speaks(false, 20.1);
+    cleaner.rest();
+    let mut cleaner = cleaner.follow(16_000.0);
+    cleaner.hear(&[0.1; 1600], 20.1);
+    assert!(cleaner.rest().iter().all(|sample| *sample == 0.0));
+    assert!(cleaner.partial());
+}

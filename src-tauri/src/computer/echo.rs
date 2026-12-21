@@ -154,6 +154,8 @@ pub struct Cleaner {
     heard: VecDeque<f32>,
     clock: Clock,
     own: Own,
+    /// Until when the microphone before this one heard everything.
+    from: Option<f64>,
     /// Where the sound goes on after a part that the microphone lost.
     lost: VecDeque<f64>,
     /// Whether something is missing in what `take` gave last.
@@ -179,12 +181,22 @@ impl Cleaner {
             heard: VecDeque::new(),
             clock: Clock(until),
             own: Own::default(),
+            from: None,
             lost: VecDeque::new(),
             partial: false,
             sounded: f64::NEG_INFINITY,
             learned: 0,
             cancellers: None,
             played: None,
+        }
+    }
+    /// For another microphone that takes over, once `rest` gave all that this one heard.
+    pub fn follow(self, given: f64) -> Self {
+        let until = self.until();
+        Self {
+            own: self.own,
+            from: until,
+            ..Self::new(given, until)
         }
     }
     /// From now on `play` gets what the Mac plays, at `rate`.
@@ -206,6 +218,16 @@ impl Cleaner {
     }
     /// What the microphone heard from `at` on, by the same clock.
     pub fn hear(&mut self, samples: &[f32], at: f64) {
+        let (mut samples, mut at) = (samples, at);
+        if let Some(from) = self.from {
+            let known = ((from - at) * self.given).round().max(0.0) as usize;
+            if known >= samples.len() {
+                return;
+            }
+            samples = &samples[known..];
+            at += known as f64 / self.given;
+            self.from = None;
+        }
         let missing = self.clock.missing(at);
         if missing.is_some() {
             self.lost.push_back(at);

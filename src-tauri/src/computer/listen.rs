@@ -189,7 +189,7 @@ pub fn serve(notes: &Receiver<Note>, room: &mut impl Room) {
                 voice.quit()
             }
             Some(Note::Audio(number, piece)) if number == capture && now.dictating => {
-                heard = Some(piece.until);
+                (heard, echoes) = (Some(piece.until), piece.echoes);
                 vec![]
             }
             Some(Note::Audio(number, piece)) if number == capture => {
@@ -269,6 +269,13 @@ pub fn settled<'a>(before: &str, now: &'a str) -> &'a str {
 fn worth(words: &str, sent: &str) -> bool {
     let count = |text: &str| text.split_whitespace().count();
     count(words) >= 3 && count(words) >= count(sent) + 2
+}
+
+/// Whether the request that is spoken was read again between two sights of it. The widget changes
+/// for other reasons too, and those must not count as a second reading of the same words.
+fn read_again(before: &Sight, now: &Sight) -> bool {
+    let read = |sight: &Sight| (sight.state, sight.words.clone(), sight.early.clone());
+    now.state == State::Listening && read(before) != read(now)
 }
 
 /// What Conch begins for unfinished words.
@@ -770,14 +777,14 @@ impl Room for Conch {
     }
     fn show(&mut self, sight: &Sight) {
         let computer = self.app.state::<Computer>();
-        *computer.sight.locked() = sight.clone();
+        let before = std::mem::replace(&mut *computer.sight.locked(), sight.clone());
         let _ = self.app.emit("computer-voice", sight);
         let (works, unread) = {
             let board = computer.board.locked();
             (board.needs(), board.unread())
         };
         super::stir(&self.app, works, sight.hearing(), unread);
-        if sight.state == State::Listening {
+        if read_again(&before, sight) {
             self.begin(&sight.early);
         }
     }

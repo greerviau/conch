@@ -8,6 +8,65 @@ use std::time::{Duration, Instant};
 /// How long the sound of the Mac stays taken out after it stopped, for the pause between two
 /// pieces and for what still echoes in the room.
 const AFTER: Duration = Duration::from_secs(3);
+/// The longest wait for audio before the microphone is opened again.
+const SILENT: Duration = Duration::from_secs(3);
+/// How long Conch waits before it tries again what did not work: to hear what the Mac plays, or
+/// another microphone.
+const AGAIN: Duration = Duration::from_secs(10);
+
+/// What sends sound while it is open.
+trait Source {
+    /// The next piece, and the time when it began.
+    fn read(&mut self) -> Option<(&[f32], f64)>;
+    /// Whether it has to be opened again.
+    fn changed(&self) -> bool;
+}
+/// The microphone to use instead of the one that is open. It has to prove that it works first, so
+/// Conch never gives up one that hears the user.
+struct Turn<S> {
+    /// It, and when it last sent something.
+    next: Option<(S, Instant)>,
+    /// When one did not work.
+    failed: Option<Instant>,
+}
+impl<S> Default for Turn<S> {
+    fn default() -> Self {
+        Self {
+            next: None,
+            failed: None,
+        }
+    }
+}
+impl<S: Source> Turn<S> {
+    /// `wanted` is whether another microphone than the open one is the right one now.
+    fn look(&mut self, wanted: bool, now: Instant, open: impl FnOnce() -> Option<S>) {
+        let works = |(next, sent): &(S, Instant)| !next.changed() && now < *sent + SILENT;
+        if self.next.as_ref().is_some_and(|next| !works(next)) {
+            (self.next, self.failed) = (None, Some(now));
+        }
+        if !wanted {
+            *self = Self::default();
+        } else if self.next.is_none() && self.failed.is_none_or(|failed| now >= failed + AGAIN) {
+            // A headset can take seconds to open.
+            let began = Instant::now();
+            self.next = open().map(|next| (next, now + began.elapsed()));
+            self.failed = self.next.is_none().then_some(now);
+        }
+    }
+    /// The other microphone with the first piece in which it hears something, and the time of that.
+    fn heard(&mut self, now: Instant) -> Option<(S, Vec<f32>, f64)> {
+        let (mut next, mut sent) = self.next.take()?;
+        while let Some((samples, at)) = next.read() {
+            if samples.iter().any(|sample| *sample != 0.0) {
+                let samples = samples.to_vec();
+                return Some((next, samples, at));
+            }
+            sent = now;
+        }
+        self.next = Some((next, sent));
+        None
+    }
+}
 
 /// What follows from what plays now.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -57,7 +116,7 @@ pub enum Access {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::Access;
+    use super::{Access, Source};
     use std::ffi::{CStr, c_char, c_void};
 
     unsafe extern "C" {
@@ -70,6 +129,7 @@ mod mac {
             at: *mut f64,
         ) -> usize;
         fn conch_stream_changed(stream: *mut c_void) -> bool;
+        fn conch_stream_replaced(stream: *mut c_void) -> bool;
         fn conch_stream_close(stream: *mut c_void);
         fn conch_stream_now() -> f64;
         fn conch_sound_elsewhere() -> i32;
@@ -101,16 +161,20 @@ mod mac {
                 samples: vec![0.0; 32_768],
             })
         }
-        /// The next piece, and the time when it began.
-        pub fn read(&mut self) -> Option<(&[f32], f64)> {
+        /// Whether another microphone is the right one now.
+        pub fn replaced(&self) -> bool {
+            unsafe { conch_stream_replaced(self.handle) }
+        }
+    }
+    impl Source for Stream {
+        fn read(&mut self) -> Option<(&[f32], f64)> {
             let (samples, mut at) = (&mut self.samples, 0.0);
             let most = samples.len();
             let count =
                 unsafe { conch_stream_read(self.handle, samples.as_mut_ptr(), most, &mut at) };
             (count > 0).then(|| (&self.samples[..count], at))
         }
-        /// Whether it has to be opened again.
-        pub fn changed(&self) -> bool {
+        fn changed(&self) -> bool {
             unsafe { conch_stream_changed(self.handle) }
         }
     }
@@ -165,12 +229,8 @@ pub fn listen(
     use crate::{lock::Locked, log};
     use mac::Stream;
     use std::sync::Mutex;
-    /// The longest wait for audio before the microphone is opened again.
-    const SILENT: Duration = Duration::from_secs(3);
     /// How often Conch looks whether something plays. A look costs a few milliseconds.
     const LOOK: Duration = Duration::from_millis(300);
-    /// How long Conch waits after macOS did not let it hear what the Mac plays.
-    const AGAIN: Duration = Duration::from_secs(10);
     const ATTEMPTS: usize = 4;
     /// Who uses the microphone. The next one waits for the last to let go of it.
     static OWNER: Mutex<()> = Mutex::new(());
@@ -197,6 +257,7 @@ pub fn listen(
             let mut last = Instant::now();
             let (mut cleaning, mut looked) = (Cleaning::default(), None::<Instant>);
             let mut echoes = false;
+            let mut turn = Turn::default();
             let (mut playing, mut refused) = (None::<(Stream, Access)>, None::<Instant>);
             while last.elapsed() < SILENT {
                 if looked.is_none_or(|looked| looked.elapsed() >= LOOK) {
@@ -205,6 +266,7 @@ pub fn listen(
                     if microphone.changed() {
                         break;
                     }
+                    turn.look(microphone.replaced(), now, || Stream::microphone(&name));
                     let access = access();
                     let look = cleaning.look(mac::sounding(), speaks, access, now);
                     let wanted = look.wanted;
@@ -250,12 +312,23 @@ pub fn listen(
                     give(cleaner.rest(), &cleaner, echoes);
                     break 'open;
                 }
+                if let Some((next, samples, at)) = turn.heard(Instant::now()) {
+                    log::info("computer use", "Turned to another microphone");
+                    give(cleaner.rest(), &cleaner, echoes);
+                    cleaner = cleaner.follow(next.rate);
+                    if let Some((open, _)) = &playing {
+                        cleaner.start(open.rate);
+                    }
+                    cleaner.speaks(speaks, mac::now());
+                    cleaner.hear(&samples, at);
+                    (microphone, last) = (next, Instant::now());
+                }
                 let samples = cleaner.take();
                 until = cleaner.until();
                 give(samples, &cleaner, echoes);
             }
         }
-        // Another microphone was chosen, or this one was unplugged or went silent.
+        // The microphone was unplugged or went silent.
         failures += 1;
         if failures >= ATTEMPTS {
             result = Err(if worked {
@@ -281,6 +354,113 @@ pub fn listen(
     _: impl FnMut(Heard),
 ) -> Result<(), String> {
     Err("Keep mic open needs a Mac".into())
+}
+
+#[cfg(test)]
+mod turning {
+    use super::*;
+    use std::cell::Cell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    #[derive(Default)]
+    struct Fake {
+        pieces: VecDeque<(Vec<f32>, f64)>,
+        now: Vec<f32>,
+        gone: Rc<Cell<bool>>,
+    }
+    impl Source for Fake {
+        fn read(&mut self) -> Option<(&[f32], f64)> {
+            let (samples, at) = self.pieces.pop_front()?;
+            self.now = samples;
+            Some((&self.now, at))
+        }
+        fn changed(&self) -> bool {
+            self.gone.get()
+        }
+    }
+    fn sends(pieces: &[(f32, f64)]) -> Option<Fake> {
+        let pieces = pieces.iter().map(|(level, at)| (vec![*level; 4], *at));
+        Some(Fake {
+            pieces: pieces.collect(),
+            ..Fake::default()
+        })
+    }
+    fn after(start: Instant, seconds: f64) -> Instant {
+        start + Duration::from_secs_f64(seconds)
+    }
+
+    #[test]
+    fn conch_turns_to_the_other_microphone_only_when_it_hears_something() {
+        let start = Instant::now();
+        let mut turn = Turn::default();
+        turn.look(false, start, || -> Option<Fake> {
+            panic!("the right one is open")
+        });
+        turn.look(true, start, || sends(&[]));
+        assert!(turn.heard(start).is_none(), "nothing came yet");
+        // A headset sends silence before its microphone works, for however long.
+        let mut now = start;
+        for i in 0..5 {
+            now = after(start, 2.0 * i as f64);
+            turn.next
+                .as_mut()
+                .unwrap()
+                .0
+                .pieces
+                .push_back((vec![0.0; 4], i as f64));
+            assert!(turn.heard(now).is_none(), "{i}");
+            turn.look(true, now, || panic!("it is open already"));
+        }
+        let next = &mut turn.next.as_mut().unwrap().0;
+        next.pieces.extend([
+            (vec![0.0; 4], 8.0),
+            (vec![0.1; 4], 9.0),
+            (vec![0.2; 4], 10.0),
+        ]);
+        let (mut next, samples, at) = turn.heard(now).unwrap();
+        assert_eq!((samples, at), (vec![0.1; 4], 9.0));
+        assert_eq!(next.read().unwrap().1, 10.0, "the rest is still in it");
+        assert!(turn.next.is_none());
+    }
+    #[test]
+    fn a_microphone_that_does_not_work_is_tried_again_only_after_a_while() {
+        let start = Instant::now();
+        let opened = Cell::new(0);
+        let gone = Rc::new(Cell::new(false));
+        let mut turn = Turn::default();
+        let mut look = |now, works: bool| {
+            turn.look(true, after(start, now), || {
+                opened.set(opened.get() + 1);
+                gone.set(false);
+                let gone = gone.clone();
+                works.then(|| Fake {
+                    gone,
+                    ..Fake::default()
+                })
+            });
+            (opened.get(), turn.next.is_some())
+        };
+        let (again, silent) = (AGAIN.as_secs_f64(), SILENT.as_secs_f64());
+        assert_eq!(look(0.0, false), (1, false), "it does not start");
+        assert_eq!(look(again - 0.1, true), (1, false));
+        assert_eq!(look(again, true), (2, true));
+        assert_eq!(look(again + silent - 0.1, true), (2, true));
+        assert_eq!(
+            look(again + silent + 0.1, true),
+            (2, false),
+            "it sends nothing"
+        );
+        let later = 2.0 * again + silent + 0.1;
+        assert_eq!(look(later, true), (3, true));
+        gone.set(true);
+        assert_eq!(look(later + 0.1, true), (3, false), "it is unplugged again");
+        assert_eq!(look(later + again + 0.1, true), (4, true));
+        turn.look(false, after(start, later + again + 0.2), || {
+            panic!("no other is wanted")
+        });
+        assert!(turn.next.is_none());
+    }
 }
 
 #[cfg(test)]
@@ -387,7 +567,9 @@ mod tests {
     /// A microphone with a `name` that only this process sees. Its sound would be the one of
     /// `device`, but nothing here listens to it.
     fn plug_in(name: &str, device: u32) -> u32 {
-        let of = identifier(device);
+        let of = identifier(device)
+            .replace('&', "&amp;")
+            .replace('<', "&lt;");
         let list = format!(
             "<plist version=\"1.0\"><dict><key>name</key><string>{name}</string>\
              <key>uid</key><string>{name}</string><key>private</key><integer>1</integer>\
