@@ -2783,36 +2783,77 @@ fn the_volume_needs_a_yes_where_every_action_does() {
     assert_eq!(session.fake.sound.locked().level, Some(0.5));
 }
 #[test]
-fn only_the_same_harmless_action_again_does_not_wait_for_the_one_before() {
+fn only_the_same_step_again_and_again_does_not_wait_for_the_one_before() {
     const LEFT: &str = r#"{"do":"key","keys":["left"]}"#;
     const RIGHT: &str = r#"{"do":"key","keys":["shift","Right"]}"#;
     const TAB: &str = r#"{"do":"key","keys":["tab"]}"#;
     const CUT: &str = r#"{"do":"key","keys":["cmd","left"]}"#;
-    const PRESS: &str = r#"{"do":"press","id":2}"#;
+    const SLIDER: &str = r#"{"do":"press","id":4}"#;
+    const ROW: &str = r#"{"do":"press","id":2}"#;
+    const SAY: &str = r#"{"do":"say","text":"almost"}"#;
+    const KEEP: &str = r#"{"do":"remember","text":"Robin likes tea"}"#;
+    // The second one waits, and shows whether the first one opened something.
     for (lines, hurries) in [
-        (vec![LEFT, LEFT, LEFT, DONE], 2),
-        (vec![RIGHT, RIGHT, DONE], 1),
-        (vec![PRESS, PRESS, PRESS, DONE], 2),
-        (vec![LEFT, RIGHT, LEFT, DONE], 0),
+        (vec![LEFT, LEFT, LEFT, LEFT, DONE], 2),
+        (vec![RIGHT, RIGHT, RIGHT, DONE], 1),
+        (vec![SLIDER, SLIDER, SLIDER, SLIDER, DONE], 2),
+        (vec![LEFT, LEFT, RIGHT, LEFT, LEFT, DONE], 0),
+        (vec![LEFT, LEFT, SAY, LEFT, LEFT, DONE], 0),
         // These can open something, or go somewhere else.
-        (vec![TAB, TAB, DONE], 0),
-        (vec![CUT, CUT, DONE], 0),
+        (vec![ROW, ROW, ROW, ROW, DONE], 0),
+        (vec![TAB, TAB, TAB, DONE], 0),
+        (vec![CUT, CUT, CUT, DONE], 0),
     ] {
         let mut session = session(vec![lines.clone(), vec![DONE]]);
+        session.fake.mail.locked().composing = false;
+        *session.fake.quantity.locked() = Some(1);
         session.rules.locked().access = Access::Free;
         session.start("do it").join().unwrap();
         assert_eq!(*session.fake.hurries.locked(), hurries, "{lines:?}");
     }
-    // The user allowed one, and the next needs a yes for what is there then.
-    let mut session = session(vec![vec![PRESS, PRESS, DONE], vec![DONE]]);
-    session.rules.locked().access = Access::Every;
-    let task = session.start("do it");
-    for _ in 0..2 {
-        let question = session.question();
-        session.control.answer(question.number, true);
+    // Every press adds something to the window, so the next one waits for it.
+    let mut adding = session(vec![vec![SLIDER, SLIDER, SLIDER, SLIDER, DONE], vec![DONE]]);
+    *adding.fake.quantity.locked() = Some(1);
+    adding.rules.locked().access = Access::Free;
+    let extra = adding.fake.extra.clone();
+    adding.when_running(move || {
+        let place = Frame::default();
+        extra.locked().push(("AXStaticText", "Added", place));
+    });
+    adding.start("do it").join().unwrap();
+    assert_eq!(*adding.fake.quantity.locked(), Some(5));
+    assert_eq!(*adding.fake.hurries.locked(), 0);
+    // Each needs a yes for what is there then, and so do words between two of them.
+    for (access, lines, questions) in [
+        (Access::Every, vec![LEFT, LEFT, LEFT, DONE], 3),
+        (Access::Free, vec![LEFT, LEFT, KEEP, LEFT, DONE], 1),
+        (
+            Access::Free,
+            vec![LEFT, LEFT, "ask Dim the lamp", LEFT, DONE],
+            1,
+        ),
+    ] {
+        let mut session = session(vec![lines, vec![DONE]]);
+        session.rules.locked().access = access;
+        let task = session.start("remember what Robin drinks");
+        for _ in 0..questions {
+            let question = session.question();
+            session.control.answer(question.number, true);
+        }
+        task.join().unwrap();
+        assert_eq!(*session.fake.hurries.locked(), 0);
     }
-    task.join().unwrap();
-    assert_eq!(*session.fake.hurries.locked(), 0);
+}
+#[test]
+fn a_press_that_opens_something_is_not_repeated_on_what_it_opened() {
+    const NEW: &str = r#"{"do":"press","id":1}"#;
+    let mut session = session(vec![vec![NEW, NEW, NEW, NEW, DONE], vec![DONE]]);
+    session.fake.mail.locked().composing = false;
+    session.rules.locked().access = Access::Free;
+    session.start("write a message").join().unwrap();
+    // Send has the place of New Message.
+    assert_eq!(session.fake.mail.locked().sent, Vec::<String>::new());
+    assert_eq!(session.fake.presses.locked().len(), 1);
 }
 /// The stages of the last request, without their times.
 fn stages(agent: &Agent<Fake, Script>) -> Vec<String> {
@@ -2884,6 +2925,47 @@ fn the_stages_belong_to_the_latest_request_and_name_a_pause() {
         stages(&agent),
         ["pause", "read", "reply", "done", "end of reply"]
     );
+}
+#[test]
+fn the_stages_hold_the_time_of_what_did_not_work_out() {
+    // The window closes before the second press.
+    const ROW: &str = r#"{"do":"press","id":3}"#;
+    let mut closing = session(vec![vec![ROW, ROW, DONE], vec![DONE]]);
+    let mail = closing.fake.mail.clone();
+    closing.when_running(move || mail.locked().open = false);
+    let agent = closing.start("press it").join().unwrap();
+    assert_eq!(
+        stages(&agent)[4..7],
+        ["reply", "read again", "press"],
+        "{}",
+        agent.watch.detail()
+    );
+    // It closes while the user decides.
+    let mut asking = session(vec![vec![SEND, DONE], vec![DONE]]);
+    let task = asking.start("send it");
+    let question = asking.question();
+    asking.fake.mail.locked().open = false;
+    asking.control.answer(question.number, true);
+    let agent = task.join().unwrap();
+    assert_eq!(
+        stages(&agent)[3..7],
+        ["check", "question", "check", "press"],
+        "{}",
+        agent.watch.detail()
+    );
+    // The user stops it during a pause.
+    let mut paused = session(vec![vec![DONE]]);
+    let mut agent = paused.agent.take().unwrap();
+    let control = paused.control.clone();
+    let epoch = control.interrupt();
+    control.drafting(true);
+    let task = std::thread::spawn(move || {
+        agent.run("one", epoch, Said::Whole);
+        agent
+    });
+    paused.phase(Phase::Typing);
+    control.stop();
+    assert_eq!(stages(&task.join().unwrap()), ["pause"]);
 }
 #[test]
 fn the_stages_hold_nothing_that_the_model_wrote_or_the_window_shows() {

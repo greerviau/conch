@@ -24,6 +24,31 @@ pub fn plain(reason: &str) -> String {
     let kept = words.collect::<Vec<_>>().join(" ");
     kept.chars().take(200).collect()
 }
+/// What a refusal of Cua Driver is about. Its words can name what a window shows.
+pub fn refusal(said: &str) -> &'static str {
+    let said = said.to_lowercase();
+    let has = |parts: &[&str]| parts.iter().any(|part| said.contains(part));
+    if has(&["session"]) {
+        "its session"
+    } else if has(&["permission", "accessibility", "screen recording"]) {
+        "its access to the Mac"
+    } else if has(&["timeout", "timed out"]) {
+        "a time limit"
+    } else if has(&["not found", "no such", "no longer"]) {
+        "a window that is gone"
+    } else {
+        "something else"
+    }
+}
+/// The code of a refusal, if it looks like one.
+pub fn code(code: &str) -> &str {
+    let fits = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_';
+    if code.len() <= 48 && code.bytes().all(fits) {
+        code
+    } else {
+        "an odd code"
+    }
+}
 /// Why a request failed, as it may go into the log.
 pub fn failure(reason: &str) -> String {
     let said = reason.split_once(": ");
@@ -111,6 +136,14 @@ impl Tally {
     /// What a recognition or a verdict passes back, so one that comes too late does not count
     /// for the next request.
     pub fn turn(&self) -> u64 {
+        self.turn
+    }
+    /// The turn for a recognition that begins now. The `first` one of what can become a request
+    /// starts over, because the words before it led to none.
+    pub fn begin(&mut self, first: bool) -> u64 {
+        if first {
+            self.take();
+        }
         self.turn
     }
     pub fn read(&mut self, turn: u64, milliseconds: u128) {
@@ -246,6 +279,39 @@ mod tests {
             "recognitions 1, the slowest 100 ms, the last 100 ms\njudge 3000 ms (no verdict)"
         );
         assert_eq!(tally.take(), "no recognition");
+    }
+    #[test]
+    fn a_tally_leaves_out_words_that_led_to_no_request() {
+        let mut tally = Tally::default();
+        let turn = tally.begin(true);
+        tally.read(turn, 700);
+        assert_eq!(tally.begin(false), turn);
+        // Those were for someone else, and these begin a request.
+        let next = tally.begin(true);
+        tally.read(turn, 800);
+        tally.read(next, 100);
+        assert_eq!(
+            tally.take(),
+            "recognitions 1, the slowest 100 ms, the last 100 ms"
+        );
+    }
+    #[test]
+    fn a_refusal_of_the_driver_is_told_without_its_words() {
+        for (said, told) in [
+            ("Session conch is owned by another client", "its session"),
+            (
+                "Accessibility permission is missing",
+                "its access to the Mac",
+            ),
+            ("Timed out after 2500 ms", "a time limit"),
+            ("Window 12 not found", "a window that is gone"),
+            ("Dear Maya, see example.com", "something else"),
+        ] {
+            assert_eq!(refusal(said), told);
+        }
+        assert_eq!(code("write_not_applied"), "write_not_applied");
+        assert_eq!(code("Dear Maya"), "an odd code");
+        assert_eq!(code(&"a".repeat(80)), "an odd code");
     }
     #[test]
     fn the_strain_on_the_mac_is_two_numbers() {

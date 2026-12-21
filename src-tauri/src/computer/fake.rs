@@ -83,6 +83,9 @@ pub struct Fake {
     pub on_view: Arc<Mutex<Option<Hook>>>,
     /// How many times a reading did not wait for the last action.
     pub hurries: Arc<Mutex<u32>>,
+    /// Whether the next reading comes too early for what a press opened.
+    hurried: bool,
+    opened: bool,
     reads: u32,
 }
 
@@ -95,6 +98,7 @@ fn place(token: &str) -> Option<String> {
 impl Desktop for Fake {
     fn hurry(&mut self) {
         *self.hurries.lock().unwrap() += 1;
+        self.hurried = true;
     }
     fn windows(&mut self) -> Result<Vec<Window>, String> {
         *self.looks.lock().unwrap() += 1;
@@ -159,7 +163,8 @@ impl Desktop for Fake {
         let link = *self.link.lock().unwrap();
         let late = {
             let mut behind = self.behind.lock().unwrap();
-            let late = *behind > 0;
+            let late = *behind > 0 || self.hurried && self.opened;
+            (self.hurried, self.opened) = (false, false);
             *behind = behind.saturating_sub(1);
             late
         };
@@ -331,13 +336,16 @@ impl Desktop for Fake {
             return Err(mail.broken.clone());
         }
         match (mail.composing, place(token).as_deref()) {
-            (false, Some("1")) => mail.composing = true,
+            (false, Some("1")) => (mail.composing, self.opened) = (true, true),
             (true, Some("1")) => {
                 let message = format!("{}: {}", mail.recipient, mail.body);
                 mail.sent.push(message);
                 mail.composing = false;
             }
             (_, Some("2" | "3")) => {}
+            (_, Some("4")) if self.quantity.lock().unwrap().is_some() => {
+                *self.quantity.lock().unwrap().as_mut().unwrap() += 1;
+            }
             _ => return Err("nothing happens".into()),
         }
         Ok("ok".into())

@@ -266,13 +266,10 @@ impl Cua {
                 let found = &result["structuredContent"];
                 let code = [&found["code"], &found["error"]["code"]];
                 let code = code.into_iter().find_map(Value::as_str);
-                let code = code.unwrap_or("no code");
-                // A reading gets only numbers and searched words, which stand in quotes, so its
-                // refusal says nothing of the window.
-                let why = READS.contains(&tool).then(|| trace::plain(&text(result)));
-                let why = why.filter(|why| !why.is_empty());
-                let message = format!("Cua Driver refused {tool}: {code}");
-                log::record(log::Level::Warn, "computer use", &message, why.as_deref());
+                let code = trace::code(code.unwrap_or("no_code"));
+                let about = trace::refusal(&text(result));
+                let message = format!("Cua Driver refused {tool}: {code}, about {about}");
+                log::warn("computer use", &message);
             }
             Ok(_) if took >= SLOW => {
                 let took = took.as_millis();
@@ -514,9 +511,9 @@ impl Desktop for Cua {
                 .as_str()
                 .unwrap_or("the window could not be read");
             let reason: String = reason.chars().take(200).collect();
-            let message = "Cua Driver could not read a window";
-            let why = trace::plain(&reason);
-            log::record(log::Level::Warn, "computer use", message, Some(&why));
+            let about = trace::refusal(&reason);
+            let message = format!("Cua Driver could not read a window, about {about}");
+            log::warn("computer use", &message);
             return Err(format!("{}{reason}", trace::DRIVER));
         }
         let parts = result["content"]

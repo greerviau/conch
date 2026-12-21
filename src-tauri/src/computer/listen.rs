@@ -738,7 +738,8 @@ impl Room for Conch {
                     }
                     self.heard = true;
                 }
-                let _ = self.work.send(Work::Job(job, self.tally.locked().turn()));
+                let turn = self.tally.locked().begin(job.first);
+                let _ = self.work.send(Work::Job(job, turn));
             }
             Act::Speaking(true) => {
                 computer.control.speaking(true);

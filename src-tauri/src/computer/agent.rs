@@ -422,9 +422,18 @@ fn quoted(text: &str) -> String {
     let lines: Vec<_> = text.split(breaks).map(|line| format!("| {line}")).collect();
     lines.join("\n")
 }
-/// Whether `action` can come twice in a row without a look at what the first one opened: a press
-/// of an element, or a key that only moves something by a step.
-fn repeats(action: &Value) -> bool {
+/// An action that can follow itself at once.
+struct Repeat {
+    action: Value,
+    /// The roles of what the window showed when it was judged.
+    shape: Vec<String>,
+    /// Whether the one before it left the window like that.
+    steady: bool,
+}
+/// Whether `action` is one that moves something by a step: a press of such a control, or a key.
+/// A button can also open something, which `Repeat::steady` finds out.
+fn repeats(action: &Value, row: Option<&safety::Row>) -> bool {
+    const CONTROLS: [&str; 3] = ["AXButton", "AXIncrementor", "AXSlider"];
     const STEPS: [&str; 6] = ["left", "right", "up", "down", "pageup", "pagedown"];
     let steps = |keys: Vec<String>| {
         keys.split_last().is_some_and(|(key, held)| {
@@ -432,7 +441,7 @@ fn repeats(action: &Value) -> bool {
         })
     };
     match action["do"].as_str() {
-        Some("press") => true,
+        Some("press") => row.is_some_and(|row| CONTROLS.contains(&&*row.role)),
         Some("key") => safety::keys(action).is_ok_and(steps),
         _ => false,
     }
@@ -457,7 +466,7 @@ fn held(control: &Control, host: &Host) -> Option<Phase> {
 }
 /// Waits while the user is typing in the widget, dictating, or using the mouse. Returns whether it had to wait, or
 /// nothing when the task no longer runs.
-fn clear(control: &Control, host: &Host, epoch: u64) -> Option<bool> {
+fn clear(control: &Control, host: &Host, epoch: u64, watch: &mut Stopwatch) -> Option<bool> {
     let mut shown = None;
     while control.current(epoch) {
         let held = held(control, host);
@@ -467,6 +476,9 @@ fn clear(control: &Control, host: &Host, epoch: u64) -> Option<bool> {
             (host.report)(Event::Phase(phase));
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+    if shown.is_some() {
+        watch.lap("pause");
     }
     if shown.is_some() && control.current(epoch) {
         (host.report)(Event::Phase(Phase::Thinking));
@@ -821,11 +833,7 @@ impl<D: Desktop, B: Brain> Agent<D, B> {
 
     /// Waits while the user comes first, and returns whether it had to, or nothing after a stop.
     fn free(&mut self, epoch: u64) -> Option<bool> {
-        let paused = clear(&self.control, &self.host, epoch);
-        if paused == Some(true) {
-            self.watch.lap("pause");
-        }
-        paused
+        clear(&self.control, &self.host, epoch, &mut self.watch)
     }
     /// Waits until the page that a link opened has replaced `before`, and then until two readings
     /// a moment apart agree, so the model does not see a page that is still coming.
@@ -1025,9 +1033,9 @@ struct Hands<'a, D: Desktop> {
     opener: Option<String>,
     /// Whether an action ran since `shown`, which can explain a difference from it.
     acted: bool,
-    /// The last action of this reply, when it needed no yes and can follow itself at once.
+    /// The last line of this reply, when it was an action that needed no yes and can repeat.
     /// A failed one ends the reply.
-    last: Option<Value>,
+    last: Option<Repeat>,
     /// Whether the drawings of an earlier request are still there for a screenshot.
     old: &'a mut bool,
     /// The words that the next reading looks for.
@@ -1075,16 +1083,14 @@ impl<D: Desktop> Hands<'_, D> {
     }
     fn run(&mut self, line: &str, results: &mut Vec<String>) -> Next {
         self.control.approved.store(false, SeqCst);
+        let last = self.last.take();
         let Ok(action) = serde_json::from_str::<Value>(line) else {
             results.push("FAILED: a line was not a JSON action".into());
             return Next::Look { image: false };
         };
-        let Some(paused) = clear(self.control, self.host, self.epoch) else {
+        let Some(paused) = clear(self.control, self.host, self.epoch, self.watch) else {
             return Next::Stopped;
         };
-        if paused {
-            self.watch.lap("pause");
-        }
         let kind = action["do"].as_str().unwrap_or_default().to_string();
         let text = |key: &str| action[key].as_str().unwrap_or_default().to_string();
         let early = self.said == Said::Unfinished;
@@ -1181,10 +1187,11 @@ impl<D: Desktop> Hands<'_, D> {
                 }
             };
         }
-        // What opens after an action matters to the next one, but hardly to the same one again,
-        // such as a step of a slider. The element is read and judged again all the same.
-        let repeated = self.last.take().is_some_and(|last| last == action);
-        if repeated {
+        // An action can open something a moment later, so the next one waits for that. Once the
+        // same step was seen to open nothing, such as one of a slider, more of them do not wait.
+        // The element is read and judged again all the same.
+        let last = last.filter(|last| last.action == action);
+        if last.as_ref().is_some_and(|last| last.steady) {
             self.desktop.hurry();
         }
         let rules = (self.host.rules)();
@@ -1194,7 +1201,11 @@ impl<D: Desktop> Hands<'_, D> {
         );
         if self.stale
             && !elsewhere
-            && let Err(error) = self.refresh(&rules)
+            && let Err(error) = {
+                let read = self.refresh(&rules);
+                self.watch.lap("read again");
+                read
+            }
         {
             result("NOT DONE", &error);
             return Next::Look { image: false };
@@ -1326,8 +1337,14 @@ impl<D: Desktop> Hands<'_, D> {
         };
         match safety::review(&action, &scene, &strict) {
             Verdict::Allow => {
-                if repeats(&action) {
-                    self.last = Some(action.clone());
+                if repeats(&action, row.as_ref()) {
+                    let roles = self.view.rows.iter().map(|row| row.role.clone());
+                    let shape: Vec<_> = roles.collect();
+                    self.last = Some(Repeat {
+                        action: action.clone(),
+                        steady: last.is_some_and(|last| last.shape == shape),
+                        shape,
+                    });
                 }
                 self.step(&step, StepState::Running);
             }
@@ -1578,7 +1595,6 @@ impl<D: Desktop> Hands<'_, D> {
             .view(&window, false, "conch", query.as_deref())?;
         *self.target = Some(window);
         self.stale = false;
-        self.watch.lap("read again");
         Ok(())
     }
     /// The target as it is now, if it is still open and allowed.
@@ -1596,6 +1612,7 @@ impl<D: Desktop> Hands<'_, D> {
     /// Asks for a yes and waits for it without a time limit. What the action is about must still
     /// be the same when the question appears and when the yes comes.
     fn confirm(&mut self, step: &str, reason: &str, aim: Aim) -> Result<bool, String> {
+        self.last = None;
         let (element, moves) = match aim {
             Aim::Elsewhere => (None, None),
             Aim::Window(window) => (None, Some(window)),
@@ -1609,10 +1626,15 @@ impl<D: Desktop> Hands<'_, D> {
         if let (Some(it), Some(window), Some(_)) =
             (&mut judged, self.target.clone(), &self.view.query)
         {
-            let whole = self.desktop.view(&window, false, "conch-check", None)?;
+            let whole = self.desktop.view(&window, false, "conch-check", None);
+            let whole = whole.inspect_err(|_| self.watch.lap("check"))?;
             it.around = Some(Box::new(Print::of(&window, &whole)));
         }
-        if !self.holds(judged.as_ref(), element)? {
+        let same = self.holds(judged.as_ref(), element);
+        if same != Ok(true) {
+            self.watch.lap("check");
+        }
+        if !same? {
             return Err("the window changed just now".into());
         }
         let number = self.control.ask();
@@ -1680,11 +1702,11 @@ impl<D: Desktop> Hands<'_, D> {
         // The comparison comes last, so nothing slow lies between it and the action.
         self.step(step, StepState::Running);
         let same = match moves {
-            Some(window) => self.stays(window)?,
-            None => self.holds(judged.as_ref(), element)?,
+            Some(window) => self.stays(window),
+            None => self.holds(judged.as_ref(), element),
         };
         self.watch.lap("check");
-        if !same {
+        if !same? {
             log::info(
                 "computer use",
                 "A yes did not count, because the window had changed",
