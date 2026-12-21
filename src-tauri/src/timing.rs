@@ -42,7 +42,8 @@ impl Stopwatch {
         )
     }
     /// One line per stage: `recognition 350 ms`, or `cleanup 500 ms (model 290 ms)`. Actions in
-    /// a row that go the same way share one: `40 times in 14440 ms: reply, read again, press`.
+    /// a row that go the same way share one: with the
+    /// whole time of each: `40 times: reply 40 ms, read again 12800 ms, press 1600 ms`.
     pub fn detail(&self) -> String {
         const CYCLE: usize = 3;
         let noted = |at: usize| match &self.notes[at] {
@@ -65,11 +66,13 @@ impl Stopwatch {
                 at += 1;
                 continue;
             }
-            let all = &self.stages[at..at + times * CYCLE];
-            let took: Duration = all.iter().map(|(_, took)| *took).sum();
-            let names = (at..at + CYCLE).map(|at| format!("{}{}", self.stages[at].0, noted(at)));
-            let names = names.collect::<Vec<_>>().join(", ");
-            lines.push(format!("{times} times in {} ms: {names}", took.as_millis()));
+            let whole = |at: usize| {
+                let each = self.stages[at..].iter().step_by(CYCLE).take(times);
+                let took: Duration = each.map(|(_, took)| *took).sum();
+                format!("{} {} ms{}", self.stages[at].0, took.as_millis(), noted(at))
+            };
+            let stages = (at..at + CYCLE).map(whole).collect::<Vec<_>>().join(", ");
+            lines.push(format!("{times} times: {stages}"));
             at += times * CYCLE;
         }
         lines.join("\n")
@@ -125,7 +128,7 @@ mod tests {
         watch.note("last".into());
         assert_eq!(
             watch.detail(),
-            "read 100 ms\n40 times in 14440 ms: reply, read again, press\nlook 3 ms\nlook 3 ms (last)"
+            "read 100 ms\n40 times: reply 40 ms, read again 12800 ms, press 1600 ms\nlook 3 ms\nlook 3 ms (last)"
         );
     }
     #[test]
